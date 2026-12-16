@@ -1,0 +1,15 @@
+{
+	"luci-app-repeater": {
+		"description": "Grant access to simple Wi-Fi Repeater GUI",
+		"read": {
+			"ubus": {
+				"luci.repeater": [ "status", "scan" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.repeater": [ "connect", "disconnect" ]
+			}
+		}
+	}
+}
