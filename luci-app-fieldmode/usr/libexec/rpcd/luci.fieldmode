@@ -1,0 +1,127 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+list)
+	echo '{"status":{},"apply":{"mode":"string","ot_ip":"string","ot_netmask":"string","ot_gateway":"string","ot_routes":"string","arp_check":"boolean"},"probe":{"ot_ip":"string"},"save_profile":{"name":"string","mode":"string","ot_ip":"string","ot_netmask":"string","ot_gateway":"string","ot_routes":"string"},"delete_profile":{"id":"string"}}'
+	;;
+call)
+	case "$2" in
+	status)
+		mode=$(uci -q get fieldmode.global.mode || echo "travel")
+		ot_ip=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")
+		ot_mask=$(uci -q get fieldmode.global.ot_netmask || echo "255.255.255.0")
+		ot_gw=$(uci -q get fieldmode.global.ot_gateway || echo "")
+		ot_routes=$(uci -q get fieldmode.global.ot_routes || echo "")
+		arp_chk=$(uci -q get fieldmode.global.arp_check || echo "1")
+		eth1_link=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
+		eth1_ip=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
+		lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2; exit}')
+		dhcp_off=$(uci -q get dhcp.lan.ignore || echo "0")
+
+		json_init
+		json_add_string mode "$mode"
+		json_add_string ot_ip "$ot_ip"
+		json_add_string ot_netmask "$ot_mask"
+		json_add_string ot_gateway "$ot_gw"
+		json_add_string ot_routes "$ot_routes"
+		json_add_boolean arp_check "$arp_chk"
+		json_add_int eth1_link "$eth1_link"
+		json_add_string eth1_ip "${eth1_ip:-none}"
+		json_add_string lan_ip "${lan_ip:-none}"
+		json_add_boolean dhcp_off "$dhcp_off"
+
+		json_add_array profiles
+		for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2}'); do
+			json_add_object ""
+			json_add_string id "$sec"
+			json_add_string name "$(uci -q get fieldmode.$sec.name)"
+			json_add_string mode "$(uci -q get fieldmode.$sec.mode)"
+			json_add_string ot_ip "$(uci -q get fieldmode.$sec.ot_ip)"
+			json_add_string ot_netmask "$(uci -q get fieldmode.$sec.ot_netmask)"
+			json_add_string ot_gateway "$(uci -q get fieldmode.$sec.ot_gateway)"
+			json_add_string ot_routes "$(uci -q get fieldmode.$sec.ot_routes)"
+			json_close_object
+		done
+		json_close_array
+		json_dump
+		;;
+	apply)
+		read -r input
+		json_load "$input"
+		json_get_var mode mode "travel"
+		json_get_var ot_ip ot_ip ""
+		json_get_var ot_netmask ot_netmask "255.255.255.0"
+		json_get_var ot_gateway ot_gateway ""
+		json_get_var ot_routes ot_routes ""
+		json_get_var arp_check arp_check 1
+
+		out=$(/usr/sbin/field-mode.sh apply "$mode" "$ot_ip" "$ot_netmask" "$ot_gateway" "$ot_routes" "$arp_check" 2>&1)
+		rc=$?
+		json_init
+		json_add_int rc "$rc"
+		json_add_string output "$out"
+		json_dump
+		;;
+	probe)
+		read -r input
+		json_load "$input"
+		json_get_var ot_ip ot_ip ""
+		[ -z "$ot_ip" ] && ot_ip=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")
+		prefix=$(echo "$ot_ip" | awk -F. '{print $1"."$2"."$3}')
+		plc="${prefix}.2"
+		hmi="${prefix}.250"
+
+		plc_ping=0; ping -c 1 -W 1 "$plc" >/dev/null 2>&1 && plc_ping=1
+		plc_s7=0; nc -z -w 1 "$plc" 102 >/dev/null 2>&1 && plc_s7=1
+		plc_http=0; nc -z -w 1 "$plc" 80 >/dev/null 2>&1 && plc_http=1
+		hmi_ping=0; ping -c 1 -W 1 "$hmi" >/dev/null 2>&1 && hmi_ping=1
+		hmi_vnc=0; nc -z -w 1 "$hmi" 5900 >/dev/null 2>&1 && hmi_vnc=1
+
+		json_init
+		json_add_string plc_ip "$plc"
+		json_add_int plc_ping "$plc_ping"
+		json_add_int plc_s7 "$plc_s7"
+		json_add_int plc_http "$plc_http"
+		json_add_string hmi_ip "$hmi"
+		json_add_int hmi_ping "$hmi_ping"
+		json_add_int hmi_vnc "$hmi_vnc"
+		json_dump
+		;;
+	save_profile)
+		read -r input
+		json_load "$input"
+		json_get_var name name ""
+		json_get_var mode mode "krones_machine"
+		json_get_var ot_ip ot_ip ""
+		json_get_var ot_netmask ot_netmask "255.255.255.0"
+		json_get_var ot_gateway ot_gateway ""
+		json_get_var ot_routes ot_routes ""
+
+		id="p_$(date +%s)"
+		uci set fieldmode."$id"=profile
+		uci set fieldmode."$id".name="${name:-Profile $id}"
+		uci set fieldmode."$id".mode="$mode"
+		uci set fieldmode."$id".ot_ip="$ot_ip"
+		uci set fieldmode."$id".ot_netmask="$ot_netmask"
+		uci set fieldmode."$id".ot_gateway="$ot_gateway"
+		uci set fieldmode."$id".ot_routes="$ot_routes"
+		uci commit fieldmode
+
+		json_init
+		json_add_int rc 0
+		json_add_string id "$id"
+		json_dump
+		;;
+	delete_profile)
+		read -r input
+		json_load "$input"
+		json_get_var id id ""
+		[ -n "$id" ] && uci -q delete fieldmode."$id" && uci commit fieldmode
+		json_init
+		json_add_int rc 0
+		json_dump
+		;;
+	esac
+	;;
+esac

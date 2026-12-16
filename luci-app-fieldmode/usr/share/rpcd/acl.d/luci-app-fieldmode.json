@@ -1,0 +1,15 @@
+{
+	"luci-app-fieldmode": {
+		"description": "Grant access to Field Modes (Travel / Krones OT) GUI",
+		"read": {
+			"ubus": {
+				"luci.fieldmode": [ "status", "probe" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.fieldmode": [ "apply", "save_profile", "delete_profile" ]
+			}
+		}
+	}
+}

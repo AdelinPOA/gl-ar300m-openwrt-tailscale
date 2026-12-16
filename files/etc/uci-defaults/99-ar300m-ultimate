@@ -8,9 +8,9 @@ uci set system.@system[0].log_size='64'
 uci set system.@system[0].zram_comp_algo='lz4'
 uci commit system
 
-# Network: 192.168.1.1/24, single-core packet_steering=0, WAN metric 10, trm_wwan metric 20, tailscale0
+# Network: 192.168.8.1/24, single-core packet_steering=0, WAN metric 10, trm_wwan metric 20, tailscale0
 uci set network.globals.packet_steering='0'
-uci set network.lan.ipaddr='192.168.1.1'
+uci set network.lan.ipaddr='192.168.8.1'
 uci set network.lan.netmask='255.255.255.0'
 uci set network.wan.metric='10'
 

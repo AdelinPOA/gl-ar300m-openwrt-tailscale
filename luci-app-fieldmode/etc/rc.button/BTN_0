@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$ACTION" = "pressed" ] || exit 0
+logger -t fieldmode "Slide switch RIGHT (BTN_0): Switching to last Krones OT Mode"
+/usr/sbin/field-mode.sh switch_krones >/dev/null 2>&1 &

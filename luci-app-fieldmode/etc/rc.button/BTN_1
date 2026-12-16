@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$ACTION" = "pressed" ] || exit 0
+logger -t fieldmode "Slide switch LEFT (BTN_1): Switching to Travel Mode"
+/usr/sbin/field-mode.sh switch_travel >/dev/null 2>&1 &

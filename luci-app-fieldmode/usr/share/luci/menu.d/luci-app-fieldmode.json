@@ -1,0 +1,13 @@
+{
+	"admin/services/fieldmode": {
+		"title": "Field Modes (Krones/Travel)",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "fieldmode/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-fieldmode" ]
+		}
+	}
+}

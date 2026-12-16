@@ -25,16 +25,27 @@ cd firmware && sha256sum -c SHA256SUMS
 
 Flash from OpenWrt / GL.iNet stock (use `-n` when migrating from GL.iNet stock 22.03):
 ```bash
-scp -O firmware/openwrt-25.12.6-gl-ar300m-nor-ultimate-tailscale-sysupgrade.bin root@192.168.1.1:/tmp/firmware.bin
-ssh root@192.168.1.1 "sysupgrade -n /tmp/firmware.bin"
+scp -O firmware/openwrt-25.12.6-gl-ar300m-nor-ultimate-tailscale-sysupgrade.bin root@192.168.8.1:/tmp/firmware.bin
+ssh root@192.168.8.1 "sysupgrade -n /tmp/firmware.bin"
 ```
 
-Default LAN IP after clean flash: **`https://192.168.1.1`** (`192.168.1.0/24`).
-Recovery: GL.iNet U-Boot Web Recovery at `http://192.168.1.1` (hold Reset on power-on).
+Default LAN IP after clean flash: **`https://192.168.8.1`** (`192.168.8.0/24`).
+Recovery: GL.iNet U-Boot Web Recovery at `http://192.168.8.1` (hold Reset on power-on).
 
 ## Recommended Tailscale Travel-Router Join
 
-Avoid advertising `192.168.1.0/24` to prevent collisions with standard LANs:
+Avoid advertising `192.168.8.0/24` to prevent collisions with standard LANs:
 ```bash
 tailscale up --ssh --accept-routes
 ```
+
+## Field Modes (Travel & Krones OT) — `Services → Field Modes`
+
+- **LAN IP:** `192.168.8.1/24` (matches physical GL-AR300M label; collision-free with Krones `192.168.0.x`, `192.168.1.x`, and Homelab `10.10.x.0/24`).
+- **Modes:**
+  1. **Travel / Hotel Mode:** `eth1` DHCP WAN + Tailscale.
+  2. **Krones Line Mode (Multi-Machine OT NAT):** Static technician IP + Netmask + Line Gateway + extra line CIDRs, strict IT/OT firewall isolation, zero Rogue DHCP, ARP duplicate-IP guard (`iputils-arping`).
+  3. **Krones Machine Mode (PROFINET `192.168.0.x` NAT):** Direct machine access with 1-click PLC (`.2`: Ping/S7-102/HTTP-80) and HMI (`.250`: Ping/VNC-5900) diagnostics.
+  4. **Krones L2 PROFINET Bridge:** Transparent bridge for TIA Portal DCP (*Accessible Devices*) with DHCP/RA guaranteed disabled.
+- **Physical Slide Switch:** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = Last Krones OT Mode.
+- **Saved Profiles:** Save, load, and delete client/line presets directly in LuCI.
