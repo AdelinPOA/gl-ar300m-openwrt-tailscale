@@ -1,0 +1,79 @@
+#!/bin/sh
+
+# System & zram (LZ4)
+uci set system.@system[0].hostname='GL-AR300M'
+uci set system.@system[0].zonename='Europe/Bucharest'
+uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
+uci set system.@system[0].log_size='64'
+uci set system.@system[0].zram_comp_algo='lz4'
+uci commit system
+
+# Network: 192.168.1.1/24, single-core packet_steering=0, WAN metric 10, trm_wwan metric 20, tailscale0
+uci set network.globals.packet_steering='0'
+uci set network.lan.ipaddr='192.168.1.1'
+uci set network.lan.netmask='255.255.255.0'
+uci set network.wan.metric='10'
+
+uci -q delete network.trm_wwan || true
+uci set network.trm_wwan=interface
+uci set network.trm_wwan.proto='dhcp'
+uci set network.trm_wwan.metric='20'
+uci set network.trm_wwan.peerdns='1'
+
+uci -q delete network.tailscale || true
+uci set network.tailscale=interface
+uci set network.tailscale.proto='none'
+uci set network.tailscale.device='tailscale0'
+uci commit network
+
+# Firewall: Software Flow Offloading + Tailscale zone + trm_wwan in WAN
+uci set firewall.@defaults[0].flow_offloading='1'
+uci set firewall.@defaults[0].flow_offloading_hw='0'
+
+if ! uci get firewall.@zone[1].network 2>/dev/null | grep -qw trm_wwan; then
+  uci add_list firewall.@zone[1].network='trm_wwan'
+fi
+
+uci -q delete firewall.tailscale || true
+uci set firewall.tailscale=zone
+uci set firewall.tailscale.name='tailscale'
+uci set firewall.tailscale.input='ACCEPT'
+uci set firewall.tailscale.output='ACCEPT'
+uci set firewall.tailscale.forward='ACCEPT'
+uci set firewall.tailscale.masq='1'
+uci set firewall.tailscale.mtu_fix='1'
+uci add_list firewall.tailscale.network='tailscale'
+
+uci -q delete firewall.lan_to_ts || true
+uci set firewall.lan_to_ts=forwarding
+uci set firewall.lan_to_ts.src='lan'
+uci set firewall.lan_to_ts.dest='tailscale'
+
+uci -q delete firewall.ts_to_lan || true
+uci set firewall.ts_to_lan=forwarding
+uci set firewall.ts_to_lan.src='tailscale'
+uci set firewall.ts_to_lan.dest='lan'
+
+uci -q delete firewall.ts_to_wan || true
+uci set firewall.ts_to_wan=forwarding
+uci set firewall.ts_to_wan.src='tailscale'
+uci set firewall.ts_to_wan.dest='wan'
+uci commit firewall
+
+# DNS: larger cache + rebind allow for Tailscale MagicDNS & poa-srv.eu
+uci set dhcp.@dnsmasq[0].cachesize='1500'
+uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
+uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
+uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
+uci commit dhcp
+
+# LuCI Argon default theme
+uci set luci.themes.Argon='/luci-static/argon'
+uci set luci.main.mediaurlbase='/luci-static/argon'
+uci commit luci
+
+# Enable tailscale and ar300m-guard on boot
+/etc/init.d/tailscale enable
+/etc/init.d/ar300m-guard enable
+
+exit 0

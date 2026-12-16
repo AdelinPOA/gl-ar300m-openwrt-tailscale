@@ -1,0 +1,6 @@
+*.key
+*.pem
+*art*.bin
+*u-boot*.bin
+tailscaled.state
+out/

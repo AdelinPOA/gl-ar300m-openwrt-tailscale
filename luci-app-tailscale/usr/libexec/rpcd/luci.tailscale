@@ -1,0 +1,60 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+list)
+	echo '{"status":{},"apply":{"exit_node":"string","accept_routes":"boolean","ssh":"boolean","advertise_exit":"boolean","accept_dns":"boolean"},"action":{"cmd":"string"}}'
+	;;
+call)
+	case "$2" in
+	status)
+		running=0
+		pgrep -f "/usr/sbin/tailscaled" >/dev/null 2>&1 && running=1
+		ver=$(/usr/sbin/tailscale version 2>/dev/null | head -n 1)
+		tsjson=$(/usr/sbin/tailscale status --json 2>/dev/null)
+		[ -z "$tsjson" ] && tsjson="{}"
+		printf '{"running":%d,"version":"%s","data":%s}\n' "$running" "$ver" "$tsjson"
+		;;
+	apply)
+		read -r input
+		json_load "$input"
+		json_get_var exit_node exit_node ""
+		json_get_var accept_routes accept_routes 1
+		json_get_var ssh ssh 1
+		json_get_var advertise_exit advertise_exit 0
+		json_get_var accept_dns accept_dns 0
+
+		args="up --reset"
+		[ "$accept_routes" = "1" ] && args="$args --accept-routes=true" || args="$args --accept-routes=false"
+		[ "$ssh" = "1" ] && args="$args --ssh=true" || args="$args --ssh=false"
+		[ "$advertise_exit" = "1" ] && args="$args --advertise-exit-node=true" || args="$args --advertise-exit-node=false"
+		[ "$accept_dns" = "1" ] && args="$args --accept-dns=true" || args="$args --accept-dns=false"
+		[ -n "$exit_node" ] && args="$args --exit-node=$exit_node --exit-node-allow-lan-access=true"
+
+		out=$(/usr/sbin/tailscale $args --timeout=10s 2>&1)
+		rc=$?
+		json_init
+		json_add_int rc "$rc"
+		json_add_string output "$out"
+		json_dump
+		;;
+	action)
+		read -r input
+		json_load "$input"
+		json_get_var cmd cmd ""
+		rc=0
+		out=""
+		case "$cmd" in
+		up) out=$(/usr/sbin/tailscale up --timeout=10s 2>&1); rc=$? ;;
+		down) out=$(/usr/sbin/tailscale down 2>&1); rc=$? ;;
+		restart) out=$(/etc/init.d/tailscale restart 2>&1); rc=$? ;;
+		*) rc=1; out="Unknown command" ;;
+		esac
+		json_init
+		json_add_int rc "$rc"
+		json_add_string output "$out"
+		json_dump
+		;;
+	esac
+	;;
+esac

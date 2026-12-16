@@ -1,0 +1,15 @@
+{
+	"luci-app-tailscale": {
+		"description": "Grant access to Tailscale LuCI GUI",
+		"read": {
+			"ubus": {
+				"luci.tailscale": [ "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.tailscale": [ "apply", "action" ]
+			}
+		}
+	}
+}
