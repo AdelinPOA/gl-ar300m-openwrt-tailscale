@@ -3,7 +3,7 @@
 		"description": "Grant access to POA-WRT Command Center UI",
 		"read": {
 			"ubus": {
-				"luci.poaui": [ "overview", "ap_get", "ot_scan", "tool_test" ],
+				"luci.poaui": [ "overview", "ap_get", "ot_scan", "tool_test", "logs" ],
 				"luci.fieldmode": [ "status", "probe" ],
 				"luci.repeater": [ "status", "scan" ],
 				"luci.tailscale": [ "status" ]

@@ -13,6 +13,7 @@ fwtool - 2025.10.03~04cd252e-r1
 getrandom - 2025.10.30~6f78fa49-r1
 hostapd-common - 2025.08.26~ca266cc2-r6
 ip-tiny - 6.18.0-r2
+iputils-arping - 20250605-r1
 iw - 6.17-r1
 iwinfo - 2026.05.26~66bdd1a0-r1
 jansson4 - 2.14.1-r1

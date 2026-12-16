@@ -1,6 +1,8 @@
 #!/bin/sh
 . /usr/share/libubox/jshn.sh
 
+SOCK="/var/run/tailscale/tailscaled.sock"
+
 case "$1" in
 list)
 	echo '{"status":{},"apply":{"exit_node":"string","accept_routes":"boolean","ssh":"boolean","advertise_exit":"boolean","accept_dns":"boolean"},"action":{"cmd":"string"}}'
@@ -10,10 +12,14 @@ call)
 	status)
 		running=0
 		pgrep -f "/usr/sbin/tailscaled" >/dev/null 2>&1 && running=1
-		ver=$(/usr/sbin/tailscale version 2>/dev/null | head -n 1)
-		tsjson=$(/usr/sbin/tailscale status --json 2>/dev/null)
+		if [ "$running" = "1" ] && [ -S "$SOCK" ]; then
+			tsjson=$(curl -s --max-time 2 --unix-socket "$SOCK" http://local-tailscaled.sock/localapi/v0/status 2>/dev/null)
+			prefs=$(curl -s --max-time 2 --unix-socket "$SOCK" http://local-tailscaled.sock/localapi/v0/prefs 2>/dev/null)
+		fi
 		[ -z "$tsjson" ] && tsjson="{}"
-		printf '{"running":%d,"version":"%s","data":%s}\n' "$running" "$ver" "$tsjson"
+		[ -z "$prefs" ] && prefs="{}"
+		ver=$(echo "$tsjson" | jsonfilter -e '@.Version' 2>/dev/null || echo "")
+		printf '{"running":%d,"version":"%s","data":%s,"prefs":%s}\n' "$running" "$ver" "$tsjson" "$prefs"
 		;;
 	apply)
 		read -r input
@@ -24,14 +30,22 @@ call)
 		json_get_var advertise_exit advertise_exit 0
 		json_get_var accept_dns accept_dns 0
 
-		args="up --reset"
-		[ "$accept_routes" = "1" ] && args="$args --accept-routes=true" || args="$args --accept-routes=false"
-		[ "$ssh" = "1" ] && args="$args --ssh=true" || args="$args --ssh=false"
-		[ "$advertise_exit" = "1" ] && args="$args --advertise-exit-node=true" || args="$args --advertise-exit-node=false"
-		[ "$accept_dns" = "1" ] && args="$args --accept-dns=true" || args="$args --accept-dns=false"
-		[ -n "$exit_node" ] && args="$args --exit-node=$exit_node --exit-node-allow-lan-access=true"
+		if [ -n "$exit_node" ] && ! echo "$exit_node" | grep -qE '^[0-9a-zA-Z.:_-]+$'; then
+			echo '{"rc":1,"output":"Invalid exit_node value"}'
+			exit 0
+		fi
 
-		out=$(/usr/sbin/tailscale $args --timeout=10s 2>&1)
+		set -- up --reset
+		[ "$accept_routes" = "1" ] && set -- "$@" --accept-routes=true || set -- "$@" --accept-routes=false
+		[ "$ssh" = "1" ] && set -- "$@" --ssh=true || set -- "$@" --ssh=false
+		[ "$advertise_exit" = "1" ] && set -- "$@" --advertise-exit-node=true || set -- "$@" --advertise-exit-node=false
+		[ "$accept_dns" = "1" ] && set -- "$@" --accept-dns=true || set -- "$@" --accept-dns=false
+		if [ -n "$exit_node" ]; then
+			set -- "$@" "--exit-node=$exit_node" --exit-node-allow-lan-access=true
+		fi
+		set -- "$@" --timeout=12s
+
+		out=$(/usr/sbin/tailscale "$@" 2>&1)
 		rc=$?
 		json_init
 		json_add_int rc "$rc"
@@ -45,7 +59,7 @@ call)
 		rc=0
 		out=""
 		case "$cmd" in
-		up) out=$(/usr/sbin/tailscale up --timeout=10s 2>&1); rc=$? ;;
+		up) out=$(/usr/sbin/tailscale up --timeout=12s 2>&1); rc=$? ;;
 		down) out=$(/usr/sbin/tailscale down 2>&1); rc=$? ;;
 		restart) out=$(/etc/init.d/tailscale restart 2>&1); rc=$? ;;
 		*) rc=1; out="Unknown command" ;;

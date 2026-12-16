@@ -1,8 +1,16 @@
 #!/bin/sh
-# GL-AR300M Field Mode Engine (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
+# GL-AR300M Field Mode Engine v2 (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
 set -e
 
 ACTION="$1"
+
+valid_ipv4() {
+	echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+}
+
+valid_cidr() {
+	echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+}
 
 ensure_ot_firewall() {
 	if ! uci -q get firewall.ot >/dev/null 2>&1; then
@@ -24,7 +32,9 @@ ensure_ot_firewall() {
 }
 
 clear_ot_routes() {
-	while uci -q delete network.@route[0] >/dev/null 2>&1; do :; done
+	for sec in $(uci show network 2>/dev/null | awk -F'[.=]' '/^network\.ot_route_[0-9]+=route$/{print $2}'); do
+		uci -q delete network."$sec" || true
+	done
 }
 
 restore_lan_bridge_eth0_only() {
@@ -36,6 +46,8 @@ restore_lan_bridge_eth0_only() {
 
 check_arp_conflict() {
 	local ip="$1"
+	ip link set eth1 up 2>/dev/null || true
+	sleep 1
 	local carrier
 	carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
 	[ "$carrier" = "1" ] || return 0
@@ -44,7 +56,7 @@ check_arp_conflict() {
 		local out
 		out=$(arping -D -I eth1 -c 2 -w 2 "$ip" 2>&1 || true)
 		if echo "$out" | grep -qiE "Unicast reply|Received [1-9]"; then
-			echo "CONFLICT: IP $ip is already in use on eth1! ($out)"
+			echo "CONFLICT: IP $ip is already in use on eth1! Aborted to protect line."
 			return 1
 		fi
 	fi
@@ -61,10 +73,24 @@ apply_mode() {
 
 	ensure_ot_firewall
 
-	# ARP pre-flight duplicate IP check for L3 Krones modes
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
-		if [ -z "$ot_ip" ]; then
-			echo "ERROR: OT IP is required for $mode"
+		if ! valid_ipv4 "$ot_ip"; then
+			echo "ERROR: Invalid OT IPv4 address '$ot_ip'"
+			return 1
+		fi
+		if ! valid_ipv4 "$ot_mask"; then
+			echo "ERROR: Invalid Netmask '$ot_mask'"
+			return 1
+		fi
+		if [ -n "$ot_gw" ] && ! valid_ipv4 "$ot_gw"; then
+			echo "ERROR: Invalid Line Gateway '$ot_gw'"
+			return 1
+		fi
+		# Guard against colliding with internal router LAN 192.168.8.x
+		lan_pfx=$(uci -q get network.lan.ipaddr | awk -F. '{print $1"."$2"."$3}')
+		ot_pfx=$(echo "$ot_ip" | awk -F. '{print $1"."$2"."$3}')
+		if [ "$lan_pfx" = "$ot_pfx" ]; then
+			echo "ERROR: OT subnet ($ot_pfx.x) collides with router LAN ($lan_pfx.x)!"
 			return 1
 		fi
 		if [ "$arp_chk" = "1" ]; then
@@ -72,11 +98,8 @@ apply_mode() {
 		fi
 	fi
 
-	# Persist current settings
 	uci set fieldmode.global.mode="$mode"
-	if [ "$mode" != "travel" ]; then
-		uci set fieldmode.global.last_krones_mode="$mode"
-	fi
+	[ "$mode" != "travel" ] && uci set fieldmode.global.last_krones_mode="$mode"
 	[ -n "$ot_ip" ] && uci set fieldmode.global.ot_ip="$ot_ip"
 	[ -n "$ot_mask" ] && uci set fieldmode.global.ot_netmask="$ot_mask"
 	uci set fieldmode.global.ot_gateway="$ot_gw"
@@ -135,14 +158,15 @@ apply_mode() {
 		[ -n "$ot_gw" ] && uci set network.ot.gateway="$ot_gw"
 		uci set network.ot.metric='30'
 
-		# Explicit static routes for extra line subnets via Line Gateway (split-routing safe)
 		if [ -n "$ot_gw" ] && [ -n "$ot_routes" ]; then
+			idx=0
 			for cidr in $ot_routes; do
-				local rsec
-				rsec=$(uci add network route)
-				uci set network."$rsec".interface='ot'
-				uci set network."$rsec".target="$cidr"
-				uci set network."$rsec".gateway="$ot_gw"
+				valid_cidr "$cidr" || continue
+				uci set network."ot_route_${idx}"=route
+				uci set network."ot_route_${idx}".interface='ot'
+				uci set network."ot_route_${idx}".target="$cidr"
+				uci set network."ot_route_${idx}".gateway="$ot_gw"
+				idx=$((idx + 1))
 			done
 		fi
 
@@ -158,7 +182,6 @@ apply_mode() {
 		uci set network.wan6.disabled='1'
 		uci -q delete network.ot || true
 
-		# Transparent L2 bridge (eth0 + eth1 + POA-WRT) with DHCP GUARANTEED OFF
 		uci add_list network.@device[0].ports='eth1'
 		uci set dhcp.lan.ignore='1'
 		uci set dhcp.lan.dhcpv4='disabled'
@@ -180,7 +203,7 @@ apply_mode() {
 	/etc/init.d/firewall reload
 	/etc/init.d/dnsmasq restart
 
-	echo "OK: Switched to mode '$mode'"
+	echo "OK: Active mode is now '$mode'"
 }
 
 case "$ACTION" in

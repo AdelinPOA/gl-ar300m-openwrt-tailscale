@@ -2,27 +2,36 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#070a12">
   <title>POA-WRT • Command Center</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Login Overlay -->
+  <!-- Login Screen -->
   <div id="login-screen" class="login-wrap">
+    <div class="login-glow"></div>
     <div class="login-card">
-      <div class="brand-badge">GL-AR300M • OPENWRT 25.12</div>
-      <h1>POA-WRT</h1>
-      <p class="muted">Field Engineer Command Center</p>
+      <div class="login-logo">
+        <div class="logo-mark">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <div>
+          <div class="brand-badge">GL-AR300M • OPENWRT 25.12</div>
+          <h1>POA-WRT</h1>
+        </div>
+      </div>
+      <p class="muted sm" style="margin-bottom:22px;">Field Engineer &amp; Tailscale Command Center</p>
       <form id="login-form">
         <div class="field">
-          <label>Username</label>
+          <label for="login-user">Username</label>
           <input id="login-user" type="text" value="root" autocomplete="username" required>
         </div>
         <div class="field">
-          <label>Password</label>
-          <input id="login-pass" type="password" placeholder="Administrator password" autocomplete="current-password" required autofocus>
+          <label for="login-pass">Password</label>
+          <input id="login-pass" type="password" placeholder="Enter administrator password" autocomplete="current-password" required autofocus>
         </div>
-        <button type="submit" class="btn primary full">Sign In</button>
+        <button id="login-btn" type="submit" class="btn primary full lg">Sign In</button>
         <div id="login-err" class="err-msg"></div>
       </form>
       <div class="login-footer">
@@ -35,35 +44,55 @@
   <div id="app-shell" class="app-shell hidden">
     <aside class="sidebar">
       <div class="sidebar-head">
-        <div class="logo-dot"></div>
-        <div>
-          <div class="logo-title">POA-WRT</div>
-          <div class="logo-sub">192.168.8.1</div>
+        <div class="logo-mark sm">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
+        <div class="brand-text">
+          <div class="logo-title">POA-WRT</div>
+          <div class="logo-sub mono">192.168.8.1</div>
+        </div>
+        <span id="live-dot" class="pulse-dot green" title="Live telemetry"></span>
       </div>
+
+      <button id="cmdk-trigger" class="cmdk-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        <span>Quick Actions</span>
+        <kbd>⌘K</kbd>
+      </button>
 
       <nav class="nav">
         <button class="nav-item active" data-tab="overview">
-          <span class="ico">◈</span> Overview
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Overview</span>
         </button>
         <button class="nav-item" data-tab="wifi">
-          <span class="ico">◉</span> Wi-Fi &amp; Internet
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+          <span>Wi-Fi</span>
         </button>
         <button class="nav-item" data-tab="krones">
-          <span class="ico">⚙</span> Krones OT
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          <span>Krones OT</span>
         </button>
         <button class="nav-item" data-tab="vpn">
-          <span class="ico">⬡</span> VPN &amp; Tailscale
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>VPN</span>
         </button>
         <button class="nav-item" data-tab="system">
-          <span class="ico">⚡</span> System &amp; Tools
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Tools</span>
         </button>
       </nav>
 
       <div class="sidebar-foot">
-        <a href="/cgi-bin/luci/" class="btn ghost full" target="_blank">Advanced LuCI ↗</a>
+        <a href="/cgi-bin/luci/" class="btn ghost full sm" target="_blank">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          Advanced LuCI
+        </a>
         <div class="foot-row">
-          <button id="theme-toggle" class="btn ghost sm" title="Toggle Dark/Light">☀/☾</button>
+          <button id="theme-toggle" class="btn ghost sm" title="Toggle Dark/Light Theme">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            Theme
+          </button>
           <button id="logout-btn" class="btn ghost sm">Logout</button>
         </div>
       </div>
@@ -73,95 +102,123 @@
       <header class="topbar">
         <div>
           <h2 id="page-title">Overview</h2>
-          <div id="page-sub" class="muted sm">Live router telemetry &amp; topology</div>
+          <div id="page-sub" class="muted sm">Live telemetry, throughput &amp; UniFi-style topology</div>
         </div>
         <div class="topbar-right">
-          <span id="top-mode-pill" class="pill blue">Travel Mode</span>
-          <span id="top-ts-pill" class="pill gray">Tailscale</span>
-          <button id="refresh-btn" class="btn ghost sm">↻ Refresh</button>
+          <button id="top-mode-pill" class="pill blue clickable" onclick="switchTab('krones')">Travel Mode</button>
+          <button id="top-ts-pill" class="pill gray clickable" onclick="switchTab('vpn')">Tailscale</button>
+          <button id="refresh-btn" class="btn ghost sm" title="Refresh now">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Refresh
+          </button>
         </div>
       </header>
 
-      <div id="toast" class="toast hidden"></div>
-
       <!-- TAB 1: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
-        <!-- Live Visual Topology -->
-        <div class="card topo-card">
+        <!-- Dynamic Ubiquiti/UniFi-Style SVG Topology Hero -->
+        <div class="card hero-card">
           <div class="card-head">
-            <h3>Live Network Topology</h3>
-            <span id="topo-guard" class="badge green">ar300m-guard active</span>
+            <div class="head-left">
+              <h3>Live Network Topology</h3>
+              <span id="topo-guard" class="badge green">ar300m-guard</span>
+              <span id="topo-led" class="badge green">LED: Solid</span>
+            </div>
+            <span id="ov-uptime" class="muted sm mono">Uptime: —</span>
           </div>
-          <div class="topo-grid">
-            <div class="topo-node">
-              <div class="topo-dot green"></div>
-              <div class="topo-label">Clients (LAN / Wi-Fi)</div>
-              <div id="topo-clients" class="topo-val">0 connected</div>
-              <div id="topo-ap" class="topo-sub">POA-WRT • 192.168.8.1</div>
-            </div>
-            <div class="topo-line"></div>
-            <div class="topo-node">
-              <div class="topo-dot blue"></div>
-              <div class="topo-label">GL-AR300M</div>
-              <div id="topo-mode" class="topo-val">Travel</div>
-              <div id="topo-bbr" class="topo-sub">BBR • Kernel 6.12</div>
-            </div>
-            <div class="topo-line"></div>
-            <div class="topo-node">
-              <div id="topo-wan-dot" class="topo-dot gray"></div>
-              <div class="topo-label">WAN / OT (eth1) &amp; Repeater</div>
-              <div id="topo-wan" class="topo-val">—</div>
-              <div id="topo-sta" class="topo-sub">Repeater: Off</div>
-            </div>
-            <div class="topo-line"></div>
-            <div class="topo-node">
-              <div id="topo-ts-dot" class="topo-dot gray"></div>
-              <div class="topo-label">Tailscale Mesh</div>
-              <div id="topo-ts-ip" class="topo-val">—</div>
-              <div id="topo-ts-exit" class="topo-sub">Exit: Direct</div>
-            </div>
-          </div>
+          <div id="unifi-topo-wrap" class="unifi-canvas"></div>
         </div>
 
         <!-- 4 KPI Cards -->
         <div class="kpi-grid">
           <div class="card kpi">
-            <div class="kpi-label">Active Field Mode</div>
+            <div class="kpi-top">
+              <span class="kpi-label">Active Field Mode</span>
+              <span class="badge blue" id="kpi-mode-tag">WAN</span>
+            </div>
             <div id="kpi-mode" class="kpi-val">—</div>
-            <div class="kpi-actions">
-              <button class="btn sm primary" onclick="switchTab('krones')">Switch Mode</button>
-            </div>
+            <button class="btn sm ghost full" onclick="switchTab('krones')">Switch Mode →</button>
           </div>
+
           <div class="card kpi">
-            <div class="kpi-label">Tailscale Exit Node</div>
-            <div id="kpi-exit" class="kpi-val">Direct</div>
-            <div class="kpi-actions">
-              <button id="quick-exit-btn" class="btn sm accent">Toggle prox Exit</button>
+            <div class="kpi-top">
+              <span class="kpi-label">Tailscale Exit Node</span>
+              <span id="kpi-exit-tag" class="badge gray">Direct</span>
             </div>
+            <div id="kpi-exit" class="kpi-val">Direct Internet</div>
+            <button id="quick-exit-btn" class="btn sm accent full">Route via prox</button>
           </div>
+
           <div class="card kpi">
-            <div class="kpi-label">Memory (128 MB)</div>
-            <div id="kpi-ram" class="kpi-val">—</div>
+            <div class="kpi-top">
+              <span class="kpi-label">RAM (128 MB)</span>
+              <span id="kpi-ram-pct" class="muted sm mono">—</span>
+            </div>
+            <div id="kpi-ram" class="kpi-val mono">—</div>
             <div class="bar"><div id="bar-ram" class="bar-fill blue"></div></div>
           </div>
+
           <div class="card kpi">
-            <div class="kpi-label">Flash /overlay</div>
-            <div id="kpi-flash" class="kpi-val">—</div>
+            <div class="kpi-top">
+              <span class="kpi-label">Flash /overlay</span>
+              <span id="kpi-flash-pct" class="muted sm mono">—</span>
+            </div>
+            <div id="kpi-flash" class="kpi-val mono">—</div>
             <div class="bar"><div id="bar-flash" class="bar-fill green"></div></div>
           </div>
         </div>
 
-        <!-- Connected Clients -->
-        <div class="card">
-          <div class="card-head">
-            <h3>Connected Devices</h3>
-            <span id="ov-uptime" class="muted sm">Uptime: —</span>
+        <!-- Live Throughput Sparkline + Clients -->
+        <div class="two-col-wide">
+          <div class="card">
+            <div class="card-head">
+              <div class="head-left">
+                <h3>Live Throughput</h3>
+                <span id="tr-dev-badge" class="badge gray mono">eth1</span>
+              </div>
+              <div class="tr-legend">
+                <span class="leg down">↓ <strong id="tr-rx" class="mono">0.00</strong> Mbps</span>
+                <span class="leg up">↑ <strong id="tr-tx" class="mono">0.00</strong> Mbps</span>
+              </div>
+            </div>
+            <div class="chart-box">
+              <svg id="bw-chart" viewBox="0 0 400 100" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="gradRx" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#10b981" stop-opacity="0.35"/>
+                    <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+                  </linearGradient>
+                  <linearGradient id="gradTx" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28"/>
+                    <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <line x1="0" y1="25" x2="400" y2="25" class="chart-grid"/>
+                <line x1="0" y1="50" x2="400" y2="50" class="chart-grid"/>
+                <line x1="0" y1="75" x2="400" y2="75" class="chart-grid"/>
+                <path id="path-rx-area" fill="url(#gradRx)"/>
+                <path id="path-tx-area" fill="url(#gradTx)"/>
+                <path id="path-rx" fill="none" stroke="#10b981" stroke-width="2"/>
+                <path id="path-tx" fill="none" stroke="#3b82f6" stroke-width="1.8"/>
+              </svg>
+            </div>
+            <div class="chart-foot muted sm mono">
+              <span>Session Total: ↓ <b id="tot-rx">0 MB</b> / ↑ <b id="tot-tx">0 MB</b></span>
+              <span>Tailscale: ↓ <b id="tot-ts-rx">0 MB</b> / ↑ <b id="tot-ts-tx">0 MB</b></span>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Hostname</th><th>IP Address</th><th>MAC Address</th></tr></thead>
-              <tbody id="clients-tbody"><tr><td colspan="3" class="muted">Loading...</td></tr></tbody>
-            </table>
+
+          <div id="clients-card" class="card">
+            <div class="card-head">
+              <h3>Connected Clients</h3>
+              <span id="clients-count" class="badge blue">0</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Device</th><th>IP</th><th>Link / Signal</th></tr></thead>
+                <tbody id="clients-tbody"><tr><td colspan="3" class="muted">Loading...</td></tr></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -174,33 +231,44 @@
               <h3>Wi-Fi Repeater (Uplink)</h3>
               <span id="rep-badge" class="badge gray">Disconnected</span>
             </div>
-            <p id="rep-info" class="muted sm">No active Wi-Fi uplink</p>
+            <p id="rep-info" class="muted sm" style="margin-bottom:14px;">Repeater off — POA-WRT has 100% Wi-Fi speed</p>
             <div class="btn-row">
-              <button id="rep-scan-btn" class="btn primary">Scan Nearby Wi-Fi</button>
+              <button id="rep-scan-btn" class="btn primary">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                Scan Nearby Wi-Fi
+              </button>
               <button id="rep-disc-btn" class="btn danger ghost">Disconnect</button>
             </div>
-            <div class="form-grid" style="margin-top:14px;">
-              <div class="field"><label>SSID</label><input id="rep-ssid" type="text" placeholder="Select from scan or type"></div>
-              <div class="field"><label>Password</label><input id="rep-pass" type="password" placeholder="Leave empty if Open"></div>
-              <div class="field">
-                <label>Security</label>
-                <select id="rep-enc">
-                  <option value="psk2">WPA2-PSK</option>
-                  <option value="none">Open (No Password)</option>
-                  <option value="sae-mixed">WPA2/WPA3 Mixed</option>
-                </select>
+
+            <div id="rep-scan-results" class="table-wrap" style="margin-top:14px;"></div>
+
+            <div class="divider"></div>
+            <div class="form-grid">
+              <div class="field"><label>SSID</label><input id="rep-ssid" type="text" placeholder="Click Scan or type SSID"></div>
+              <div class="form-row">
+                <div class="field"><label>Password</label><input id="rep-pass" type="password" placeholder="Empty if Open"></div>
+                <div class="field">
+                  <label>Security</label>
+                  <select id="rep-enc">
+                    <option value="psk2">WPA2-PSK</option>
+                    <option value="none">Open (No Password)</option>
+                    <option value="sae-mixed">WPA2/WPA3 Mixed</option>
+                  </select>
+                </div>
               </div>
             </div>
+
             <details class="adv-box">
               <summary>Advanced (Channel Lock / BSSID / MAC Clone)</summary>
               <div class="form-grid" style="margin-top:10px;">
-                <div class="field"><label>Channel Lock</label><input id="rep-chan" type="text" placeholder="Auto"></div>
-                <div class="field"><label>Lock BSSID</label><input id="rep-bssid" type="text" placeholder="Optional AP MAC"></div>
-                <div class="field"><label>MAC Clone</label><input id="rep-mac" type="text" placeholder="Optional Hotel MAC"></div>
+                <div class="form-row">
+                  <div class="field"><label>Channel Lock</label><input id="rep-chan" type="text" placeholder="Auto"></div>
+                  <div class="field"><label>Lock BSSID</label><input id="rep-bssid" type="text" placeholder="Optional AP MAC"></div>
+                </div>
+                <div class="field"><label>MAC Clone (Hotel Portal)</label><input id="rep-mac" type="text" placeholder="Optional AA:BB:CC:DD:EE:FF"></div>
               </div>
             </details>
-            <button id="rep-conn-btn" class="btn accent" style="margin-top:10px;">Connect Repeater</button>
-            <div id="rep-scan-results" class="table-wrap" style="margin-top:14px;"></div>
+            <button id="rep-conn-btn" class="btn accent" style="margin-top:12px;">Connect Repeater</button>
           </div>
 
           <div class="card">
@@ -208,93 +276,136 @@
               <h3>My Wi-Fi Access Point</h3>
               <span id="ap-badge" class="badge green">Active</span>
             </div>
+            <p class="muted sm" style="margin-bottom:14px;">Private technician network on <code>192.168.8.0/24</code> (never bridges to Krones OT).</p>
             <div class="form-grid">
-              <div class="field"><label>SSID</label><input id="ap-ssid" type="text"></div>
-              <div class="field"><label>New Password (optional)</label><input id="ap-key" type="password" placeholder="Leave blank to keep current"></div>
-              <div class="field">
-                <label>Channel</label>
-                <select id="ap-chan">
-                  <option value="auto">Auto</option>
-                  <option value="1">1</option><option value="3">3</option><option value="6">6</option>
-                  <option value="9">9</option><option value="11">11</option>
-                </select>
+              <div class="field"><label>Network Name (SSID)</label><input id="ap-ssid" type="text"></div>
+              <div class="field"><label>New Password (leave blank to keep current)</label><input id="ap-key" type="password" placeholder="WPA2-CCMP passphrase"></div>
+              <div class="form-row">
+                <div class="field">
+                  <label>2.4 GHz Channel</label>
+                  <select id="ap-chan">
+                    <option value="auto">Auto</option>
+                    <option value="1">Ch 1</option><option value="3">Ch 3</option><option value="6">Ch 6</option>
+                    <option value="9">Ch 9</option><option value="11">Ch 11</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Channel Width</label>
+                  <select id="ap-ht">
+                    <option value="HT20">HT20 (Best Stability)</option>
+                    <option value="HT40">HT40 (Higher Speed)</option>
+                  </select>
+                </div>
               </div>
-              <div class="field">
-                <label>Width</label>
-                <select id="ap-ht">
-                  <option value="HT20">HT20 (Best Stability)</option>
-                  <option value="HT40">HT40</option>
-                </select>
-              </div>
-              <div class="field check-field">
-                <label><input id="ap-dis" type="checkbox"> Disable Wi-Fi AP</label>
-              </div>
+              <label class="toggle-row">
+                <input id="ap-dis" type="checkbox">
+                <span>Disable Wi-Fi AP radio</span>
+              </label>
             </div>
-            <button id="ap-save-btn" class="btn primary" style="margin-top:12px;">Save AP Settings</button>
+            <button id="ap-save-btn" class="btn primary" style="margin-top:14px;">Save AP Settings</button>
           </div>
         </div>
       </section>
 
-      <!-- TAB 3: KRONES OT -->
+      <!-- TAB 3: KRONES OT WORKBENCH -->
       <section id="tab-krones" class="tab-panel">
         <div class="mode-cards">
           <div class="mode-card" data-mode="travel">
-            <div class="mode-title">Travel / Hotel</div>
-            <div class="mode-desc">eth1 DHCP WAN + Tailscale</div>
-            <span class="badge blue">DHCP WAN</span>
+            <div class="mode-head">
+              <span class="mode-title">Travel / Hotel</span>
+              <span class="badge blue">WAN</span>
+            </div>
+            <div class="mode-desc">eth1 = DHCP Internet + Tailscale Mesh</div>
+            <div class="mode-tags"><span class="tag">DHCP Client</span><span class="tag">BBR</span></div>
           </div>
+
           <div class="mode-card" data-mode="krones_line">
-            <div class="mode-title">Krones Line (OT NAT)</div>
-            <div class="mode-desc">Multi-machine via Line Gateway</div>
-            <span class="badge amber">ZERO DHCP • IT≠OT</span>
+            <div class="mode-head">
+              <span class="mode-title">Krones Line</span>
+              <span class="badge amber">OT NAT</span>
+            </div>
+            <div class="mode-desc">Multi-machine line via Technician IP + Gateway</div>
+            <div class="mode-tags"><span class="tag">Zero DHCP</span><span class="tag">IT ≠ OT</span></div>
           </div>
+
           <div class="mode-card" data-mode="krones_machine">
-            <div class="mode-title">Krones Machine</div>
-            <div class="mode-desc">Direct PROFINET 192.168.0.x</div>
-            <span class="badge green">ISOLATED • ARP GUARD</span>
+            <div class="mode-head">
+              <span class="mode-title">Krones Machine</span>
+              <span class="badge green">PROFINET</span>
+            </div>
+            <div class="mode-desc">Single machine direct (192.168.0.x • .2 / .250)</div>
+            <div class="mode-tags"><span class="tag">Isolated</span><span class="tag">ARP Guard</span></div>
           </div>
+
           <div class="mode-card" data-mode="krones_l2">
-            <div class="mode-title">L2 PROFINET Bridge</div>
-            <div class="mode-desc">TIA Portal DCP / Accessible Devices</div>
-            <span class="badge red">L2 BRIDGE • NO DHCP</span>
+            <div class="mode-head">
+              <span class="mode-title">L2 PROFINET</span>
+              <span class="badge red">DCP</span>
+            </div>
+            <div class="mode-desc">Transparent L2 bridge for TIA Accessible Devices</div>
+            <div class="mode-tags"><span class="tag">DHCP OFF</span><span class="tag">L2 Direct</span></div>
           </div>
+        </div>
+
+        <!-- Live Interactive Mode Architecture Blueprint (Ubiquiti-style SVG) -->
+        <div class="card blueprint-card" style="margin-top:16px;">
+          <div class="card-head">
+            <h3>Live Mode Architecture Blueprint</h3>
+            <span id="bp-port-hint" class="badge blue mono">Port WAN (eth1) = External / OT</span>
+          </div>
+          <div id="mode-blueprint-wrap" class="unifi-canvas compact"></div>
+        </div>
+
+        <div id="l2-warn" class="alert warn hidden">
+          <strong>L2 PROFINET Bridge Safety:</strong> Router DHCP/RA is automatically disabled to prevent Rogue DHCP on the production line. Set a static IP on your laptop while using TIA Portal DCP, then switch back to Krones Machine/Line when done.
         </div>
 
         <div class="two-col" style="margin-top:16px;">
           <div class="card">
             <div class="card-head">
-              <h3>OT Interface Configuration (eth1)</h3>
-              <span class="muted sm">Switch: LEFT=Travel | RIGHT=Krones</span>
+              <h3>OT Interface (Port WAN / eth1)</h3>
+              <span id="ot-preview-pill" class="badge gray mono">PLC .2 • HMI .250</span>
             </div>
-            <div class="form-grid">
-              <div class="field"><label>Technician / PROFINET IP</label><input id="fm-ip" type="text" placeholder="192.168.0.240"></div>
-              <div class="field"><label>Netmask</label><input id="fm-mask" type="text" placeholder="255.255.255.0"></div>
-              <div class="field"><label>Line Gateway (Line Mode)</label><input id="fm-gw" type="text" placeholder="e.g. 10.50.10.1"></div>
-              <div class="field"><label>Extra Line Subnets (CIDR)</label><input id="fm-routes" type="text" placeholder="e.g. 10.50.0.0/16"></div>
-              <div class="field check-field">
-                <label><input id="fm-arp" type="checkbox" checked> ARP Duplicate-IP Guard (Pre-Flight)</label>
+
+            <div id="ot-fields" class="form-grid">
+              <div class="form-row">
+                <div class="field"><label>Technician / PROFINET IP</label><input id="fm-ip" type="text" placeholder="192.168.0.240" class="mono"></div>
+                <div class="field"><label>Netmask</label><input id="fm-mask" type="text" placeholder="255.255.255.0" class="mono"></div>
               </div>
+              <div id="ot-line-fields" class="form-grid">
+                <div class="form-row">
+                  <div class="field"><label>Line Gateway</label><input id="fm-gw" type="text" placeholder="e.g. 10.50.10.1" class="mono"></div>
+                  <div class="field"><label>Extra Line Subnets (CIDR)</label><input id="fm-routes" type="text" placeholder="e.g. 10.50.0.0/16" class="mono"></div>
+                </div>
+              </div>
+              <label class="toggle-row">
+                <input id="fm-arp" type="checkbox" checked>
+                <span>ARP Duplicate-IP Guard (refuses to apply if IP responds on eth1)</span>
+              </label>
             </div>
-            <div class="btn-row" style="margin-top:12px;">
+
+            <div class="btn-row" style="margin-top:14px;">
               <button id="fm-apply-btn" class="btn primary">Apply Mode</button>
               <button id="fm-probe-btn" class="btn accent">Probe PLC (.2) &amp; HMI (.250)</button>
-              <button id="fm-scan-btn" class="btn ghost">Find Free IPs (ARP)</button>
+              <button id="fm-scan-btn" class="btn ghost">Find Free IPs</button>
             </div>
-            <div id="fm-probe-out" class="probe-panel hidden"></div>
+
+            <div id="fm-probe-out" class="probe-cards hidden"></div>
             <div id="fm-scan-out" class="probe-panel hidden"></div>
           </div>
 
           <div class="card">
             <div class="card-head">
               <h3>Saved Krones Profiles</h3>
+              <span class="muted sm">Switch: L=Travel | R=OT</span>
             </div>
             <div class="btn-row" style="margin-bottom:12px;">
-              <input id="fm-prof-name" type="text" class="grow" placeholder="New profile name (e.g. Filler Line 3)">
+              <input id="fm-prof-name" type="text" class="grow" placeholder="Save current as (e.g. Filler Line 3)">
               <button id="fm-prof-save" class="btn accent">Save</button>
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Name</th><th>Mode / IP</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Profile</th><th>Config</th><th></th></tr></thead>
                 <tbody id="fm-profiles-tbody"></tbody>
               </table>
             </div>
@@ -312,22 +423,25 @@
             </div>
             <div class="kv-list">
               <div><span class="muted">Tailscale IP</span><code id="ts-ip">—</code></div>
-              <div><span class="muted">Hostname</span><strong id="ts-host">—</strong></div>
-              <div><span class="muted">Version</span><span id="ts-ver">—</span></div>
+              <div><span class="muted">Node Name</span><strong id="ts-host">—</strong></div>
+              <div><span class="muted">Engine</span><span id="ts-ver" class="mono sm">—</span></div>
               <div><span class="muted">Active Exit Node</span><span id="ts-exit-cur">None (Direct)</span></div>
             </div>
-            <div id="ts-auth-box" class="alert hidden"></div>
-            <div class="form-grid" style="margin-top:12px;">
+            <div id="ts-auth-box" class="alert warn hidden"></div>
+
+            <div class="form-grid" style="margin-top:14px;">
               <div class="field">
                 <label>Exit Node</label>
                 <select id="ts-exit-sel"><option value="">None (Direct Internet)</option></select>
               </div>
-              <div class="field check-field"><label><input id="ts-routes" type="checkbox" checked> Accept Homelab Routes</label></div>
-              <div class="field check-field"><label><input id="ts-ssh" type="checkbox" checked> Tailscale SSH</label></div>
-              <div class="field check-field"><label><input id="ts-adv-exit" type="checkbox"> Advertise as Exit Node</label></div>
-              <div class="field check-field"><label><input id="ts-dns" type="checkbox"> Accept Tailscale DNS</label></div>
+              <div class="checks-2col">
+                <label class="toggle-row"><input id="ts-routes" type="checkbox"><span>Accept Homelab Routes</span></label>
+                <label class="toggle-row"><input id="ts-ssh" type="checkbox"><span>Tailscale SSH</span></label>
+                <label class="toggle-row"><input id="ts-adv-exit" type="checkbox"><span>Advertise Exit Node</span></label>
+                <label class="toggle-row"><input id="ts-dns" type="checkbox"><span>Accept Tailscale DNS</span></label>
+              </div>
             </div>
-            <div class="btn-row" style="margin-top:12px;">
+            <div class="btn-row" style="margin-top:14px;">
               <button id="ts-apply-btn" class="btn primary">Apply &amp; Connect</button>
               <button id="ts-down-btn" class="btn danger ghost">Disconnect</button>
               <button id="ts-restart-btn" class="btn ghost">Restart</button>
@@ -337,52 +451,100 @@
           <div class="card">
             <div class="card-head">
               <h3>Kernel WireGuard</h3>
-              <span id="wg-badge" class="badge blue">Ready</span>
+              <span class="badge blue">In-Kernel MIPS</span>
             </div>
-            <p class="muted sm">Hardware-speed in-kernel WireGuard (45–65 Mbps on QCA9533) is installed and ready.</p>
-            <div id="wg-list" class="muted sm" style="margin:10px 0;">Active interfaces: none</div>
+            <p class="muted sm" style="margin-bottom:12px;">Zero-copy kernel WireGuard (45–65 Mbps on QCA9533, &lt;1 MB RAM) for high-throughput tunnels to Site 1 MikroTik.</p>
+            <div class="kv-list" style="margin-bottom:14px;">
+              <div><span class="muted">Kernel Module</span><span class="badge green">Loaded</span></div>
+              <div><span class="muted">Active Interfaces</span><code id="wg-list">none</code></div>
+            </div>
             <a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Configure WireGuard in LuCI ↗</a>
           </div>
         </div>
 
-        <div class="card" style="margin-top:16px;">
-          <div class="card-head"><h3>Tailnet Peers</h3></div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Tailnet Peers</h3>
+            <input id="peer-filter" type="text" class="search-sm" placeholder="Filter peers...">
+          </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Hostname</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Link</th><th>Exit</th></tr></thead>
+              <thead><tr><th>Hostname</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Path</th><th>Exit</th></tr></thead>
               <tbody id="ts-peers-tbody"></tbody>
             </table>
           </div>
         </div>
       </section>
 
-      <!-- TAB 5: SYSTEM & TOOLS -->
+      <!-- TAB 5: TOOLS & SYSTEM -->
       <section id="tab-system" class="tab-panel">
         <div class="two-col">
           <div class="card">
-            <div class="card-head"><h3>Field Diagnostic Tool (Ping / TCP Port)</h3></div>
-            <div class="form-grid">
-              <div class="field"><label>Host / IP</label><input id="tool-host" type="text" placeholder="192.168.0.2 or 1.1.1.1"></div>
-              <div class="field"><label>TCP Port (optional, empty = Ping)</label><input id="tool-port" type="text" placeholder="102 (S7), 5900 (VNC), 80"></div>
+            <div class="card-head"><h3>Field Ping &amp; Port Tester</h3></div>
+            <div class="chip-row" style="margin-bottom:10px;">
+              <button class="chip" onclick="presetTool('1.1.1.1','')">Ping 1.1.1.1</button>
+              <button class="chip" onclick="presetTool('100.100.10.10','')">Ping prox</button>
+              <button class="chip" onclick="presetTool('192.168.0.2','102')">PLC S7 :102</button>
+              <button class="chip" onclick="presetTool('192.168.0.250','5900')">HMI VNC :5900</button>
             </div>
-            <button id="tool-run-btn" class="btn primary" style="margin-top:10px;">Run Check</button>
+            <div class="form-row">
+              <div class="field"><label>Host / IP</label><input id="tool-host" type="text" placeholder="192.168.0.2" class="mono"></div>
+              <div class="field"><label>TCP Port (blank = Ping)</label><input id="tool-port" type="text" placeholder="102 or 5900" class="mono"></div>
+            </div>
+            <button id="tool-run-btn" class="btn primary" style="margin-top:12px;">Run Test</button>
             <pre id="tool-out" class="code-out hidden"></pre>
           </div>
 
           <div class="card">
-            <div class="card-head"><h3>System Controls</h3></div>
+            <div class="card-head"><h3>System &amp; Power</h3></div>
             <div class="btn-col">
-              <a href="/cgi-bin/luci/admin/system/admin/password" target="_blank" class="btn ghost full">Change Root Password (LuCI) ↗</a>
-              <a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost full">Manage SSH Keys (LuCI) ↗</a>
-              <a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost full">Backup / Flash Firmware (LuCI) ↗</a>
-              <button id="sys-reboot-btn" class="btn danger full">Reboot Router</button>
+              <a href="/cgi-bin/luci/admin/system/admin/password" target="_blank" class="btn ghost full">Change Root Password ↗</a>
+              <a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost full">Manage SSH Authorized Keys ↗</a>
+              <a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost full">Backup Config / Sysupgrade ↗</a>
+              <button id="sys-reboot-btn" class="btn danger full">Reboot GL-AR300M</button>
             </div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Live System Log (Last 35 Lines)</h3>
+            <button id="logs-refresh-btn" class="btn ghost sm">Load Logs</button>
+          </div>
+          <pre id="logs-out" class="code-out">Click "Load Logs" to inspect recent router events.</pre>
         </div>
       </section>
     </main>
   </div>
 
+  <!-- Command Palette Modal (Ctrl+K / Cmd+K) -->
+  <div id="cmdk-modal" class="modal-backdrop hidden">
+    <div class="cmdk-box">
+      <div class="cmdk-head">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input id="cmdk-input" type="text" placeholder="Type a command or jump to tab...">
+        <kbd>ESC</kbd>
+      </div>
+      <div id="cmdk-list" class="cmdk-list"></div>
+    </div>
+  </div>
+
+  <!-- Styled Confirmation Modal -->
+  <div id="confirm-modal" class="modal-backdrop hidden">
+    <div class="confirm-box">
+      <h3 id="confirm-title">Confirm Action</h3>
+      <p id="confirm-msg" class="muted sm" style="margin:10px 0 18px;"></p>
+      <div class="btn-row" style="justify-content:flex-end;">
+        <button id="confirm-cancel" class="btn ghost">Cancel</button>
+        <button id="confirm-ok" class="btn danger">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="topo.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

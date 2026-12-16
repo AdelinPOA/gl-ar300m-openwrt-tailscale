@@ -75,5 +75,6 @@ uci commit luci
 # Enable tailscale and ar300m-guard on boot
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
+/etc/init.d/travelmate disable
 
 exit 0
