@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>POA-WRT • Command Center</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login Overlay -->
+  <div id="login-screen" class="login-wrap">
+    <div class="login-card">
+      <div class="brand-badge">GL-AR300M • OPENWRT 25.12</div>
+      <h1>POA-WRT</h1>
+      <p class="muted">Field Engineer Command Center</p>
+      <form id="login-form">
+        <div class="field">
+          <label>Username</label>
+          <input id="login-user" type="text" value="root" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label>Password</label>
+          <input id="login-pass" type="password" placeholder="Administrator password" autocomplete="current-password" required autofocus>
+        </div>
+        <button type="submit" class="btn primary full">Sign In</button>
+        <div id="login-err" class="err-msg"></div>
+      </form>
+      <div class="login-footer">
+        <a href="/cgi-bin/luci/" class="link-muted">Open Classic LuCI →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="logo-dot"></div>
+        <div>
+          <div class="logo-title">POA-WRT</div>
+          <div class="logo-sub">192.168.8.1</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-tab="overview">
+          <span class="ico">◈</span> Overview
+        </button>
+        <button class="nav-item" data-tab="wifi">
+          <span class="ico">◉</span> Wi-Fi &amp; Internet
+        </button>
+        <button class="nav-item" data-tab="krones">
+          <span class="ico">⚙</span> Krones OT
+        </button>
+        <button class="nav-item" data-tab="vpn">
+          <span class="ico">⬡</span> VPN &amp; Tailscale
+        </button>
+        <button class="nav-item" data-tab="system">
+          <span class="ico">⚡</span> System &amp; Tools
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <a href="/cgi-bin/luci/" class="btn ghost full" target="_blank">Advanced LuCI ↗</a>
+        <div class="foot-row">
+          <button id="theme-toggle" class="btn ghost sm" title="Toggle Dark/Light">☀/☾</button>
+          <button id="logout-btn" class="btn ghost sm">Logout</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview</h2>
+          <div id="page-sub" class="muted sm">Live router telemetry &amp; topology</div>
+        </div>
+        <div class="topbar-right">
+          <span id="top-mode-pill" class="pill blue">Travel Mode</span>
+          <span id="top-ts-pill" class="pill gray">Tailscale</span>
+          <button id="refresh-btn" class="btn ghost sm">↻ Refresh</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel active">
+        <!-- Live Visual Topology -->
+        <div class="card topo-card">
+          <div class="card-head">
+            <h3>Live Network Topology</h3>
+            <span id="topo-guard" class="badge green">ar300m-guard active</span>
+          </div>
+          <div class="topo-grid">
+            <div class="topo-node">
+              <div class="topo-dot green"></div>
+              <div class="topo-label">Clients (LAN / Wi-Fi)</div>
+              <div id="topo-clients" class="topo-val">0 connected</div>
+              <div id="topo-ap" class="topo-sub">POA-WRT • 192.168.8.1</div>
+            </div>
+            <div class="topo-line"></div>
+            <div class="topo-node">
+              <div class="topo-dot blue"></div>
+              <div class="topo-label">GL-AR300M</div>
+              <div id="topo-mode" class="topo-val">Travel</div>
+              <div id="topo-bbr" class="topo-sub">BBR • Kernel 6.12</div>
+            </div>
+            <div class="topo-line"></div>
+            <div class="topo-node">
+              <div id="topo-wan-dot" class="topo-dot gray"></div>
+              <div class="topo-label">WAN / OT (eth1) &amp; Repeater</div>
+              <div id="topo-wan" class="topo-val">—</div>
+              <div id="topo-sta" class="topo-sub">Repeater: Off</div>
+            </div>
+            <div class="topo-line"></div>
+            <div class="topo-node">
+              <div id="topo-ts-dot" class="topo-dot gray"></div>
+              <div class="topo-label">Tailscale Mesh</div>
+              <div id="topo-ts-ip" class="topo-val">—</div>
+              <div id="topo-ts-exit" class="topo-sub">Exit: Direct</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 KPI Cards -->
+        <div class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">Active Field Mode</div>
+            <div id="kpi-mode" class="kpi-val">—</div>
+            <div class="kpi-actions">
+              <button class="btn sm primary" onclick="switchTab('krones')">Switch Mode</button>
+            </div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Tailscale Exit Node</div>
+            <div id="kpi-exit" class="kpi-val">Direct</div>
+            <div class="kpi-actions">
+              <button id="quick-exit-btn" class="btn sm accent">Toggle prox Exit</button>
+            </div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Memory (128 MB)</div>
+            <div id="kpi-ram" class="kpi-val">—</div>
+            <div class="bar"><div id="bar-ram" class="bar-fill blue"></div></div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Flash /overlay</div>
+            <div id="kpi-flash" class="kpi-val">—</div>
+            <div class="bar"><div id="bar-flash" class="bar-fill green"></div></div>
+          </div>
+        </div>
+
+        <!-- Connected Clients -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Connected Devices</h3>
+            <span id="ov-uptime" class="muted sm">Uptime: —</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Hostname</th><th>IP Address</th><th>MAC Address</th></tr></thead>
+              <tbody id="clients-tbody"><tr><td colspan="3" class="muted">Loading...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: WI-FI & INTERNET -->
+      <section id="tab-wifi" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <h3>Wi-Fi Repeater (Uplink)</h3>
+              <span id="rep-badge" class="badge gray">Disconnected</span>
+            </div>
+            <p id="rep-info" class="muted sm">No active Wi-Fi uplink</p>
+            <div class="btn-row">
+              <button id="rep-scan-btn" class="btn primary">Scan Nearby Wi-Fi</button>
+              <button id="rep-disc-btn" class="btn danger ghost">Disconnect</button>
+            </div>
+            <div class="form-grid" style="margin-top:14px;">
+              <div class="field"><label>SSID</label><input id="rep-ssid" type="text" placeholder="Select from scan or type"></div>
+              <div class="field"><label>Password</label><input id="rep-pass" type="password" placeholder="Leave empty if Open"></div>
+              <div class="field">
+                <label>Security</label>
+                <select id="rep-enc">
+                  <option value="psk2">WPA2-PSK</option>
+                  <option value="none">Open (No Password)</option>
+                  <option value="sae-mixed">WPA2/WPA3 Mixed</option>
+                </select>
+              </div>
+            </div>
+            <details class="adv-box">
+              <summary>Advanced (Channel Lock / BSSID / MAC Clone)</summary>
+              <div class="form-grid" style="margin-top:10px;">
+                <div class="field"><label>Channel Lock</label><input id="rep-chan" type="text" placeholder="Auto"></div>
+                <div class="field"><label>Lock BSSID</label><input id="rep-bssid" type="text" placeholder="Optional AP MAC"></div>
+                <div class="field"><label>MAC Clone</label><input id="rep-mac" type="text" placeholder="Optional Hotel MAC"></div>
+              </div>
+            </details>
+            <button id="rep-conn-btn" class="btn accent" style="margin-top:10px;">Connect Repeater</button>
+            <div id="rep-scan-results" class="table-wrap" style="margin-top:14px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>My Wi-Fi Access Point</h3>
+              <span id="ap-badge" class="badge green">Active</span>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>SSID</label><input id="ap-ssid" type="text"></div>
+              <div class="field"><label>New Password (optional)</label><input id="ap-key" type="password" placeholder="Leave blank to keep current"></div>
+              <div class="field">
+                <label>Channel</label>
+                <select id="ap-chan">
+                  <option value="auto">Auto</option>
+                  <option value="1">1</option><option value="3">3</option><option value="6">6</option>
+                  <option value="9">9</option><option value="11">11</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Width</label>
+                <select id="ap-ht">
+                  <option value="HT20">HT20 (Best Stability)</option>
+                  <option value="HT40">HT40</option>
+                </select>
+              </div>
+              <div class="field check-field">
+                <label><input id="ap-dis" type="checkbox"> Disable Wi-Fi AP</label>
+              </div>
+            </div>
+            <button id="ap-save-btn" class="btn primary" style="margin-top:12px;">Save AP Settings</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: KRONES OT -->
+      <section id="tab-krones" class="tab-panel">
+        <div class="mode-cards">
+          <div class="mode-card" data-mode="travel">
+            <div class="mode-title">Travel / Hotel</div>
+            <div class="mode-desc">eth1 DHCP WAN + Tailscale</div>
+            <span class="badge blue">DHCP WAN</span>
+          </div>
+          <div class="mode-card" data-mode="krones_line">
+            <div class="mode-title">Krones Line (OT NAT)</div>
+            <div class="mode-desc">Multi-machine via Line Gateway</div>
+            <span class="badge amber">ZERO DHCP • IT≠OT</span>
+          </div>
+          <div class="mode-card" data-mode="krones_machine">
+            <div class="mode-title">Krones Machine</div>
+            <div class="mode-desc">Direct PROFINET 192.168.0.x</div>
+            <span class="badge green">ISOLATED • ARP GUARD</span>
+          </div>
+          <div class="mode-card" data-mode="krones_l2">
+            <div class="mode-title">L2 PROFINET Bridge</div>
+            <div class="mode-desc">TIA Portal DCP / Accessible Devices</div>
+            <span class="badge red">L2 BRIDGE • NO DHCP</span>
+          </div>
+        </div>
+
+        <div class="two-col" style="margin-top:16px;">
+          <div class="card">
+            <div class="card-head">
+              <h3>OT Interface Configuration (eth1)</h3>
+              <span class="muted sm">Switch: LEFT=Travel | RIGHT=Krones</span>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>Technician / PROFINET IP</label><input id="fm-ip" type="text" placeholder="192.168.0.240"></div>
+              <div class="field"><label>Netmask</label><input id="fm-mask" type="text" placeholder="255.255.255.0"></div>
+              <div class="field"><label>Line Gateway (Line Mode)</label><input id="fm-gw" type="text" placeholder="e.g. 10.50.10.1"></div>
+              <div class="field"><label>Extra Line Subnets (CIDR)</label><input id="fm-routes" type="text" placeholder="e.g. 10.50.0.0/16"></div>
+              <div class="field check-field">
+                <label><input id="fm-arp" type="checkbox" checked> ARP Duplicate-IP Guard (Pre-Flight)</label>
+              </div>
+            </div>
+            <div class="btn-row" style="margin-top:12px;">
+              <button id="fm-apply-btn" class="btn primary">Apply Mode</button>
+              <button id="fm-probe-btn" class="btn accent">Probe PLC (.2) &amp; HMI (.250)</button>
+              <button id="fm-scan-btn" class="btn ghost">Find Free IPs (ARP)</button>
+            </div>
+            <div id="fm-probe-out" class="probe-panel hidden"></div>
+            <div id="fm-scan-out" class="probe-panel hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Saved Krones Profiles</h3>
+            </div>
+            <div class="btn-row" style="margin-bottom:12px;">
+              <input id="fm-prof-name" type="text" class="grow" placeholder="New profile name (e.g. Filler Line 3)">
+              <button id="fm-prof-save" class="btn accent">Save</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>Mode / IP</th><th>Actions</th></tr></thead>
+                <tbody id="fm-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: VPN -->
+      <section id="tab-vpn" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <h3>Tailscale Mesh</h3>
+              <span id="ts-badge" class="badge gray">—</span>
+            </div>
+            <div class="kv-list">
+              <div><span class="muted">Tailscale IP</span><code id="ts-ip">—</code></div>
+              <div><span class="muted">Hostname</span><strong id="ts-host">—</strong></div>
+              <div><span class="muted">Version</span><span id="ts-ver">—</span></div>
+              <div><span class="muted">Active Exit Node</span><span id="ts-exit-cur">None (Direct)</span></div>
+            </div>
+            <div id="ts-auth-box" class="alert hidden"></div>
+            <div class="form-grid" style="margin-top:12px;">
+              <div class="field">
+                <label>Exit Node</label>
+                <select id="ts-exit-sel"><option value="">None (Direct Internet)</option></select>
+              </div>
+              <div class="field check-field"><label><input id="ts-routes" type="checkbox" checked> Accept Homelab Routes</label></div>
+              <div class="field check-field"><label><input id="ts-ssh" type="checkbox" checked> Tailscale SSH</label></div>
+              <div class="field check-field"><label><input id="ts-adv-exit" type="checkbox"> Advertise as Exit Node</label></div>
+              <div class="field check-field"><label><input id="ts-dns" type="checkbox"> Accept Tailscale DNS</label></div>
+            </div>
+            <div class="btn-row" style="margin-top:12px;">
+              <button id="ts-apply-btn" class="btn primary">Apply &amp; Connect</button>
+              <button id="ts-down-btn" class="btn danger ghost">Disconnect</button>
+              <button id="ts-restart-btn" class="btn ghost">Restart</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Kernel WireGuard</h3>
+              <span id="wg-badge" class="badge blue">Ready</span>
+            </div>
+            <p class="muted sm">Hardware-speed in-kernel WireGuard (45–65 Mbps on QCA9533) is installed and ready.</p>
+            <div id="wg-list" class="muted sm" style="margin:10px 0;">Active interfaces: none</div>
+            <a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Configure WireGuard in LuCI ↗</a>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-head"><h3>Tailnet Peers</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Hostname</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Link</th><th>Exit</th></tr></thead>
+              <tbody id="ts-peers-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SYSTEM & TOOLS -->
+      <section id="tab-system" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head"><h3>Field Diagnostic Tool (Ping / TCP Port)</h3></div>
+            <div class="form-grid">
+              <div class="field"><label>Host / IP</label><input id="tool-host" type="text" placeholder="192.168.0.2 or 1.1.1.1"></div>
+              <div class="field"><label>TCP Port (optional, empty = Ping)</label><input id="tool-port" type="text" placeholder="102 (S7), 5900 (VNC), 80"></div>
+            </div>
+            <button id="tool-run-btn" class="btn primary" style="margin-top:10px;">Run Check</button>
+            <pre id="tool-out" class="code-out hidden"></pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>System Controls</h3></div>
+            <div class="btn-col">
+              <a href="/cgi-bin/luci/admin/system/admin/password" target="_blank" class="btn ghost full">Change Root Password (LuCI) ↗</a>
+              <a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost full">Manage SSH Keys (LuCI) ↗</a>
+              <a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost full">Backup / Flash Firmware (LuCI) ↗</a>
+              <button id="sys-reboot-btn" class="btn danger full">Reboot Router</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

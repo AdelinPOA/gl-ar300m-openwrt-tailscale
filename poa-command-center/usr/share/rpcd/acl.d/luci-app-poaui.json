@@ -1,0 +1,21 @@
+{
+	"luci-app-poaui": {
+		"description": "Grant access to POA-WRT Command Center UI",
+		"read": {
+			"ubus": {
+				"luci.poaui": [ "overview", "ap_get", "ot_scan", "tool_test" ],
+				"luci.fieldmode": [ "status", "probe" ],
+				"luci.repeater": [ "status", "scan" ],
+				"luci.tailscale": [ "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.poaui": [ "ap_set", "reboot" ],
+				"luci.fieldmode": [ "apply", "save_profile", "delete_profile" ],
+				"luci.repeater": [ "connect", "disconnect" ],
+				"luci.tailscale": [ "apply", "action" ]
+			}
+		}
+	}
+}

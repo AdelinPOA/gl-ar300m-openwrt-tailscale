@@ -1,0 +1,187 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+list)
+	echo '{"overview":{},"ap_get":{},"ap_set":{"ssid":"string","key":"string","channel":"string","htmode":"string","disabled":"boolean"},"ot_scan":{"subnet":"string"},"tool_test":{"host":"string","port":"string"},"reboot":{}}'
+	;;
+call)
+	case "$2" in
+	overview)
+		mem_tot=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+		mem_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+		ov_tot=$(df -k /overlay | awk 'NR==2{print $2}')
+		ov_used=$(df -k /overlay | awk 'NR==2{print $3}')
+		ov_avail=$(df -k /overlay | awk 'NR==2{print $4}')
+		up_sec=$(awk '{printf "%d", $1}' /proc/uptime)
+		load=$(awk '{print $1" "$2" "$3}' /proc/loadavg)
+		guard=0; pgrep -f "/usr/sbin/ar300m-guard" >/dev/null 2>&1 && guard=1
+		bbr=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo "unknown")
+
+		eth1_link=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
+		eth1_ip=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
+		sta_ip=$(ip -4 addr show phy0-sta0 2>/dev/null | awk '/inet /{print $2; exit}')
+		sta_ssid=$(iwinfo phy0-sta0 info 2>/dev/null | awk -F'"' '/ESSID:/{print $2}')
+		lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2; exit}')
+		ap_ssid=$(uci -q get wireless.default_radio0.ssid || echo "POA-WRT")
+		ap_dis=$(uci -q get wireless.default_radio0.disabled || echo "0")
+		def_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+		def_gw=$(ip route show default 2>/dev/null | awk 'NR==1{print $3}')
+
+		# Active WireGuard interfaces
+		wg_ifs=$(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | tr '\n' ' ')
+
+		json_init
+		json_add_int mem_total_kb "${mem_tot:-0}"
+		json_add_int mem_avail_kb "${mem_avail:-0}"
+		json_add_int ov_total_kb "${ov_tot:-0}"
+		json_add_int ov_used_kb "${ov_used:-0}"
+		json_add_int ov_avail_kb "${ov_avail:-0}"
+		json_add_int uptime_sec "${up_sec:-0}"
+		json_add_string load "$load"
+		json_add_boolean guard_running "$guard"
+		json_add_string tcp_cc "$bbr"
+		json_add_int eth1_link "$eth1_link"
+		json_add_string eth1_ip "${eth1_ip:-}"
+		json_add_string sta_ip "${sta_ip:-}"
+		json_add_string sta_ssid "${sta_ssid:-}"
+		json_add_string lan_ip "${lan_ip:-192.168.8.1/24}"
+		json_add_string ap_ssid "$ap_ssid"
+		json_add_boolean ap_enabled "$([ "$ap_dis" = "0" ] && echo 1 || echo 0)"
+		json_add_string default_dev "${def_dev:-none}"
+		json_add_string default_gw "${def_gw:-none}"
+		json_add_string wg_ifaces "${wg_ifs:-}"
+
+		# Connected DHCP clients
+		json_add_array clients
+		if [ -f /tmp/dhcp.leases ]; then
+			while read -r exp mac ip host cid; do
+				[ -z "$ip" ] && continue
+				json_add_object ""
+				json_add_string mac "$mac"
+				json_add_string ip "$ip"
+				json_add_string host "${host:-*}"
+				json_close_object
+			done < /tmp/dhcp.leases
+		fi
+		json_close_array
+		json_dump
+		;;
+
+	ap_get)
+		ssid=$(uci -q get wireless.default_radio0.ssid || echo "POA-WRT")
+		chan=$(uci -q get wireless.radio0.channel || echo "auto")
+		ht=$(uci -q get wireless.radio0.htmode || echo "HT20")
+		dis=$(uci -q get wireless.default_radio0.disabled || echo "0")
+		enc=$(uci -q get wireless.default_radio0.encryption || echo "psk2")
+
+		json_init
+		json_add_string ssid "$ssid"
+		json_add_string channel "$chan"
+		json_add_string htmode "$ht"
+		json_add_boolean disabled "$([ "$dis" = "1" ] && echo 1 || echo 0)"
+		json_add_string encryption "$enc"
+		json_dump
+		;;
+
+	ap_set)
+		read -r input
+		json_load "$input"
+		json_get_var ssid ssid ""
+		json_get_var key key ""
+		json_get_var channel channel ""
+		json_get_var htmode htmode ""
+		json_get_var disabled disabled 0
+
+		[ -n "$ssid" ] && uci set wireless.default_radio0.ssid="$ssid"
+		if [ -n "$key" ]; then
+			uci set wireless.default_radio0.encryption="psk2"
+			uci set wireless.default_radio0.key="$key"
+		fi
+		[ -n "$channel" ] && uci set wireless.radio0.channel="$channel"
+		[ -n "$htmode" ] && uci set wireless.radio0.htmode="$htmode"
+		uci set wireless.default_radio0.disabled="$disabled"
+		uci commit wireless
+		(sleep 1; wifi reload) >/dev/null 2>&1 &
+
+		echo '{"rc":0,"output":"Wi-Fi AP settings saved. Reloading radio0..."}'
+		;;
+
+	ot_scan)
+		# Gentle, safe technician range check (.230-.249) + passive ARP neighbor table on eth1
+		read -r input
+		json_load "$input"
+		json_get_var subnet subnet ""
+		if [ -z "$subnet" ]; then
+			ot_ip=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")
+			subnet=$(echo "$ot_ip" | awk -F. '{print $1"."$2"."$3}')
+		fi
+
+		json_init
+		json_add_string prefix "$subnet"
+
+		# Active neighbors currently known on eth1 (zero network load!)
+		json_add_array neighbors
+		ip neigh show dev eth1 2>/dev/null | while read -r nip dev ll mac state rest; do
+			[ -z "$nip" ] && continue
+			[ "$state" = "FAILED" ] && continue
+			json_add_object ""
+			json_add_string ip "$nip"
+			json_add_string mac "${mac:-—}"
+			json_add_string state "${state:-—}"
+			json_close_object
+		done
+		json_close_array
+
+		# Gently check 5 common free technician slots (.235, .240, .241, .245, .249) via fast 1-packet arping
+		json_add_array suggested_free
+		carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
+		for host in 235 240 241 245 249; do
+			cand="${subnet}.${host}"
+			busy=0
+			if [ "$carrier" = "1" ] && command -v arping >/dev/null 2>&1; then
+				out=$(arping -D -I eth1 -c 1 -w 1 "$cand" 2>&1 || true)
+				echo "$out" | grep -qiE "Unicast reply|Received [1-9]" && busy=1
+			fi
+			[ "$busy" = "0" ] && json_add_string "" "$cand"
+		done
+		json_close_array
+		json_dump
+		;;
+
+	tool_test)
+		read -r input
+		json_load "$input"
+		json_get_var host host ""
+		json_get_var port port ""
+		if [ -z "$host" ]; then
+			echo '{"rc":1,"output":"Host is required"}'
+			exit 0
+		fi
+		# Strict input sanitization (only IP/hostname chars)
+		if ! echo "$host" | grep -qE '^[a-zA-Z0-9._-]+$'; then
+			echo '{"rc":1,"output":"Invalid host characters"}'
+			exit 0
+		fi
+		if [ -n "$port" ] && echo "$port" | grep -qE '^[0-9]+$'; then
+			if nc -z -w 2 "$host" "$port" >/dev/null 2>&1; then
+				out="TCP $host:$port -> OPEN"
+			else
+				out="TCP $host:$port -> CLOSED / TIMEOUT"
+			fi
+		else
+			out=$(ping -c 3 -W 2 "$host" 2>&1 || true)
+		fi
+		json_init
+		json_add_int rc 0
+		json_add_string output "$out"
+		json_dump
+		;;
+
+	reboot)
+		(sleep 2; reboot) >/dev/null 2>&1 &
+		echo '{"rc":0,"output":"Rebooting GL-AR300M..."}'
+		;;
+	esac
+	;;
+esac
