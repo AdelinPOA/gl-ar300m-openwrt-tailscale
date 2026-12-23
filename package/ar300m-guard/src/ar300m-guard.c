@@ -105,17 +105,14 @@ static int is_ot_mode(void) {
         if (!in_global) continue;
         if (strncmp(p, "option ", 7) != 0) continue;
 
-        char *m = strstr(p, "mode");
-        if (!m) continue;
-        /* Ensure keyword is literally "option mode <value>" */
-        if (m == p + 7 || (m > p + 7 && isspace((unsigned char)m[-1]) && isspace((unsigned char)m[4]))) {
-            if (strstr(m + 4, "krones_machine") ||
-                strstr(m + 4, "krones_line") ||
-                strstr(m + 4, "krones_l2")) {
-                ot = 1;
-            }
-            break;
+        const char *k = p + 7;
+        while (*k && isspace((unsigned char)*k)) k++;
+        if (strncmp(k, "mode", 4) != 0 || !isspace((unsigned char)k[4])) continue;
+        const char *v = k + 4;
+        if (strstr(v, "krones_machine") || strstr(v, "krones_line") || strstr(v, "krones_l2")) {
+            ot = 1;
         }
+        break;
     }
     fclose(f);
     return ot;

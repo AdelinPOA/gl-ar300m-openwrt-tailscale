@@ -31,7 +31,7 @@ function cmdOut(cmd) {
 	return { rc, out: trim(out) };
 }
 
-function localApiGetViaSocket(path) {
+function localApiReqViaSocket(method, path, bodyObj) {
 	let sockMod = null;
 	try {
 		sockMod = require('socket');
@@ -48,7 +48,13 @@ function localApiGetViaSocket(path) {
 			s.close();
 			return null;
 		}
-		const req = `GET ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n`;
+		let req = '';
+		if (bodyObj != null) {
+			const body = sprintf('%J', bodyObj);
+			req = `${method} ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nContent-Type: application/json\r\nContent-Length: ${length(body)}\r\nConnection: close\r\n\r\n${body}`;
+		} else {
+			req = `${method} ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n`;
+		}
 		if (s.send(req) == null) {
 			s.close();
 			return null;
@@ -58,8 +64,10 @@ function localApiGetViaSocket(path) {
 		const deadline = time() + 3;
 		while (time() <= deadline) {
 			if (type(sockMod.poll) == 'function') {
-				const ev = sockMod.poll(2000, [ s, sockMod.POLLIN ]);
-				if (!ev || !length(ev)) break;
+				const ev = sockMod.poll(2000, [ s, sockMod.POLLIN ?? 1 ]);
+				const rev = (ev && ev[0]) ? int(ev[0][1] ?? 0) : 0;
+				const readyMask = (sockMod.POLLIN ?? 1) | (sockMod.POLLHUP ?? 16);
+				if (!(rev & readyMask)) break;
 			}
 			const chunk = s.recv(4096);
 			if (chunk == null || length(chunk) == 0) break;
@@ -71,11 +79,24 @@ function localApiGetViaSocket(path) {
 
 		const sep = index(raw, '\r\n\r\n');
 		if (sep < 0) return null;
-		const statusLine = substr(raw, 0, index(raw, '\r\n'));
-		if (!match(statusLine, /^HTTP\/1\.[01]\s+200\b/)) return null;
+		const statusEnd = index(raw, '\r\n');
+		if (statusEnd < 0) return null;
+		const statusLine = substr(raw, 0, statusEnd);
+		const sm = match(statusLine, /^HTTP\/1\.[01]\s+(\d{3})\b/);
+		if (!sm) return { ok: false, status: 0, error: 'Malformed HTTP response' };
+		const code = int(sm[1]);
 		const body = substr(raw, sep + 4);
-		const parsed = json(body);
-		return type(parsed) == 'object' ? parsed : null;
+		if (code == 204) return { ok: true, status: 204, data: {} };
+		if (code == 200) {
+			if (!trim(body)) return { ok: true, status: 200, data: {} };
+			try {
+				const parsed = json(body);
+				return { ok: true, status: 200, data: (type(parsed) == 'object' ? parsed : {}) };
+			} catch (e) {
+				return { ok: false, status: 200, error: 'Invalid JSON response' };
+			}
+		}
+		return { ok: false, status: code, error: trim(body) };
 	} catch (e) {
 		try { if (s) s.close(); } catch (e2) {}
 		return null;
@@ -83,8 +104,8 @@ function localApiGetViaSocket(path) {
 }
 
 function localApiGet(path) {
-	const sockRes = localApiGetViaSocket(path);
-	if (sockRes) return sockRes;
+	const sockRes = localApiReqViaSocket('GET', path, null);
+	if (sockRes) return sockRes.ok ? sockRes.data : {};
 
 	if (!access('/usr/bin/curl')) return {};
 	const res = cmdOut(`curl -fsS --max-time 2 --unix-socket ${shellquote(SOCK)} ${shellquote('http://local-tailscaled.sock' + path)} 2>/dev/null`);
@@ -95,6 +116,45 @@ function localApiGet(path) {
 	} catch (e) {
 		return {};
 	}
+}
+
+function localApiWrite(method, path, bodyObj) {
+	const sockRes = localApiReqViaSocket(method, path, bodyObj);
+	if (sockRes) return sockRes;
+
+	if (!access('/usr/bin/curl')) return null;
+	let cmd = `curl -fsS --max-time 2 -X ${shellquote(method)} --unix-socket ${shellquote(SOCK)}`;
+	if (bodyObj != null) {
+		cmd += ` -H 'Content-Type: application/json' --data ${shellquote(sprintf('%J', bodyObj))}`;
+	}
+	cmd += ` ${shellquote('http://local-tailscaled.sock' + path)} 2>&1`;
+	const res = cmdOut(cmd);
+	if (res.rc != 0) return { ok: false, status: res.rc, error: res.out };
+	if (!res.out) return { ok: true, status: 204, data: {} };
+	try {
+		const parsed = json(res.out);
+		return { ok: true, status: 200, data: (type(parsed) == 'object' ? parsed : {}) };
+	} catch (e) {
+		return { ok: true, status: 200, data: {} };
+	}
+}
+
+function bringUpTailscale() {
+	const st = localApiGet('/localapi/v0/status');
+	const bs = st.BackendState || 'Stopped';
+	if (bs == 'Running') {
+		return { rc: 0, out: 'Tailscale is already running.' };
+	}
+	const wr = localApiWrite('PATCH', '/localapi/v0/prefs', { WantRunning: true, WantRunningSet: true });
+	if (wr && wr.ok) {
+		if (bs == 'NeedsLogin' || bs == 'NoState') {
+			localApiWrite('POST', '/localapi/v0/login-interactive', null);
+			return { rc: 0, out: 'Tailscale login initiated. Check status for Auth URL.' };
+		}
+		return { rc: 0, out: 'Tailscale connected (existing routes/settings preserved).' };
+	}
+	// Bare `tailscale up` (no --timeout) preserves simpleUp when socket is unavailable
+	return cmdOut('/usr/sbin/tailscale up 2>&1');
 }
 
 function waitForSocket(maxSec) {
@@ -196,7 +256,7 @@ if (method == 'status') {
 		const st = localApiGet('/localapi/v0/status');
 		const bs = st.BackendState || 'Stopped';
 		if (bs == 'Stopped' || bs == 'NeedsLogin' || bs == 'NoState') {
-			const upRes = cmdOut('/usr/sbin/tailscale up --timeout=12s 2>&1');
+			const upRes = bringUpTailscale();
 			res.rc = upRes.rc;
 			res.out = trim((res.out ? res.out + '\n' : '') + upRes.out);
 		}
@@ -210,9 +270,13 @@ if (method == 'status') {
 	if (sub == 'up') {
 		if (access(STOP_FLAG)) unlink(STOP_FLAG);
 		ensureDaemonRunning();
-		res = cmdOut('/usr/sbin/tailscale up --timeout=12s 2>&1');
+		res = bringUpTailscale();
 	} else if (sub == 'down') {
-		const d = cmdOut('/usr/sbin/tailscale down 2>&1');
+		const wr = localApiWrite('PATCH', '/localapi/v0/prefs', { WantRunning: false, WantRunningSet: true });
+		let d = { rc: 0, out: '' };
+		if (!wr || !wr.ok) {
+			d = cmdOut('/usr/sbin/tailscale down 2>&1');
+		}
 		system('mkdir -p /etc/tailscale');
 		writefile(STOP_FLAG, '1\n');
 		const s = cmdOut('/etc/init.d/tailscale stop 2>&1');

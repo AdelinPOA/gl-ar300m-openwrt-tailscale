@@ -363,6 +363,8 @@ for path in ucode_files:
     code_no_comments = "\n".join(code_lines)
     if "pgrep -f" in code_no_comments:
         errors.append(f"{path}: contains pgrep -f self-match hazard")
+    if path.endswith("luci.tailscale") and "tailscale up --timeout" in code_no_comments:
+        errors.append(f"{path}: must not invoke tailscale up --timeout (breaks simpleUp)")
     # Basic brace/paren/bracket balance check ignoring // comments, strings, and regex literals
     i, n = 0, len(txt)
     stack = []
@@ -456,10 +458,10 @@ STAGE_TMP="$(mktemp -d /tmp/ar300m-stage-test.XXXXXX)"
 if ./scripts/stage-rootfs-files.sh "$STAGE_TMP" >/dev/null; then
   if [ -e "$STAGE_TMP/usr/libexec/rpcd/luci.poaui" ]; then
     fail "stage-rootfs-files.sh staged legacy luci.poaui"
-  elif [ -x "$STAGE_TMP/usr/libexec/rpcd/luci.poaui-diag" ] && [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.poaui" ]; then
+  elif [ -x "$STAGE_TMP/usr/libexec/rpcd/luci.poaui-diag" ] && [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.poaui" ] && [ -f "$STAGE_TMP/lib/upgrade/keep.d/tailscale" ]; then
     pass "stage-rootfs-files.sh staged clean v3 tree with zero collisions"
   else
-    fail "stage-rootfs-files.sh missing expected luci.poaui or luci.poaui-diag"
+    fail "stage-rootfs-files.sh missing expected luci.poaui, luci.poaui-diag, or keep.d/tailscale"
   fi
 else
   fail "stage-rootfs-files.sh failed"

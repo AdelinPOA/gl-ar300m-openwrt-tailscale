@@ -67,12 +67,15 @@ uci commit firewall
 # DNS: balanced cache + rebind allow for Tailscale MagicDNS & poa-srv.eu
 uci set dhcp.@dnsmasq[0].cachesize='1500'
 uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
+uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
+uci -q del_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
 uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
 uci commit dhcp
 
 # LuCI Bootstrap theme (tracked in config/diffconfig; no untracked Argon overlay)
 uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+uci -q delete luci.themes.Argon || true
 uci commit luci
 
 # uhttpd: raise concurrent request limit above 3 and enforce HTTPS redirect

@@ -186,7 +186,7 @@ clear_ot_routes() {
 
 restore_lan_bridge_eth0_only() {
 	lan_dev="$(find_lan_bridge_device)"
-	uci -q del_list "${lan_dev}.ports='eth1'" || uci -q del_list "${lan_dev}.ports=eth1" || true
+	uci -q del_list "${lan_dev}.ports=eth1" || true
 	if ! uci -q get "${lan_dev}.ports" | grep -qw eth0; then
 		uci add_list "${lan_dev}.ports=eth0"
 	fi
@@ -368,6 +368,8 @@ apply_mode() {
 				idx=$((idx + 1))
 			done
 			set +f
+		elif [ -n "$ot_gw" ] && [ -z "$ot_routes" ]; then
+			echo "NOTE: ot_gateway '$ot_gw' saved without ot_routes (no default route installed on OT; add target CIDRs to route via gateway)."
 		fi
 
 		uci set dhcp.lan.ignore='0'

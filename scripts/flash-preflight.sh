@@ -52,7 +52,18 @@ fi
 
 # 3. Read-only SSH hardware probe
 echo "==> Running read-only SSH probe against ${ROUTER_HOST}..."
-PROBE="$(ssh -o ConnectTimeout=5 -o BatchMode=yes "$ROUTER_HOST" '
+SSH_OPTS="${FLASH_SSH_OPTS:--o ConnectTimeout=5}"
+if [ "${FLASH_SSH_BATCH:-0}" = "1" ] && ! printf '%s' "$SSH_OPTS" | grep -q 'BatchMode='; then
+	SSH_OPTS="${SSH_OPTS} -o BatchMode=yes"
+fi
+case "$SSH_OPTS" in
+	*StrictHostKeyChecking=no*|*StrictHostKeyChecking=off*|*"StrictHostKeyChecking no"*|*"StrictHostKeyChecking off"*)
+		echo "BLOCKED: FLASH_SSH_OPTS must not disable StrictHostKeyChecking!" >&2
+		exit 1
+		;;
+esac
+# shellcheck disable=SC2086
+PROBE="$(ssh $SSH_OPTS "$ROUTER_HOST" '
 	echo "===BOARD==="
 	cat /tmp/sysinfo/board_name 2>/dev/null || echo "unknown"
 	echo "===MTD==="

@@ -113,7 +113,27 @@ docker run --rm \
     cp -a /in/ar300m-guard package/ar300m-guard
     cp /in/diffconfig .config
     make defconfig
-    make -j"${JOBS}" V=s
+    for sym in \
+      CONFIG_PACKAGE_ucode-mod-socket=y \
+      CONFIG_PACKAGE_ca-bundle=y \
+      CONFIG_PACKAGE_ar300m-guard=y \
+      CONFIG_PACKAGE_iputils-arping=y \
+      CONFIG_PACKAGE_zram-swap=y \
+      CONFIG_PACKAGE_luci-ssl=y; do
+      if ! grep -qx "$sym" .config; then
+        echo "ERROR: Required symbol dropped by make defconfig: $sym" >&2
+        exit 1
+      fi
+    done
+    if grep -qx "CONFIG_KERNEL_DEBUG_FS=y" .config; then
+      echo "ERROR: CONFIG_KERNEL_DEBUG_FS=y remained enabled after make defconfig!" >&2
+      exit 1
+    fi
+    if ! make -j"${JOBS}" > /build/build.log 2>&1; then
+      echo "ERROR: Parallel build failed; re-running -j1 V=s (last 80 lines of build.log follow):" >&2
+      tail -n 80 /build/build.log >&2
+      make -j1 V=s
+    fi
   '
 
 # 6. Collect artifacts + SHA256SUMS
