@@ -182,7 +182,7 @@ function readArgs() {
 }
 
 function asBool(v, defVal) {
-	if (v === undefined || v === null) return defVal;
+	if (v === null) return defVal;
 	return v === true || v === 1 || v === '1' || v === 'true';
 }
 

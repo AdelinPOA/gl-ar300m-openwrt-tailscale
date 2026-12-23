@@ -363,6 +363,8 @@ for path in ucode_files:
     code_no_comments = "\n".join(code_lines)
     if "pgrep -f" in code_no_comments:
         errors.append(f"{path}: contains pgrep -f self-match hazard")
+    if re.search(r"\bundefined\b", code_no_comments):
+        errors.append(f"{path}: uses JS 'undefined' (not declared in ucode strict mode)")
     if path.endswith("luci.tailscale") and "tailscale up --timeout" in code_no_comments:
         errors.append(f"{path}: must not invoke tailscale up --timeout (breaks simpleUp)")
     # Basic brace/paren/bracket balance check ignoring // comments, strings, and regex literals
