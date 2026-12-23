@@ -1,11 +1,11 @@
 #!/bin/sh
 
-# System & zram (LZ4)
+# System & zram (lzo-rle matches CONFIG_KERNEL_ZRAM_BACKEND_FORCE_LZO=y)
 uci set system.@system[0].hostname='GL-AR300M'
 uci set system.@system[0].zonename='Europe/Bucharest'
 uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
 uci set system.@system[0].log_size='64'
-uci set system.@system[0].zram_comp_algo='lz4'
+uci set system.@system[0].zram_comp_algo='lzo-rle'
 uci commit system
 
 # Network: 192.168.8.1/24, single-core packet_steering=0, WAN metric 10, trm_wwan metric 20, tailscale0
@@ -26,12 +26,16 @@ uci set network.tailscale.proto='none'
 uci set network.tailscale.device='tailscale0'
 uci commit network
 
-# Firewall: Software Flow Offloading + Tailscale zone + trm_wwan in WAN
-uci set firewall.@defaults[0].flow_offloading='1'
+# Firewall: disable flow_offloading so fq_codel + Tailscale/WireGuard nftables stay accurate
+uci set firewall.@defaults[0].flow_offloading='0'
 uci set firewall.@defaults[0].flow_offloading_hw='0'
 
-if ! uci get firewall.@zone[1].network 2>/dev/null | grep -qw trm_wwan; then
-  uci add_list firewall.@zone[1].network='trm_wwan'
+# Dynamically locate WAN zone instead of hardcoded firewall.@zone[1]
+wan_zone="$(uci show firewall 2>/dev/null | awk -F'[.=]' '/\.name='\''?wan'\''?$/{print $2; exit}')"
+if [ -n "$wan_zone" ]; then
+  if ! uci -q get "firewall.${wan_zone}.network" 2>/dev/null | grep -qw trm_wwan; then
+    uci add_list "firewall.${wan_zone}.network=trm_wwan"
+  fi
 fi
 
 uci -q delete firewall.tailscale || true
@@ -60,22 +64,26 @@ uci set firewall.ts_to_wan.src='tailscale'
 uci set firewall.ts_to_wan.dest='wan'
 uci commit firewall
 
-# DNS: larger cache + rebind allow for Tailscale MagicDNS & poa-srv.eu
+# DNS: balanced cache + rebind allow for Tailscale MagicDNS & poa-srv.eu
 uci set dhcp.@dnsmasq[0].cachesize='1500'
 uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
 uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
 uci commit dhcp
 
-# LuCI Argon default theme
-uci set luci.themes.Argon='/luci-static/argon'
-uci set luci.main.mediaurlbase='/luci-static/argon'
+# LuCI Bootstrap theme (tracked in config/diffconfig; no untracked Argon overlay)
+uci set luci.main.mediaurlbase='/luci-static/bootstrap'
 uci commit luci
+
+# uhttpd: raise concurrent request limit above 3 and enforce HTTPS redirect
+uci set uhttpd.main.max_requests='6'
+uci set uhttpd.main.redirect_https='1'
+uci commit uhttpd
 
 # Enable tailscale, ar300m-guard, and poa-smartmode on boot
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
-[ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable
-/etc/init.d/travelmate disable
+[ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable || true
+[ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true
 
 exit 0

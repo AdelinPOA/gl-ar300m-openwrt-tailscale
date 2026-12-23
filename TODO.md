@@ -83,14 +83,14 @@
 
 ## Phase 3 — Flash Optimization (~0.68+ MiB), Reproducibility & Runtime Tuning
 
-- [ ] `[P1]` Fix ZRAM mismatch: set `zram_comp_algo='lzo-rle'` in `files/etc/uci-defaults/99-ar300m-ultimate:8` and drop dead `kmod-lib-lz4` + `kmod-lib-lz4-decompress` (**14 KiB**).
-- [ ] `[P1]` Disable `CONFIG_KERNEL_DEBUG_FS` and `CONFIG_KERNEL_CRASHLOG` in `config/diffconfig` to clear the 844 B overflow past `0x2c0000` and reclaim the wasted **64 KiB** kernel eraseblock gap.
-- [ ] `[P1]` Replace `curl` with `ucode-mod-socket` (~15 KiB) and remove `curl`, `libcurl4`, and `libnghttp2-14` (**~310 KiB net**); keep `zlib` (`apk-mbedtls`) and **explicitly add `CONFIG_PACKAGE_ca-bundle=y`** (required by `ts_omit_bakedroots`).
-- [ ] `[P1]` Resolve untracked Argon theme: drop `luci-theme-argon` (**271 KiB** saved; keep `luci-theme-bootstrap` + POA UI) *or* formally track it stripped of `176 KiB` `bg1.webp` + `.woff2` fonts, and align `99-ar300m-ultimate:71-72`.
-- [ ] `[P1]` Remove disabled `travelmate` + `luci-app-travelmate` (**31 KiB**) and orphan `luci-proto-ppp` (**2 KiB**).
-- [ ] `[P2]` Decide optional Tier 2/3 cuts: USB stack (**100 KiB**), IPv6 userland (**72 KiB**), `ts_omit_iptables` / `ts_omit_portmapper` (~**50–150 KiB**), `ts_omit_ssh` (~**300–450 KiB**).
-- [ ] `[P1]` Pin `golang` tag/digest and fix `${VERSION}` quoting in `scripts/build-tailscale-slim.sh:11-22`; add reproducible `scripts/build-firmware.sh` orchestrator using `docker/Dockerfile`.
-- [ ] `[P2]` Tune `files/etc/sysctl.d/99-tailscale.conf` socket/conntrack limits for 128 MiB RAM, replace hardcoded `firewall.@zone[1]` in `99-ar300m-ultimate:34`, evaluate `flow_offloading=0` with `fq_codel`/Tailscale, and set `uhttpd` `max_requests=6` + `redirect_https=1`.
+- [x] `[P1]` Fix ZRAM mismatch: set `zram_comp_algo='lzo-rle'` in `files/etc/uci-defaults/99-ar300m-ultimate` and drop dead `kmod-lib-lz4` + `kmod-lib-lz4-decompress` (**14 KiB**).
+- [x] `[P1]` Disable `CONFIG_KERNEL_DEBUG_FS`, `CONFIG_KERNEL_DEBUG_KERNEL`, and `CONFIG_KERNEL_CRASHLOG` in `config/diffconfig` to clear the 844 B overflow past `0x2c0000` and reclaim the wasted **64 KiB** kernel eraseblock gap.
+- [x] `[P1]` Replace `curl` with `ucode-mod-socket` (~15 KiB) and remove `curl`, `libcurl4`, and `libnghttp2-14` (**~310 KiB net**); keep `zlib` (`apk-mbedtls`) and **explicitly add `CONFIG_PACKAGE_ca-bundle=y`** (required by `ts_omit_bakedroots`).
+- [x] `[P1]` Resolve untracked Argon theme: drop `luci-theme-argon` (**271 KiB** saved; keep `luci-theme-bootstrap` + POA UI) and align `99-ar300m-ultimate`.
+- [x] `[P1]` Remove disabled `travelmate` + `luci-app-travelmate` (**31 KiB**) and orphan `luci-proto-ppp` (**2 KiB**).
+- [ ] `[P2]` Decide optional Tier 2/3 cuts: USB stack (**100 KiB**), IPv6 userland (**72 KiB**), `ts_omit_iptables` / `ts_omit_portmapper` (~**50–150 KiB**), `ts_omit_ssh` (~**300–450 KiB**). *(Kept intact for zero feature loss; opt in later if needed.)*
+- [x] `[P1]` Pin `golang` tag/digest and fix `${VERSION}` quoting in `scripts/build-tailscale-slim.sh`; add reproducible `scripts/build-firmware.sh` orchestrator using `docker/Dockerfile`.
+- [x] `[P2]` Tune `files/etc/sysctl.d/99-tailscale.conf` socket/conntrack limits for 128 MiB RAM, replace hardcoded `firewall.@zone[1]` in `99-ar300m-ultimate`, disable `flow_offloading` (`0`) for `fq_codel`/Tailscale, and set `uhttpd` `max_requests=6` + `redirect_https=1`.
 
 **Exit Gate:** Clean-room build succeeds with zero untracked overlays; `sysupgrade.bin` ≤ `12.2 MiB` and usable `/overlay` ≥ `3.0 MiB`.
 
