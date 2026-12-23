@@ -24,9 +24,9 @@
 
 ## Phase 1 — Deduplicate & Single Source of Truth
 
-- [ ] `[P1]` Consolidate `luci-app-fieldmode`, `luci-app-repeater`, `luci-app-tailscale`, and `poa-command-center` into clean OpenWrt packages (or a single canonical source tree + assembly script).
-- [ ] `[P1]` Delete byte-identical duplicate copies of `luci.fieldmode`, `field-mode.sh`, and `luci.tailscale` from `poa-command-center/`.
-- [ ] `[P0]` Delete legacy shell `poa-command-center/usr/libexec/rpcd/luci.poaui` so `usr/share/rpcd/ucode/luci.poaui` is the sole owner of `luci.poaui` (matching live router).
+- [x] `[P1]` Consolidate `luci-app-fieldmode`, `luci-app-repeater`, `luci-app-tailscale`, and `poa-command-center` into clean OpenWrt packages (or a single canonical source tree + assembly script). *(Implemented via collision-checked `scripts/stage-rootfs-files.sh`.)*
+- [x] `[P1]` Delete byte-identical duplicate copies of `luci.fieldmode`, `field-mode.sh`, and `luci.tailscale` from `poa-command-center/`.
+- [x] `[P0]` Delete legacy shell `poa-command-center/usr/libexec/rpcd/luci.poaui` so `usr/share/rpcd/ucode/luci.poaui` is the sole owner of `luci.poaui` (matching live router).
 
 **Exit Gate:** Zero duplicate `rpcd`/`sbin` files in the repo; `ubus list luci.*` shows exactly one owner per object.
 
