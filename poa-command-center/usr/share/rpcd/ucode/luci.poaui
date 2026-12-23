@@ -1,11 +1,14 @@
 // POA-WRT Command Center v3 — Native In-Process rpcd-mod-ucode Plugin
-// Runs zero-fork inside rpcd for ~15-30ms telemetry latency & <5% CPU on MIPS 24Kc.
+// Uses native nl80211 & rtnl bindings (zero iw/iwinfo forks) for low-latency telemetry.
+// Blocking probes (ot_scan, tool_test, smart_detect) live in forked /usr/libexec/rpcd/luci.poaui-diag.
 'use strict';
 
 import { readfile, lsdir, popen, access, writefile } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { pow } from 'math';
+import * as nl80211 from 'nl80211';
+import * as rtnl from 'rtnl';
 
 function ubCall(obj, method, params) {
 	const c = connect();
@@ -41,6 +44,42 @@ function dbmToMw(dbm) {
 	const d = int(dbm);
 	if (d <= 0) return '1';
 	return sprintf('%d', int(pow(10, d / 10.0) + 0.5));
+}
+
+function freqToChannel(freq) {
+	const f = int(freq);
+	if (f <= 0) return null;
+	if (f == 2484) return '14';
+	if (f >= 2412 && f <= 2472) return `${int((f - 2407) / 5)}`;
+	if (f >= 5170 && f <= 5895) return `${int((f - 5000) / 5)}`;
+	return null;
+}
+
+function widthToHtMode(w) {
+	if (w == null) return null;
+	// Linux enum nl80211_chan_width integer values (not exported as constants in OpenWrt nl80211.so)
+	const v = int(w);
+	if (v == 2) return 'HT40';
+	if (v == 3 || v == 4) return 'VHT80';
+	if (v == 5) return 'VHT160';
+	if (v == 0 || v == 1) return 'HT20';
+	return null;
+}
+
+function hasCtrl(s) {
+	for (let i = 0; i < length(s); i++) {
+		const c = ord(s, i);
+		if (c < 0x20 || c == 0x7f) return true;
+	}
+	return false;
+}
+
+function isPrintableAscii(s) {
+	for (let i = 0; i < length(s); i++) {
+		const c = ord(s, i);
+		if (c < 0x20 || c > 0x7e) return false;
+	}
+	return true;
 }
 
 // Static hardware/OS strings cached once in process memory
@@ -156,60 +195,190 @@ function getWireguardIfaces() {
 	return join(' ', wg);
 }
 
-// Helper to parse `iw dev phy0-ap0 info` + `iw dev phy0-ap0 station dump` in a single fast call (~20ms)
-// NEVER call ubus 'iwinfo' from inside an rpcd-mod-ucode plugin (iwinfo runs inside rpcd -> self-deadlock!).
-function getWifiLiveFast(hasSta) {
-	const out = cmdOut('iw dev phy0-ap0 info 2>/dev/null; echo ===STA===; iw dev phy0-ap0 station dump 2>/dev/null' + (hasSta ? '; echo ===UPLINK===; iw dev phy0-sta0 info 2>/dev/null' : ''));
-	const parts = split(out, '===STA===');
-	const infoStr = parts[0] || '';
-	const rest = split(parts[1] || '', '===UPLINK===');
-	const staStr = rest[0] || '';
-	const upStr = rest[1] || '';
+// Zero-fork native nl80211 telemetry for phy0-ap0 and phy0-sta0
+function getWifiLiveNative(hasSta, u) {
+	const res = {
+		wiphy: 0,
+		freq_mhz: 0,
+		channel: null,
+		freq: '2.4 GHz',
+		htmode: null,
+		txpower: null,
+		noise: '—',
+		sta_ssid: '',
+		stations: {}
+	};
 
-	const chM = match(infoStr, /channel\s+(\d+)\s+\((\d+)\s*MHz\)/);
-	const wM = match(infoStr, /width:\s+(\d+)\s*MHz/);
-	const txM = match(infoStr, /txpower\s+([0-9.]+)\s*dBm/);
-	const upSsidM = match(upStr, /ssid\s+([^\n]+)/);
-
-	const stations = {};
-	let curMac = '';
-	for (let line in split(staStr, '\n')) {
-		const sm = match(line, /^Station\s+([0-9a-fA-F:]{17})/);
-		if (sm) {
-			curMac = lc(sm[1]);
-			stations[curMac] = { signal: '', rate: '', rx_rate: '', rx_bytes: '0', tx_bytes: '0', connected_sec: 0 };
-			continue;
-		}
-		if (!curMac) continue;
-		const st = stations[curMac];
-		let m;
-		if ((m = match(line, /^\s*signal:\s*(-?\d+)/))) st.signal = m[1];
-		else if ((m = match(line, /^\s*tx bitrate:\s*([0-9.]+)/))) st.rate = m[1];
-		else if ((m = match(line, /^\s*rx bitrate:\s*([0-9.]+)/))) st.rx_rate = m[1];
-		else if ((m = match(line, /^\s*rx bytes:\s*(\d+)/))) st.rx_bytes = m[1];
-		else if ((m = match(line, /^\s*tx bytes:\s*(\d+)/))) st.tx_bytes = m[1];
-		else if ((m = match(line, /^\s*connected time:\s*(\d+)/))) st.connected_sec = int(m[1]);
+	let ifaces = null;
+	try {
+		ifaces = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);
+	} catch (e) {
+		ifaces = null;
 	}
 
-	return {
-		channel: chM ? chM[1] : null,
-		freq: chM ? sprintf('%.3f GHz', int(chM[2]) / 1000.0) : '2.4 GHz',
-		htmode: wM ? (wM[1] == '40' ? 'HT40' : 'HT20') : null,
-		txpower: txM ? `${int(txM[1])}` : null,
-		sta_ssid: upSsidM ? trim(upSsidM[1]) : '',
-		stations: stations
-	};
+	let apIface = null;
+	let staIface = null;
+	for (let ifc in (ifaces || [])) {
+		if (ifc.ifname == 'phy0-ap0') apIface = ifc;
+		else if (ifc.ifname == 'phy0-sta0') staIface = ifc;
+	}
+
+	if (apIface) {
+		res.wiphy = int(apIface.wiphy ?? 0);
+		res.freq_mhz = int(apIface.wiphy_freq ?? 0);
+		if (res.freq_mhz > 0) {
+			res.channel = freqToChannel(res.freq_mhz);
+			res.freq = sprintf('%.3f GHz', res.freq_mhz / 1000.0);
+		}
+		res.htmode = widthToHtMode(apIface.channel_width);
+		if (apIface.wiphy_tx_power_level != null) {
+			res.txpower = `${int(apIface.wiphy_tx_power_level / 100)}`;
+		}
+
+		// Native station dump
+		let stList = null;
+		try {
+			stList = nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, nl80211.const.NLM_F_DUMP, { dev: 'phy0-ap0' });
+		} catch (e) {
+			stList = null;
+		}
+		for (let st in (stList || [])) {
+			const mac = lc(st.mac || '');
+			if (!mac) continue;
+			const si = st.sta_info || {};
+			const sig = si.signal ?? si.signal_avg;
+			const txRaw = si.tx_bitrate?.bitrate;
+			const rxRaw = si.rx_bitrate?.bitrate;
+			res.stations[mac] = {
+				signal: sig != null ? `${int(sig)}` : '',
+				rate: txRaw != null ? sprintf('%.1f', txRaw / 10.0) : '',
+				rx_rate: rxRaw != null ? sprintf('%.1f', rxRaw / 10.0) : '',
+				rx_bytes: `${si.rx_bytes64 ?? si.rx_bytes ?? 0}`,
+				tx_bytes: `${si.tx_bytes64 ?? si.tx_bytes ?? 0}`,
+				connected_sec: int(si.connected_time ?? 0)
+			};
+		}
+
+		// Native survey dump for live noise floor (replaces broken POSIX ERE *? regex)
+		let surveys = null;
+		try {
+			surveys = nl80211.request(nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP, { dev: 'phy0-ap0' });
+		} catch (e) {
+			surveys = null;
+		}
+		for (let ch in (surveys || [])) {
+			const info = ch.survey_info;
+			if (!info) continue;
+			if (info.in_use || (res.freq_mhz > 0 && int(info.frequency ?? 0) == res.freq_mhz)) {
+				if (info.noise != null) {
+					res.noise = `${int(info.noise)}`;
+					break;
+				}
+			}
+		}
+	}
+
+	// Fix blank sta_ssid: check nl80211 STA iface, then network.wireless status, then UCI rep_sta
+	if (hasSta || staIface) {
+		if (staIface && staIface.ssid) {
+			res.sta_ssid = staIface.ssid;
+		}
+		if (!res.sta_ssid) {
+			const ws = ubCall('network.wireless', 'status', {});
+			for (let rName, rData in (ws || {})) {
+				for (let wi in (rData.interfaces || [])) {
+					if ((wi.ifname == 'phy0-sta0' || wi.config?.mode == 'sta') && wi.config?.ssid) {
+						res.sta_ssid = wi.config.ssid;
+						break;
+					}
+				}
+				if (res.sta_ssid) break;
+			}
+		}
+		if (!res.sta_ssid && u) {
+			res.sta_ssid = u.get('wireless', 'rep_sta', 'ssid') || u.get('wireless', 'trm_uplink1', 'ssid') || '';
+		}
+	}
+
+	return res;
 }
 
-let _noiseCache = { ts: 0, noise: '—' };
-function getCachedNoise() {
-	const now = time();
-	if (now - _noiseCache.ts < 30) return _noiseCache.noise;
-	_noiseCache.ts = now;
-	const out = cmdOut('iw dev phy0-ap0 survey dump 2>/dev/null');
-	const m = match(out, /\[in use\][\s\S]*?noise:\s*(-?\d+)\s*dBm/);
-	_noiseCache.noise = m ? m[1] : '—';
-	return _noiseCache.noise;
+// Zero-fork native rtnl neighbor lookup (differentiates active vs stale wired clients)
+function getBrLanNeighbors() {
+	const arpMap = {};
+	let neighs = null;
+	try {
+		neighs = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_INET });
+	} catch (e) {
+		neighs = null;
+	}
+
+	if (type(neighs) == 'array') {
+		const activeMask = (rtnl.const.NUD_REACHABLE ?? 2) | (rtnl.const.NUD_DELAY ?? 8) | (rtnl.const.NUD_PROBE ?? 16);
+		const badMask = (rtnl.const.NUD_FAILED ?? 32) | (rtnl.const.NUD_INCOMPLETE ?? 1);
+		for (let n in neighs) {
+			if (n.dev != 'br-lan' || !n.dst || !n.lladdr) continue;
+			const mac = lc(n.lladdr);
+			if (mac == '00:00:00:00:00:00') continue;
+			const state = int(n.state ?? 0);
+			if (state & badMask) continue;
+			arpMap[mac] = {
+				ip: n.dst,
+				active: !!(state & activeMask)
+			};
+		}
+		return arpMap;
+	}
+
+	// Fallback: /proc/net/arp
+	const arpRaw = readfile('/proc/net/arp') || '';
+	let firstArp = true;
+	for (let line in split(arpRaw, '\n')) {
+		if (firstArp) { firstArp = false; continue; }
+		const p = split(trim(line), /\s+/);
+		if (length(p) >= 6 && p[5] == 'br-lan' && p[2] != '0x0' && p[3] != '00:00:00:00:00:00') {
+			arpMap[lc(p[3])] = { ip: p[0], active: (p[2] == '0x2' || p[2] == '0x6') };
+		}
+	}
+	return arpMap;
+}
+
+function getRegAndWiphyCaps(wiphyIdx, fallbackCc) {
+	let liveCc = fallbackCc || '00';
+	try {
+		const reg = nl80211.request(nl80211.const.NL80211_CMD_GET_REG, 0, { dev: 'phy0-ap0' });
+		if (reg && reg.reg_alpha2) liveCc = reg.reg_alpha2;
+	} catch (e) {}
+
+	let maxTxp = 20;
+	let maxCh = 11;
+	const txpList = [];
+	try {
+		const phys = nl80211.request(nl80211.const.NL80211_CMD_GET_WIPHY, nl80211.const.NLM_F_DUMP, { split_wiphy_dump: true });
+		for (let phy in (phys || [])) {
+			if (int(phy.wiphy ?? 0) != wiphyIdx) continue;
+			for (let k, band in (phy.wiphy_bands || {})) {
+				if (!band) continue;
+				for (let fq in (band.freqs || [])) {
+					const chStr = freqToChannel(fq.freq);
+					const ch = chStr ? int(chStr) : 0;
+					if (ch >= 1 && ch <= 14 && !fq.disabled) {
+						if (ch > maxCh) maxCh = ch;
+						const p = fq.max_tx_power != null ? int(fq.max_tx_power / 100) : 0;
+						if (p > maxTxp) maxTxp = p;
+					}
+				}
+			}
+			break;
+		}
+	} catch (e) {}
+
+	if (maxCh > 13 && liveCc != 'JP') maxCh = 13;
+	if (maxTxp < 1 || maxTxp > 36) maxTxp = 20;
+	for (let d = 0; d <= maxTxp; d++) {
+		push(txpList, { dbm: d, mw: int(dbmToMw(d)) });
+	}
+	return { live_country: liveCc, max_txpower: maxTxp, max_channel: maxCh, txpower_list: txpList };
 }
 
 const methods = {
@@ -263,21 +432,19 @@ const methods = {
 			const tsRx = rf('/sys/class/net/tailscale0/statistics/rx_bytes', '0');
 			const tsTx = rf('/sys/class/net/tailscale0/statistics/tx_bytes', '0');
 
-			// Fast single-call iw netlink read (NEVER call ubus iwinfo inside rpcd!)
-			const wLive = getWifiLiveFast(!!ifc.sta_ip);
+			// Zero-fork native nl80211 read
+			const wLive = getWifiLiveNative(!!ifc.sta_ip, u);
 			const wTxp = wLive.txpower ?? '—';
 			const wTxpMw = wLive.txpower != null ? dbmToMw(wLive.txpower) : '—';
 			const wCh = wLive.channel ?? (u.get('wireless', 'radio0', 'channel') || 'auto');
-			const wNoise = getCachedNoise();
 			const wHt = wLive.htmode || wHtUci;
 
 			// Guard daemon check (zero-fork /proc scan)
 			const procs = findProcs(['ar300m-guard', 'opal-guard']);
 			const guardRunning = !!(procs['ar300m-guard'] || procs['opal-guard']);
 
-			// Merge live Wi-Fi stations + /proc/net/arp (br-lan) + /tmp/dhcp.leases
+			// Merge live Wi-Fi stations + rtnl br-lan neighbors + /tmp/dhcp.leases
 			const staMap = wLive.stations;
-
 			const leaseMap = {};
 			const leaseRaw = readfile('/tmp/dhcp.leases') || '';
 			for (let line in split(leaseRaw, '\n')) {
@@ -287,17 +454,7 @@ const methods = {
 				}
 			}
 
-			const arpMap = {};
-			const arpRaw = readfile('/proc/net/arp') || '';
-			let firstArp = true;
-			for (let line in split(arpRaw, '\n')) {
-				if (firstArp) { firstArp = false; continue; }
-				const p = split(trim(line), /\s+/);
-				if (length(p) >= 6 && p[5] == 'br-lan' && p[2] != '0x0' && p[3] != '00:00:00:00:00:00') {
-					arpMap[lc(p[3])] = { ip: p[0], flags: p[2] };
-				}
-			}
-
+			const arpMap = getBrLanNeighbors();
 			const seen = {};
 			const macs = [];
 			for (let m in keys(staMap)) { seen[m] = true; push(macs, m); }
@@ -323,11 +480,10 @@ const methods = {
 					rx_bytes: s ? s.rx_bytes : '0',
 					tx_bytes: s ? s.tx_bytes : '0',
 					connected_sec: s ? s.connected_sec : 0,
-					state: s ? 'active' : 'active'
+					state: s ? 'active' : ((a && a.active) ? 'active' : 'idle')
 				});
 			}
 
-			// Smart Mode summary
 			const sm = readSmartState();
 			const smartNeeds = !!(sm.recommended_mode && sm.recommended_mode != curMode && sm.confidence != 'none');
 
@@ -362,7 +518,7 @@ const methods = {
 				wifi_txpower_mw: wTxpMw,
 				wifi_max_txpower: wTurbo ? '23' : '20',
 				wifi_channel: wCh,
-				wifi_noise: wNoise,
+				wifi_noise: wLive.noise,
 				wifi_htmode: wHt,
 				wifi_distance: wDist,
 				wifi_turbo: wTurbo,
@@ -407,41 +563,9 @@ const methods = {
 			let prevCc = u.get('poaui', 'rf', 'prev_country') || 'TH';
 			if (!prevCc || prevCc == 'PA') prevCc = 'TH';
 
-			const wLive = getWifiLiveFast(false);
-			const regRaw = cmdOut('iw reg get 2>/dev/null; echo ===TXP===; iwinfo phy0-ap0 txpowerlist 2>/dev/null; echo ===FREQ===; iwinfo phy0-ap0 freqlist 2>/dev/null');
-			const rp = split(regRaw, '===TXP===');
-			const regStr = rp[0] || '';
-			const rp2 = split(rp[1] || '', '===FREQ===');
-			const txpStr = rp2[0] || '';
-			const freqStr = rp2[1] || '';
-
-			let liveCc = cc;
-			for (let rl in split(regStr, '\n')) {
-				const cm = match(rl, /^country\s+([A-Z0-9]{2}):/);
-				if (cm) { liveCc = cm[1]; break; }
-			}
-
-			const txpList = [];
-			let maxTxp = 20;
-			let liveMw = wLive.txpower != null ? dbmToMw(wLive.txpower) : '—';
-			for (let line in split(txpStr, '\n')) {
-				const m = match(line, /(\*?)\s*(\d+)\s+dbm\s+\(\s*(\d+)\s+mW\)/);
-				if (!m) continue;
-				const d = int(m[2]);
-				const mw = int(m[3]);
-				push(txpList, { dbm: d, mw: mw });
-				if (d > maxTxp) maxTxp = d;
-				if (m[1] == '*') liveMw = `${mw}`;
-			}
-
-			let maxCh = 11;
-			for (let line in split(freqStr, '\n')) {
-				const m = match(line, /Channel\s+(\d+)\)/);
-				if (!m) continue;
-				const c = int(m[1]);
-				if (c >= 1 && c <= 14 && index(line, 'restricted') < 0 && c > maxCh) maxCh = c;
-			}
-			if (maxCh > 13 && cc != 'JP') maxCh = 13;
+			const wLive = getWifiLiveNative(false, u);
+			const caps = getRegAndWiphyCaps(wLive.wiphy, cc);
+			const liveMw = wLive.txpower != null ? dbmToMw(wLive.txpower) : '—';
 
 			const has5 = !!u.get('wireless', 'radio1');
 			const res = {
@@ -453,22 +577,22 @@ const methods = {
 				hidden: hid,
 				isolate: iso,
 				country: cc,
-				live_country: liveCc,
+				live_country: caps.live_country,
 				txpower: txpUci,
 				live_txpower: wLive.txpower ?? '—',
 				live_txpower_mw: liveMw,
-				max_txpower: `${maxTxp}`,
+				max_txpower: `${caps.max_txpower}`,
 				live_channel: wLive.channel ?? chan,
 				live_freq: wLive.freq || '2.4 GHz',
-				noise: getCachedNoise(),
+				noise: wLive.noise,
 				distance: dist,
 				cell_density: cdens,
 				legacy_rates: leg,
 				turbo: turbo,
 				prev_country: prevCc,
-				max_channel: maxCh,
+				max_channel: caps.max_channel,
 				has_5g: has5,
-				txpower_list: txpList
+				txpower_list: caps.txpower_list
 			};
 			if (has5) {
 				res.ssid_5g = u.get('wireless', 'default_radio1', 'ssid') || 'POA-WRT-5G';
@@ -488,6 +612,7 @@ const methods = {
 		},
 		call: function(req) {
 			const a = req.args || {};
+			const ssid = a.ssid ?? '';
 			const ch = a.channel ?? '';
 			const ht = a.htmode ?? '';
 			const enc = a.encryption ?? '';
@@ -496,14 +621,20 @@ const methods = {
 			const txp = exists(a, 'txpower') ? `${a.txpower}` : '__keep__';
 			const dist = exists(a, 'distance') ? `${a.distance}` : '__keep__';
 
+			if (exists(a, 'ssid') && ssid != '') {
+				if (length(ssid) < 1 || length(ssid) > 32 || hasCtrl(ssid))
+					return { rc: 1, output: 'Invalid SSID (must be 1-32 bytes without control characters)' };
+			}
 			if (ch && ch != 'auto' && !match(ch, /^([1-9]|1[0-3])$/))
 				return { rc: 1, output: 'Invalid channel (must be auto or 1-13)' };
 			if (ht && !(ht in ['HT20', 'HT40', 'HT40+', 'HT40-']))
 				return { rc: 1, output: 'Invalid HT mode' };
 			if (enc && !(enc in ['psk2', 'sae-mixed', 'none']))
 				return { rc: 1, output: 'Invalid encryption mode' };
-			if (key && enc != 'none' && length(key) < 8)
-				return { rc: 1, output: 'Wi-Fi passphrase must be at least 8 characters' };
+			if (key && enc != 'none') {
+				if (length(key) < 8 || length(key) > 63 || !isPrintableAscii(key))
+					return { rc: 1, output: 'Wi-Fi passphrase must be 8-63 printable ASCII characters' };
+			}
 			if (cc && !match(cc, /^[A-Z0-9]{2}$/))
 				return { rc: 1, output: 'Invalid 2-letter country code' };
 			if (txp != '__keep__' && txp != '' && txp != 'auto' && (!match(txp, /^\d{1,2}$/) || int(txp) < 1 || int(txp) > 36))
@@ -513,7 +644,7 @@ const methods = {
 
 			const u = cursor();
 			u.load('wireless');
-			if (a.ssid) u.set('wireless', 'default_radio0', 'ssid', a.ssid);
+			if (ssid) u.set('wireless', 'default_radio0', 'ssid', ssid);
 			if (enc) {
 				u.set('wireless', 'default_radio0', 'encryption', enc);
 				if (enc == 'none') u.delete('wireless', 'default_radio0', 'key');
@@ -653,7 +784,6 @@ const methods = {
 			const policy = u.get('poaui', 'smart', 'policy') || 'auto';
 			const rev = (u.get('poaui', 'smart', 'revert_unplug') ?? '1') == '1';
 			const procs = findProcs(['poa-smartd']);
-			// ucode script comm may appear as 'poa-smartd' or 'ucode'; verify cmdline
 			let running = !!procs['poa-smartd'];
 			if (!running) {
 				for (let e in (lsdir('/proc') || [])) {
@@ -692,90 +822,6 @@ const methods = {
 				system('/etc/init.d/poa-smartmode restart >/dev/null 2>&1 || true');
 			}
 			return { rc: 0, policy: policy, revert_unplug: rev, output: `Smart Auto-Mode set to '${policy}'` };
-		}
-	},
-
-	smart_detect: {
-		args: { apply: false },
-		call: function(req) {
-			const a = req.args || {};
-			const flag = exists(a, 'apply')
-				? ((a.apply === true || a.apply === 1 || a.apply === '1' || a.apply === 'true') ? '--apply' : '--suggest')
-				: '';
-			system(`/usr/sbin/smart-mode.sh detect ${flag} >/dev/null 2>&1 || true`);
-			return { rc: 0, state: readSmartState() };
-		}
-	},
-
-	ot_scan: {
-		args: { subnet: '' },
-		call: function(req) {
-			let sub = req.args?.subnet || '';
-			if (!sub) {
-				const u = cursor();
-				u.load('fieldmode');
-				const oip = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
-				const p = split(oip, '.');
-				sub = `${p[0]}.${p[1]}.${p[2]}`;
-			}
-			if (!match(sub, /^(\d{1,3}\.){2}\d{1,3}$/))
-				return { error: 'Invalid subnet prefix' };
-
-			const neighbors = [];
-			const nOut = cmdOut('ip -4 neigh show dev eth1 2>/dev/null');
-			for (let line in split(nOut, '\n')) {
-				const p = split(trim(line), /\s+/);
-				if (length(p) < 2) continue;
-				const state = p[length(p) - 1];
-				if (state == 'FAILED') continue;
-				let mac = '—';
-				for (let i = 0; i < length(p) - 1; i++) {
-					if (p[i] == 'lladdr') mac = p[i + 1];
-				}
-				push(neighbors, { ip: p[0], mac: mac, state: state });
-			}
-
-			system('ip link set eth1 up 2>/dev/null || true');
-			const carrier = int(rf('/sys/class/net/eth1/carrier', '0'));
-			const suggested = [];
-			for (let h in [235, 240, 241, 245, 249]) {
-				const cand = `${sub}.${h}`;
-				let busy = false;
-				if (carrier == 1) {
-					const out = cmdOut(`arping -D -I eth1 -c 1 -w 1 ${shellquote(cand)} 2>&1 || true`);
-					if (match(out, /Unicast reply|Received [1-9]/i)) busy = true;
-				}
-				if (!busy) push(suggested, cand);
-			}
-			return { prefix: sub, neighbors: neighbors, suggested_free: suggested };
-		}
-	},
-
-	tool_test: {
-		args: { host: '', port: '', mode: '' },
-		call: function(req) {
-			const host = trim(req.args?.host || '');
-			const port = trim(req.args?.port || '');
-			let mode = trim(req.args?.mode || '');
-			if (!host || !match(host, /^[a-zA-Z0-9._:-]+$/))
-				return { rc: 1, output: 'Invalid or empty host' };
-			if (!mode && port) mode = 'tcp';
-			if (!mode) mode = 'ping';
-
-			let out = '';
-			if (mode == 'tcp') {
-				if (!match(port, /^\d{1,5}$/) || int(port) < 1 || int(port) > 65535)
-					return { rc: 1, output: 'Invalid TCP port (1-65535)' };
-				const rc = system(`nc -z -w 2 ${shellquote(host)} ${shellquote(port)} >/dev/null 2>&1`);
-				out = rc == 0 ? `TCP ${host}:${port} -> OPEN` : `TCP ${host}:${port} -> CLOSED / TIMEOUT`;
-			} else if (mode == 'traceroute') {
-				out = cmdOut(`traceroute -n -m 12 -w 2 ${shellquote(host)} 2>&1 || true`);
-			} else if (mode == 'dns') {
-				out = cmdOut(`nslookup ${shellquote(host)} 2>&1 || true`);
-			} else {
-				out = cmdOut(`ping -c 4 -W 2 ${shellquote(host)} 2>&1 || true`);
-			}
-			return { rc: 0, output: trim(out) };
 		}
 	},
 

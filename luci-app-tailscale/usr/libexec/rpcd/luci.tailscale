@@ -1,74 +1,225 @@
-#!/bin/sh
-. /usr/share/libubox/jshn.sh
+#!/usr/bin/ucode
+// Tailscale rpcd exec plugin (forked outside rpcd event loop).
+// Uses native ucode-mod-socket for zero-fork LocalAPI queries (falls back to curl if absent).
+// Preserves AdvertiseRoutes/Hostname via `tailscale set` instead of destructive `up --reset`.
+'use strict';
 
-SOCK="/var/run/tailscale/tailscaled.sock"
+import { stdin, access, lsdir, readfile, popen, writefile, unlink } from 'fs';
 
-case "$1" in
-list)
-	echo '{"status":{},"apply":{"exit_node":"string","accept_routes":"boolean","ssh":"boolean","advertise_exit":"boolean","accept_dns":"boolean"},"action":{"cmd":"string"}}'
-	;;
-call)
-	case "$2" in
-	status)
-		running=0
-		pgrep -f "/usr/sbin/tailscaled" >/dev/null 2>&1 && running=1
-		if [ "$running" = "1" ] && [ -S "$SOCK" ]; then
-			tsjson=$(curl -s --max-time 2 --unix-socket "$SOCK" http://local-tailscaled.sock/localapi/v0/status 2>/dev/null)
-			prefs=$(curl -s --max-time 2 --unix-socket "$SOCK" http://local-tailscaled.sock/localapi/v0/prefs 2>/dev/null)
-		fi
-		[ -z "$tsjson" ] && tsjson="{}"
-		[ -z "$prefs" ] && prefs="{}"
-		ver=$(echo "$tsjson" | jsonfilter -e '@.Version' 2>/dev/null || echo "")
-		printf '{"running":%d,"version":"%s","data":%s,"prefs":%s}\n' "$running" "$ver" "$tsjson" "$prefs"
-		;;
-	apply)
-		read -r input
-		json_load "$input"
-		json_get_var exit_node exit_node ""
-		json_get_var accept_routes accept_routes 1
-		json_get_var ssh ssh 1
-		json_get_var advertise_exit advertise_exit 0
-		json_get_var accept_dns accept_dns 0
+const SOCK = '/var/run/tailscale/tailscaled.sock';
+const STOP_FLAG = '/etc/tailscale/user_stopped';
 
-		if [ -n "$exit_node" ] && ! echo "$exit_node" | grep -qE '^[0-9a-zA-Z.:_-]+$'; then
-			echo '{"rc":1,"output":"Invalid exit_node value"}'
-			exit 0
-		fi
+function shellquote(s) {
+	return `'${replace(s ?? '', "'", "'\\''")}'`;
+}
 
-		set -- up --reset
-		[ "$accept_routes" = "1" ] && set -- "$@" --accept-routes=true || set -- "$@" --accept-routes=false
-		[ "$ssh" = "1" ] && set -- "$@" --ssh=true || set -- "$@" --ssh=false
-		[ "$advertise_exit" = "1" ] && set -- "$@" --advertise-exit-node=true || set -- "$@" --advertise-exit-node=false
-		[ "$accept_dns" = "1" ] && set -- "$@" --accept-dns=true || set -- "$@" --accept-dns=false
-		if [ -n "$exit_node" ]; then
-			set -- "$@" "--exit-node=$exit_node" --exit-node-allow-lan-access=true
-		fi
-		set -- "$@" --timeout=12s
+// Zero-fork /proc scanner avoids pgrep -f self-matching its own shell command line
+function isRunning() {
+	for (let e in (lsdir('/proc') || [])) {
+		if (!match(e, /^[0-9]+$/)) continue;
+		const cl = readfile(`/proc/${e}/cmdline`) || '';
+		if (index(cl, '/usr/sbin/tailscaled') >= 0) return true;
+	}
+	return false;
+}
 
-		out=$(/usr/sbin/tailscale "$@" 2>&1)
-		rc=$?
-		json_init
-		json_add_int rc "$rc"
-		json_add_string output "$out"
-		json_dump
-		;;
-	action)
-		read -r input
-		json_load "$input"
-		json_get_var cmd cmd ""
-		rc=0
-		out=""
-		case "$cmd" in
-		up) out=$(/usr/sbin/tailscale up --timeout=12s 2>&1); rc=$? ;;
-		down) out=$(/usr/sbin/tailscale down 2>&1); rc=$? ;;
-		restart) out=$(/etc/init.d/tailscale restart 2>&1); rc=$? ;;
-		*) rc=1; out="Unknown command" ;;
-		esac
-		json_init
-		json_add_int rc "$rc"
-		json_add_string output "$out"
-		json_dump
-		;;
-	esac
-	;;
-esac
+function cmdOut(cmd) {
+	const p = popen(cmd);
+	if (!p) return { rc: 1, out: '' };
+	const out = p.read('all') ?? '';
+	const rc = p.close();
+	return { rc, out: trim(out) };
+}
+
+function localApiGetViaSocket(path) {
+	let sockMod = null;
+	try {
+		sockMod = require('socket');
+	} catch (e) {
+		return null;
+	}
+	if (!sockMod) return null;
+
+	let s = null;
+	try {
+		s = sockMod.create(sockMod.AF_UNIX, sockMod.SOCK_STREAM, 0);
+		if (!s) return null;
+		if (!s.connect(SOCK)) {
+			s.close();
+			return null;
+		}
+		const req = `GET ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n`;
+		if (s.send(req) == null) {
+			s.close();
+			return null;
+		}
+
+		let raw = '';
+		const deadline = time() + 3;
+		while (time() <= deadline) {
+			if (type(sockMod.poll) == 'function') {
+				const ev = sockMod.poll(2000, [ s, sockMod.POLLIN ]);
+				if (!ev || !length(ev)) break;
+			}
+			const chunk = s.recv(4096);
+			if (chunk == null || length(chunk) == 0) break;
+			raw += chunk;
+			if (length(raw) > 1048576) break;
+		}
+		s.close();
+		s = null;
+
+		const sep = index(raw, '\r\n\r\n');
+		if (sep < 0) return null;
+		const statusLine = substr(raw, 0, index(raw, '\r\n'));
+		if (!match(statusLine, /^HTTP\/1\.[01]\s+200\b/)) return null;
+		const body = substr(raw, sep + 4);
+		const parsed = json(body);
+		return type(parsed) == 'object' ? parsed : null;
+	} catch (e) {
+		try { if (s) s.close(); } catch (e2) {}
+		return null;
+	}
+}
+
+function localApiGet(path) {
+	const sockRes = localApiGetViaSocket(path);
+	if (sockRes) return sockRes;
+
+	if (!access('/usr/bin/curl')) return {};
+	const res = cmdOut(`curl -fsS --max-time 2 --unix-socket ${shellquote(SOCK)} ${shellquote('http://local-tailscaled.sock' + path)} 2>/dev/null`);
+	if (res.rc != 0 || !res.out) return {};
+	try {
+		const parsed = json(res.out);
+		return type(parsed) == 'object' ? parsed : {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function waitForSocket(maxSec) {
+	for (let i = 0; i < maxSec * 2; i++) {
+		if (access(SOCK)) return true;
+		system('sleep 0.5 2>/dev/null || sleep 1');
+	}
+	return !!access(SOCK);
+}
+
+function ensureDaemonRunning() {
+	if (isRunning() && access(SOCK)) return true;
+	system('/etc/init.d/tailscale start >/dev/null 2>&1');
+	return waitForSocket(3);
+}
+
+function readArgs() {
+	const raw = stdin.read('all') || '{}';
+	try {
+		const obj = json(raw);
+		return type(obj) == 'object' ? obj : {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function asBool(v, defVal) {
+	if (v === undefined || v === null) return defVal;
+	return v === true || v === 1 || v === '1' || v === 'true';
+}
+
+const cmd = ARGV[0];
+const method = ARGV[1];
+
+if (cmd == 'list') {
+	print(sprintf('%J\n', {
+		status: {},
+		apply: {
+			exit_node: 'string',
+			accept_routes: 'boolean',
+			ssh: 'boolean',
+			advertise_exit: 'boolean',
+			accept_dns: 'boolean'
+		},
+		action: { cmd: 'string' }
+	}));
+	exit(0);
+}
+
+if (cmd != 'call') exit(1);
+
+if (method == 'status') {
+	const running = isRunning() ? 1 : 0;
+	let data = {};
+	let prefs = {};
+	if (running && access(SOCK)) {
+		data = localApiGet('/localapi/v0/status');
+		prefs = localApiGet('/localapi/v0/prefs');
+	}
+	print(sprintf('%J\n', {
+		running: running,
+		version: data.Version || '',
+		user_stopped: !!access(STOP_FLAG),
+		data: data,
+		prefs: prefs
+	}));
+} else if (method == 'apply') {
+	const a = readArgs();
+	const exitNode = trim(`${a.exit_node ?? ''}`);
+	const acceptRoutes = asBool(a.accept_routes, true);
+	const runSsh = asBool(a.ssh, true);
+	const advExit = asBool(a.advertise_exit, false);
+	const acceptDns = asBool(a.accept_dns, false);
+
+	if (exitNode && !match(exitNode, /^[0-9a-zA-Z][0-9a-zA-Z.:_-]*$/)) {
+		print(sprintf('%J\n', { rc: 1, output: 'Invalid exit_node value' }));
+		exit(0);
+	}
+
+	if (access(STOP_FLAG)) unlink(STOP_FLAG);
+	ensureDaemonRunning();
+
+	const parts = [
+		'/usr/sbin/tailscale', 'set',
+		acceptRoutes ? '--accept-routes=true' : '--accept-routes=false',
+		runSsh ? '--ssh=true' : '--ssh=false',
+		advExit ? '--advertise-exit-node=true' : '--advertise-exit-node=false',
+		acceptDns ? '--accept-dns=true' : '--accept-dns=false'
+	];
+	if (exitNode) {
+		push(parts, shellquote(`--exit-node=${exitNode}`));
+		push(parts, '--exit-node-allow-lan-access=true');
+	} else {
+		push(parts, '--exit-node=');
+	}
+
+	let res = cmdOut(join(' ', parts) + ' 2>&1');
+	if (res.rc == 0) {
+		const st = localApiGet('/localapi/v0/status');
+		const bs = st.BackendState || 'Stopped';
+		if (bs == 'Stopped' || bs == 'NeedsLogin' || bs == 'NoState') {
+			const upRes = cmdOut('/usr/sbin/tailscale up --timeout=12s 2>&1');
+			res.rc = upRes.rc;
+			res.out = trim((res.out ? res.out + '\n' : '') + upRes.out);
+		}
+	}
+	print(sprintf('%J\n', { rc: res.rc, output: res.out }));
+} else if (method == 'action') {
+	const a = readArgs();
+	const sub = `${a.cmd ?? ''}`;
+	let res = { rc: 1, out: 'Unknown command' };
+
+	if (sub == 'up') {
+		if (access(STOP_FLAG)) unlink(STOP_FLAG);
+		ensureDaemonRunning();
+		res = cmdOut('/usr/sbin/tailscale up --timeout=12s 2>&1');
+	} else if (sub == 'down') {
+		const d = cmdOut('/usr/sbin/tailscale down 2>&1');
+		system('mkdir -p /etc/tailscale');
+		writefile(STOP_FLAG, '1\n');
+		const s = cmdOut('/etc/init.d/tailscale stop 2>&1');
+		res = { rc: s.rc, out: trim((d.out ? d.out + '\n' : '') + (s.out || 'Tailscale stopped (manual stop flag set).')) };
+	} else if (sub == 'restart') {
+		if (access(STOP_FLAG)) unlink(STOP_FLAG);
+		res = cmdOut('/etc/init.d/tailscale restart 2>&1');
+	}
+	print(sprintf('%J\n', { rc: res.rc, output: res.out }));
+}

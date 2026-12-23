@@ -1,15 +1,162 @@
 #!/bin/sh
-# GL-AR300M Field Mode Engine v2 (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
+# GL-AR300M Field Mode Engine v3 (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
+# Hardened: mutual-exclusion locking, strict IPv4/CIDR/overlap math,
+# safe L2 DHCPv4/v6/RA teardown order, zero default-route leak on OT.
 set -e
 
 ACTION="$1"
+LOCK_FILE="/var/lock/fieldmode.lock"
+LOCK_DIR="/tmp/fieldmode.lock"
+USE_LOCKDIR=0
+
+cleanup() {
+	[ "$USE_LOCKDIR" = "1" ] && rm -rf "$LOCK_DIR" || true
+}
+trap cleanup EXIT
+
+acquire_lock() {
+	if command -v flock >/dev/null 2>&1; then
+		mkdir -p /var/lock
+		exec 8>"$LOCK_FILE"
+		tries=0
+		# BusyBox flock supports [-sxun] only (no -w timeout flag)
+		while ! flock -n 8; do
+			tries=$((tries + 1))
+			if [ "$tries" -ge 15 ]; then
+				echo "ERROR: Field Mode switch already in progress"
+				exit 1
+			fi
+			sleep 1
+		done
+	else
+		USE_LOCKDIR=1
+		tries=0
+		while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")"
+			if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+				rm -rf "$LOCK_DIR"
+				continue
+			fi
+			tries=$((tries + 1))
+			if [ "$tries" -ge 15 ]; then
+				echo "ERROR: Field Mode switch already in progress"
+				exit 1
+			fi
+			sleep 1
+		done
+		printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	fi
+}
 
 valid_ipv4() {
-	echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+	printf '%s' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			for (i = 1; i <= 4; i++) {
+				if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 < 0 || $i + 0 > 255) exit 1
+			}
+			if ($1 + 0 == 0 && $2 + 0 == 0 && $3 + 0 == 0 && $4 + 0 == 0) exit 1
+			if ($1 + 0 == 255 && $2 + 0 == 255 && $3 + 0 == 255 && $4 + 0 == 255) exit 1
+		}
+		END { if (NR != 1) exit 1 }
+	'
+}
+
+valid_netmask() {
+	printf '%s' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			val = 0
+			for (i = 1; i <= 4; i++) {
+				if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 < 0 || $i + 0 > 255) exit 1
+				val = val * 256 + ($i + 0)
+			}
+			# Require contiguous leading 1-bits followed by 0-bits, prefix length 1..30
+			seen_zero = 0
+			ones = 0
+			for (b = 31; b >= 0; b--) {
+				pow2 = 2 ^ b
+				bit = int(val / pow2) % 2
+				if (bit == 1) {
+					if (seen_zero) exit 1
+					ones++
+				} else {
+					seen_zero = 1
+				}
+			}
+			if (ones < 1 || ones > 30) exit 1
+		}
+		END { if (NR != 1) exit 1 }
+	'
 }
 
 valid_cidr() {
-	echo "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+	printf '%s' "$1" | awk -F/ '
+		NF != 2 { exit 1 }
+		{
+			if ($2 !~ /^[0-9]+$/ || length($2) > 2 || $2 + 0 < 1 || $2 + 0 > 32) exit 1
+			n = split($1, o, ".")
+			if (n != 4) exit 1
+			for (i = 1; i <= 4; i++) {
+				if (o[i] !~ /^[0-9]+$/ || length(o[i]) > 3 || o[i] + 0 < 0 || o[i] + 0 > 255) exit 1
+			}
+		}
+		END { if (NR != 1) exit 1 }
+	'
+}
+
+# Returns 0 if (ip1, mask1) overlaps (ip2, mask2), 1 otherwise.
+subnets_overlap() {
+	awk -v ip1="$1" -v m1="$2" -v ip2="$3" -v m2="$4" '
+		function to_int(s,   a, n, v, i) {
+			n = split(s, a, ".")
+			if (n != 4) return -1
+			v = 0
+			for (i = 1; i <= 4; i++) v = v * 256 + (a[i] + 0)
+			return v
+		}
+		function prefix_len(m,   v, b, pow2, bit, ones) {
+			v = to_int(m)
+			ones = 0
+			for (b = 31; b >= 0; b--) {
+				pow2 = 2 ^ b
+				bit = int(v / pow2) % 2
+				if (bit == 1) ones++
+				else break
+			}
+			return ones
+		}
+		BEGIN {
+			a1 = to_int(ip1); a2 = to_int(ip2)
+			p1 = prefix_len(m1); p2 = prefix_len(m2)
+			p = (p1 < p2) ? p1 : p2
+			shift = 2 ^ (32 - p)
+			if (int(a1 / shift) == int(a2 / shift)) exit 0
+			exit 1
+		}
+	'
+}
+
+ensure_fieldmode_config() {
+	[ -f /etc/config/fieldmode ] || : > /etc/config/fieldmode
+	if ! uci -q get fieldmode.global >/dev/null 2>&1; then
+		uci set fieldmode.global=global
+		uci set fieldmode.global.mode='travel'
+		uci set fieldmode.global.last_krones_mode='krones_machine'
+		uci set fieldmode.global.ot_ip='192.168.0.240'
+		uci set fieldmode.global.ot_netmask='255.255.255.0'
+		uci set fieldmode.global.arp_check='1'
+		uci commit fieldmode
+	fi
+}
+
+find_lan_bridge_device() {
+	sec=$(uci show network 2>/dev/null | awk -F'[.=]' '/\.name='\''?br-lan'\''?$/{print $2; exit}')
+	if [ -n "$sec" ]; then
+		printf 'network.%s' "$sec"
+	else
+		printf 'network.@device[0]'
+	fi
 }
 
 ensure_ot_firewall() {
@@ -33,34 +180,54 @@ ensure_ot_firewall() {
 
 clear_ot_routes() {
 	for sec in $(uci show network 2>/dev/null | awk -F'[.=]' '/^network\.ot_route_[0-9]+=route$/{print $2}'); do
-		uci -q delete network."$sec" || true
+		uci -q delete "network.${sec}" || true
 	done
 }
 
 restore_lan_bridge_eth0_only() {
-	uci -q del_list network.@device[0].ports='eth1' || true
-	if ! uci -q get network.@device[0].ports | grep -qw eth0; then
-		uci add_list network.@device[0].ports='eth0'
+	lan_dev="$(find_lan_bridge_device)"
+	uci -q del_list "${lan_dev}.ports='eth1'" || uci -q del_list "${lan_dev}.ports=eth1" || true
+	if ! uci -q get "${lan_dev}.ports" | grep -qw eth0; then
+		uci add_list "${lan_dev}.ports=eth0"
 	fi
 }
 
 check_arp_conflict() {
 	local ip="$1"
+	valid_ipv4 "$ip" || { echo "ERROR: Invalid ARP probe IP '$ip'"; return 1; }
+
+	# If transitioning from krones_l2, detach eth1 from br-lan before probing
+	if [ -e /sys/class/net/eth1/master ]; then
+		ip link set eth1 nomaster 2>/dev/null || true
+	fi
 	ip link set eth1 up 2>/dev/null || true
-	sleep 1
-	local carrier
-	carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
+
+	# Allow up to 3s for 100BASE-TX auto-negotiation on industrial switches
+	local carrier=0
+	local i=0
+	while [ "$i" -lt 3 ]; do
+		carrier=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
+		[ "$carrier" = "1" ] && break
+		sleep 1
+		i=$((i + 1))
+	done
 	[ "$carrier" = "1" ] || return 0
 
 	if command -v arping >/dev/null 2>&1; then
 		local out
-		out=$(arping -D -I eth1 -c 2 -w 2 "$ip" 2>&1 || true)
-		if echo "$out" | grep -qiE "Unicast reply|Received [1-9]"; then
+		out=$(arping -D -I eth1 -c 2 -w 2 -- "$ip" 2>&1 || true)
+		if printf '%s' "$out" | grep -qiE "Unicast reply|Received [1-9]"; then
 			echo "CONFLICT: IP $ip is already in use on eth1! Aborted to protect line."
 			return 1
 		fi
 	fi
 	return 0
+}
+
+reload_odhcpd() {
+	if [ -x /etc/init.d/odhcpd ]; then
+		/etc/init.d/odhcpd "$1" >/dev/null 2>&1 || true
+	fi
 }
 
 apply_mode() {
@@ -71,14 +238,24 @@ apply_mode() {
 	local ot_routes="$5"
 	local arp_chk="${6:-1}"
 
+	case "$arp_chk" in
+		1|true) arp_chk="1" ;;
+		0|false) arp_chk="0" ;;
+		*) arp_chk="1" ;;
+	esac
+
+	ensure_fieldmode_config
 	ensure_ot_firewall
+
+	local prev_mode
+	prev_mode=$(uci -q get fieldmode.global.mode || echo "travel")
 
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
 		if ! valid_ipv4 "$ot_ip"; then
 			echo "ERROR: Invalid OT IPv4 address '$ot_ip'"
 			return 1
 		fi
-		if ! valid_ipv4 "$ot_mask"; then
+		if ! valid_netmask "$ot_mask"; then
 			echo "ERROR: Invalid Netmask '$ot_mask'"
 			return 1
 		fi
@@ -86,29 +263,48 @@ apply_mode() {
 			echo "ERROR: Invalid Line Gateway '$ot_gw'"
 			return 1
 		fi
-		# Guard against colliding with internal router LAN 192.168.8.x
-		lan_pfx=$(uci -q get network.lan.ipaddr | awk -F. '{print $1"."$2"."$3}')
-		ot_pfx=$(echo "$ot_ip" | awk -F. '{print $1"."$2"."$3}')
-		if [ "$lan_pfx" = "$ot_pfx" ]; then
-			echo "ERROR: OT subnet ($ot_pfx.x) collides with router LAN ($lan_pfx.x)!"
-			return 1
+		# True bitwise subnet overlap check against router LAN (catches /16 vs /24, etc.)
+		local lan_ip lan_mask
+		lan_ip=$(uci -q get network.lan.ipaddr || echo "192.168.8.1")
+		lan_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
+		if valid_ipv4 "$lan_ip" && valid_netmask "$lan_mask"; then
+			if subnets_overlap "$lan_ip" "$lan_mask" "$ot_ip" "$ot_mask"; then
+				echo "ERROR: OT subnet ($ot_ip/$ot_mask) overlaps router LAN ($lan_ip/$lan_mask)!"
+				return 1
+			fi
+		fi
+		if [ "$mode" = "krones_line" ] && [ -n "$ot_routes" ]; then
+			set -f
+			for cidr in $ot_routes; do
+				if ! valid_cidr "$cidr"; then
+					set +f
+					echo "ERROR: Invalid route CIDR '$cidr'"
+					return 1
+				fi
+			done
+			set +f
 		fi
 		if [ "$arp_chk" = "1" ]; then
 			check_arp_conflict "$ot_ip" || return 1
 		fi
 	fi
 
+	# Persist global state; preserve saved OT settings when switching to travel or krones_l2
 	uci set fieldmode.global.mode="$mode"
 	[ "$mode" != "travel" ] && uci set fieldmode.global.last_krones_mode="$mode"
-	[ -n "$ot_ip" ] && uci set fieldmode.global.ot_ip="$ot_ip"
-	[ -n "$ot_mask" ] && uci set fieldmode.global.ot_netmask="$ot_mask"
-	uci set fieldmode.global.ot_gateway="$ot_gw"
-	uci set fieldmode.global.ot_routes="$ot_routes"
-	uci set fieldmode.global.arp_check="$arp_chk"
+	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
+		uci set fieldmode.global.ot_ip="$ot_ip"
+		uci set fieldmode.global.ot_netmask="$ot_mask"
+		uci set fieldmode.global.ot_gateway="$ot_gw"
+		uci set fieldmode.global.ot_routes="$ot_routes"
+		uci set fieldmode.global.arp_check="$arp_chk"
+	fi
 	uci commit fieldmode
 
 	clear_ot_routes
 	restore_lan_bridge_eth0_only
+	local lan_dev
+	lan_dev="$(find_lan_bridge_device)"
 
 	case "$mode" in
 	travel)
@@ -117,7 +313,7 @@ apply_mode() {
 		uci set network.wan.device='eth1'
 		uci set network.wan.proto='dhcp'
 		uci set network.wan.metric='10'
-		uci set network.wan6.disabled='0'
+		uci -q get network.wan6 >/dev/null 2>&1 && uci set network.wan6.disabled='0' || true
 
 		uci set dhcp.lan.ignore='0'
 		uci set dhcp.lan.dhcpv4='server'
@@ -128,7 +324,7 @@ apply_mode() {
 
 	krones_machine)
 		uci set network.wan.disabled='1'
-		uci set network.wan6.disabled='1'
+		uci -q get network.wan6 >/dev/null 2>&1 && uci set network.wan6.disabled='1' || true
 
 		uci -q delete network.ot || true
 		uci set network.ot=interface
@@ -140,6 +336,8 @@ apply_mode() {
 
 		uci set dhcp.lan.ignore='0'
 		uci set dhcp.lan.dhcpv4='server'
+		uci set dhcp.lan.dhcpv6='server'
+		uci set dhcp.lan.ra='server'
 		uci set dhcp.ot=dhcp
 		uci set dhcp.ot.interface='ot'
 		uci set dhcp.ot.ignore='1'
@@ -147,7 +345,7 @@ apply_mode() {
 
 	krones_line)
 		uci set network.wan.disabled='1'
-		uci set network.wan6.disabled='1'
+		uci -q get network.wan6 >/dev/null 2>&1 && uci set network.wan6.disabled='1' || true
 
 		uci -q delete network.ot || true
 		uci set network.ot=interface
@@ -155,23 +353,27 @@ apply_mode() {
 		uci set network.ot.proto='static'
 		uci set network.ot.ipaddr="$ot_ip"
 		uci set network.ot.netmask="$ot_mask"
-		[ -n "$ot_gw" ] && uci set network.ot.gateway="$ot_gw"
 		uci set network.ot.metric='30'
+		# Do NOT set network.ot.gateway (avoids installing a 0.0.0.0/0 default route into OT)
 
 		if [ -n "$ot_gw" ] && [ -n "$ot_routes" ]; then
 			idx=0
+			set -f
 			for cidr in $ot_routes; do
 				valid_cidr "$cidr" || continue
-				uci set network."ot_route_${idx}"=route
-				uci set network."ot_route_${idx}".interface='ot'
-				uci set network."ot_route_${idx}".target="$cidr"
-				uci set network."ot_route_${idx}".gateway="$ot_gw"
+				uci set "network.ot_route_${idx}=route"
+				uci set "network.ot_route_${idx}.interface=ot"
+				uci set "network.ot_route_${idx}.target=${cidr}"
+				uci set "network.ot_route_${idx}.gateway=${ot_gw}"
 				idx=$((idx + 1))
 			done
+			set +f
 		fi
 
 		uci set dhcp.lan.ignore='0'
 		uci set dhcp.lan.dhcpv4='server'
+		uci set dhcp.lan.dhcpv6='server'
+		uci set dhcp.lan.ra='server'
 		uci set dhcp.ot=dhcp
 		uci set dhcp.ot.interface='ot'
 		uci set dhcp.ot.ignore='1'
@@ -179,10 +381,10 @@ apply_mode() {
 
 	krones_l2)
 		uci set network.wan.disabled='1'
-		uci set network.wan6.disabled='1'
+		uci -q get network.wan6 >/dev/null 2>&1 && uci set network.wan6.disabled='1' || true
 		uci -q delete network.ot || true
 
-		uci add_list network.@device[0].ports='eth1'
+		uci add_list "${lan_dev}.ports=eth1"
 		uci set dhcp.lan.ignore='1'
 		uci set dhcp.lan.dhcpv4='disabled'
 		uci set dhcp.lan.dhcpv6='disabled'
@@ -196,15 +398,36 @@ apply_mode() {
 		;;
 	esac
 
-	uci commit network
-	uci commit dhcp
-
-	/etc/init.d/network reload
-	/etc/init.d/firewall reload
-	/etc/init.d/dnsmasq restart
+	# Safe sequencing to prevent ANY rogue DHCPv4 / DHCPv6 / RA window on eth1:
+	if [ "$mode" = "krones_l2" ]; then
+		# Entering L2 Bridge: stop DHCPv4 + DHCPv6/RA FIRST, THEN bridge eth1!
+		uci commit dhcp
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		reload_odhcpd stop
+		uci commit network
+		/etc/init.d/network reload
+		/etc/init.d/firewall reload
+	elif [ "$prev_mode" = "krones_l2" ]; then
+		# Leaving L2 Bridge: unbridge eth1 FIRST, THEN re-enable DHCPv4 + DHCPv6/RA!
+		uci commit network
+		/etc/init.d/network reload
+		uci commit dhcp
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		reload_odhcpd restart
+		/etc/init.d/firewall reload
+	else
+		uci commit network
+		uci commit dhcp
+		/etc/init.d/network reload
+		/etc/init.d/firewall reload
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		reload_odhcpd reload
+	fi
 
 	echo "OK: Active mode is now '$mode'"
 }
+
+acquire_lock
 
 case "$ACTION" in
 apply)
@@ -214,11 +437,16 @@ switch_travel)
 	apply_mode "travel" "" "" "" "" "0"
 	;;
 switch_krones)
+	ensure_fieldmode_config
 	lmode=$(uci -q get fieldmode.global.last_krones_mode || echo "krones_machine")
 	oip=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")
 	omask=$(uci -q get fieldmode.global.ot_netmask || echo "255.255.255.0")
 	ogw=$(uci -q get fieldmode.global.ot_gateway || echo "")
 	oroutes=$(uci -q get fieldmode.global.ot_routes || echo "")
 	apply_mode "$lmode" "$oip" "$omask" "$ogw" "$oroutes" "1"
+	;;
+*)
+	echo "ERROR: Usage: $0 {apply|switch_travel|switch_krones}"
+	exit 1
 	;;
 esac

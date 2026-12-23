@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ar300m-guard
-PKG_VERSION:=1.0.0
+PKG_VERSION:=1.1.0
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
@@ -19,7 +19,7 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CFLAGS) -O3 -march=24kc -mtune=24kc -flto -Wall -Wextra \
+	$(TARGET_CC) $(TARGET_CFLAGS) -Os -flto -Wall -Wextra \
 		$(PKG_BUILD_DIR)/ar300m-guard.c -o $(PKG_BUILD_DIR)/ar300m-guard $(TARGET_LDFLAGS) -flto
 endef
 

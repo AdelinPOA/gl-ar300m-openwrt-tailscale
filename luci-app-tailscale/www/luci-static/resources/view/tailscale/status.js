@@ -63,10 +63,12 @@ return view.extend({
 			]));
 		});
 
-		var cbAcceptRoutes = E('input', { 'type': 'checkbox', 'checked': true, 'id': 'ts-accept-routes' });
-		var cbSsh = E('input', { 'type': 'checkbox', 'checked': true, 'id': 'ts-ssh' });
-		var cbAdvExit = E('input', { 'type': 'checkbox', 'id': 'ts-adv-exit' });
-		var cbAcceptDns = E('input', { 'type': 'checkbox', 'id': 'ts-accept-dns' });
+		var prefs = (res && res.prefs) || {};
+		var advRoutes = Array.isArray(prefs.AdvertiseRoutes) ? prefs.AdvertiseRoutes : [];
+		var cbAcceptRoutes = E('input', { 'type': 'checkbox', 'checked': prefs.RouteAll !== undefined ? !!prefs.RouteAll : true, 'id': 'ts-accept-routes' });
+		var cbSsh = E('input', { 'type': 'checkbox', 'checked': prefs.RunSSH !== undefined ? !!prefs.RunSSH : true, 'id': 'ts-ssh' });
+		var cbAdvExit = E('input', { 'type': 'checkbox', 'checked': advRoutes.indexOf('0.0.0.0/0') >= 0 || advRoutes.indexOf('::/0') >= 0, 'id': 'ts-adv-exit' });
+		var cbAcceptDns = E('input', { 'type': 'checkbox', 'checked': !!prefs.CorpDNS, 'id': 'ts-accept-dns' });
 		var statusMsg = E('div', { 'id': 'ts-msg', 'style': 'margin-top:10px;white-space:pre-wrap;font-family:monospace;' });
 
 		var doApply = function() {

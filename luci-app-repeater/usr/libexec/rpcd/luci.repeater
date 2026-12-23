@@ -1,6 +1,14 @@
 #!/bin/sh
 . /usr/share/libubox/jshn.sh
 
+has_ctrl() {
+	printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'
+}
+
+valid_mac() {
+	printf '%s' "$1" | grep -qE '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+}
+
 case "$1" in
 list)
 	echo '{"status":{},"scan":{},"connect":{"ssid":"string","password":"string","encryption":"string","channel":"string","bssid":"string","macaddr":"string"},"disconnect":{}}'
@@ -10,9 +18,11 @@ call)
 	status)
 		sta_if="phy0-sta0"
 		ip=$(ip -4 addr show "$sta_if" 2>/dev/null | awk '/inet /{print $2; exit}')
-		ssid=$(iwinfo "$sta_if" info 2>/dev/null | awk -F'"' '/ESSID:/{print $2}')
-		chan=$(iwinfo "$sta_if" info 2>/dev/null | awk '/Channel:/{for(i=1;i<=NF;i++) if($i=="Channel:") print $(i+1)}')
-		sig=$(iwinfo "$sta_if" info 2>/dev/null | awk '/Signal:/{print $2}')
+		# JSON/link parsing avoids breaking on SSIDs containing double quotes
+		ssid=$(ubus call iwinfo info "{\"device\":\"$sta_if\"}" 2>/dev/null | jsonfilter -e '@.ssid' 2>/dev/null || echo "")
+		[ -z "$ssid" ] && ssid=$(iw dev "$sta_if" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+		chan=$(iw dev "$sta_if" info 2>/dev/null | awk '/channel [0-9]+/{print $2; exit}')
+		sig=$(iw dev "$sta_if" link 2>/dev/null | awk '/signal:/{print $2; exit}')
 		cfg_ssid=$(uci -q get wireless.rep_sta.ssid || uci -q get wireless.trm_uplink1.ssid || echo "")
 		cfg_dis=$(uci -q get wireless.rep_sta.disabled || echo "1")
 		connected=0
@@ -30,7 +40,6 @@ call)
 	scan)
 		scan_if="phy0-ap0"
 		ip link show "$scan_if" >/dev/null 2>&1 || scan_if="phy0-sta0"
-		# Use ubus iwinfo scan (native JSON, super fast & clean!)
 		ubus call iwinfo scan "{\"device\":\"$scan_if\"}" 2>/dev/null || echo '{"results":[]}'
 		;;
 	connect)
@@ -43,23 +52,61 @@ call)
 		json_get_var bssid bssid ""
 		json_get_var macaddr macaddr ""
 
-		if [ -z "$ssid" ]; then
-			echo '{"rc":1,"output":"SSID is required"}'
+		ssid_len=$(printf '%s' "$ssid" | wc -c | tr -d ' ')
+		if [ "$ssid_len" -lt 1 ] || [ "$ssid_len" -gt 32 ] || has_ctrl "$ssid"; then
+			echo '{"rc":1,"output":"Invalid SSID (must be 1-32 bytes without control characters)"}'
 			exit 0
 		fi
 
-		# Stop travelmate daemon so it never fights manual single-radio STA
-		uci -q set travelmate.global.trm_enabled='0' && uci commit travelmate || true
-		/etc/init.d/travelmate stop >/dev/null 2>&1 || true
+		case "$encryption" in
+			none|psk2|sae-mixed) ;;
+			*)
+				echo '{"rc":1,"output":"Invalid encryption mode (allowed: none, psk2, sae-mixed)"}'
+				exit 0
+				;;
+		esac
+
+		if [ "$encryption" != "none" ] && [ -n "$password" ]; then
+			pw_len=$(printf '%s' "$password" | wc -c | tr -d ' ')
+			if [ "$pw_len" -lt 8 ] || [ "$pw_len" -gt 63 ] || has_ctrl "$password"; then
+				echo '{"rc":1,"output":"Invalid Wi-Fi password (must be 8-63 printable characters)"}'
+				exit 0
+			fi
+		fi
+
+		if [ -n "$channel" ] && [ "$channel" != "auto" ] && [ "$channel" != "0" ]; then
+			if ! printf '%s' "$channel" | grep -qE '^([1-9]|1[0-3])$'; then
+				echo '{"rc":1,"output":"Invalid channel (must be auto or 1-13)"}'
+				exit 0
+			fi
+		fi
+
+		if [ -n "$bssid" ] && ! valid_mac "$bssid"; then
+			echo '{"rc":1,"output":"Invalid BSSID MAC address"}'
+			exit 0
+		fi
+
+		if [ -n "$macaddr" ] && ! valid_mac "$macaddr"; then
+			echo '{"rc":1,"output":"Invalid cloned MAC address"}'
+			exit 0
+		fi
+
+		# Stop travelmate only if installed
+		if [ -f /etc/config/travelmate ]; then
+			uci -q set travelmate.global.trm_enabled='0' && uci commit travelmate || true
+		fi
+		if [ -x /etc/init.d/travelmate ]; then
+			/etc/init.d/travelmate stop >/dev/null 2>&1 || true
+		fi
 
 		# Disable old trm_uplink* sections
 		for s in trm_uplink0 trm_uplink1; do
-			uci -q set wireless."$s".disabled='1' || true
+			uci -q set "wireless.${s}.disabled=1" || true
 		done
 
 		# Lock radio0 channel to AP channel so single-radio ath9k never drops POA-WRT
-		if [ -n "$channel" ] && [ "$channel" != "0" ]; then
-			uci set wireless.radio0.channel="$channel"
+		if [ -n "$channel" ] && [ "$channel" != "0" ] && [ "$channel" != "auto" ]; then
+			uci set "wireless.radio0.channel=${channel}"
 		fi
 		uci set wireless.radio0.legacy_rates='1'
 
@@ -69,21 +116,21 @@ call)
 		uci set wireless.rep_sta.device='radio0'
 		uci set wireless.rep_sta.mode='sta'
 		uci set wireless.rep_sta.network='trm_wwan'
-		uci set wireless.rep_sta.ssid="$ssid"
+		uci set "wireless.rep_sta.ssid=${ssid}"
 		uci set wireless.rep_sta.disabled='0'
 
 		if [ "$encryption" = "none" ] || [ -z "$password" ]; then
 			uci set wireless.rep_sta.encryption='none'
 		else
-			uci set wireless.rep_sta.encryption="$encryption"
-			uci set wireless.rep_sta.key="$password"
+			uci set "wireless.rep_sta.encryption=${encryption}"
+			uci set "wireless.rep_sta.key=${password}"
 		fi
 
-		[ -n "$bssid" ] && uci set wireless.rep_sta.bssid="$bssid"
-		[ -n "$macaddr" ] && uci set wireless.rep_sta.macaddr="$macaddr"
+		[ -n "$bssid" ] && uci set "wireless.rep_sta.bssid=${bssid}"
+		[ -n "$macaddr" ] && uci set "wireless.rep_sta.macaddr=${macaddr}"
 		uci commit wireless
 
-		# Ensure trm_wwan exists & is in wan zone
+		# Ensure trm_wwan exists
 		if ! uci -q get network.trm_wwan >/dev/null 2>&1; then
 			uci set network.trm_wwan=interface
 			uci set network.trm_wwan.proto='dhcp'
@@ -95,13 +142,13 @@ call)
 
 		json_init
 		json_add_int rc 0
-		json_add_string output "Connecting to '$ssid' (Channel ${channel:-auto})... Wait ~5s and refresh."
+		json_add_string output "Connecting to '${ssid}' (Channel ${channel:-auto})... Wait ~5s and refresh."
 		json_dump
 		;;
 	disconnect)
 		uci -q set wireless.rep_sta.disabled='1' || true
 		for s in trm_uplink0 trm_uplink1; do
-			uci -q set wireless."$s".disabled='1' || true
+			uci -q set "wireless.${s}.disabled=1" || true
 		done
 		uci commit wireless
 		(sleep 1; wifi reload) >/dev/null 2>&1 &

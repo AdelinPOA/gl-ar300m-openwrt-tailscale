@@ -8,44 +8,74 @@
 #   5. unknown_ot_silent -> advisory ONLY (suggests krones_l2; NEVER auto-applies!)
 
 STATE_FILE="/tmp/poa_smart_state.json"
+LOCK_FILE="/var/lock/poa-smart.lock"
 LOCK_DIR="/tmp/poa-smart.lock"
-DHCP_OUT="/tmp/.poa_smart_dhcp"
+MANUAL_FLAG="/tmp/poa_manual_override"
+USE_LOCKDIR=0
+DHCP_OUT=""
 
-# Acquire lock (clean stale lock > 30s)
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-	if [ -d "$LOCK_DIR" ]; then
-		age=$(awk -v now="$(date +%s)" -v mt="$(date -r "$LOCK_DIR" +%s 2>/dev/null || echo 0)" 'BEGIN{print now-mt}')
-		if [ "${age:-0}" -gt 30 ]; then
-			rm -rf "$LOCK_DIR"
-			mkdir "$LOCK_DIR" 2>/dev/null || exit 0
-		else
+cleanup() {
+	[ -n "$DHCP_OUT" ] && rm -f "$DHCP_OUT" "${DHCP_OUT}.tmp."*
+	[ "$USE_LOCKDIR" = "1" ] && rm -rf "$LOCK_DIR"
+}
+trap cleanup EXIT
+
+# Acquire mutual-exclusion lock (prefer flock; BusyBox-safe PID-dir fallback)
+if command -v flock >/dev/null 2>&1; then
+	mkdir -p /var/lock
+	exec 9>"$LOCK_FILE"
+	flock -n 9 || exit 0
+else
+	USE_LOCKDIR=1
+	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+		old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")"
+		if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
 			exit 0
 		fi
+		rm -rf "$LOCK_DIR"
+		mkdir "$LOCK_DIR" 2>/dev/null || exit 0
 	fi
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
 fi
-trap 'rm -rf "$LOCK_DIR" "$DHCP_OUT"' EXIT
+
+valid_ipv4() {
+	printf '%s' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			for (i = 1; i <= 4; i++) {
+				if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 < 0 || $i + 0 > 255) exit 1
+			}
+			if ($1 + 0 == 0 && $2 + 0 == 0 && $3 + 0 == 0 && $4 + 0 == 0) exit 1
+			if ($1 + 0 == 255 && $2 + 0 == 255 && $3 + 0 == 255 && $4 + 0 == 255) exit 1
+		}
+		END { if (NR != 1) exit 1 }
+	'
+}
 
 arp_alive() {
 	ip_t="$1"
-	out=$(arping -D -I eth1 -c 1 -w 1 "$ip_t" 2>&1 || true)
-	echo "$out" | grep -qiE "Unicast reply|Received [1-9]"
+	valid_ipv4 "$ip_t" || return 1
+	command -v arping >/dev/null 2>&1 || return 1
+	out=$(arping -D -I eth1 -c 1 -w 1 -- "$ip_t" 2>&1 || true)
+	printf '%s' "$out" | grep -qiE "Unicast reply|Received [1-9]"
 }
 
+# Echoes a free IP and returns 0, or returns 1 if every candidate is busy
 find_free_ip() {
 	pfx="$1"
 	pref="$2"
-	if [ -n "$pref" ] && ! arp_alive "$pref"; then
-		echo "$pref"
+	if [ -n "$pref" ] && valid_ipv4 "$pref" && ! arp_alive "$pref"; then
+		printf '%s' "$pref"
 		return 0
 	fi
 	for h in 240 241 245 249 235; do
 		cand="${pfx}.${h}"
-		if ! arp_alive "$cand"; then
-			echo "$cand"
+		if valid_ipv4 "$cand" && ! arp_alive "$cand"; then
+			printf '%s' "$cand"
 			return 0
 		fi
 	done
-	echo "${pref:-${pfx}.240}"
+	return 1
 }
 
 write_state() {
@@ -118,20 +148,36 @@ elif [ "$POLICY" = "auto" ]; then
 fi
 
 CUR_MODE=$(uci -q get fieldmode.global.mode || echo "travel")
-CUR_IP=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")
 CUR_GW=$(uci -q get fieldmode.global.ot_gateway || echo "")
 
-ip link set eth1 up 2>/dev/null || true
+# Do not override a manual slide-switch selection into L2 Bridge
+if [ "$CUR_MODE" = "krones_l2" ] && [ -f "$MANUAL_FLAG" ] && [ "$MODE_FLAG" != "--apply" ]; then
+	DO_APPLY=0
+fi
+
+if [ "$CUR_MODE" != "krones_l2" ]; then
+	ip link set eth1 up 2>/dev/null || true
+fi
 CARRIER=$(cat /sys/class/net/eth1/carrier 2>/dev/null || echo 0)
 
 # 1. No Ethernet cable on eth1
 if [ "$CARRIER" != "1" ]; then
 	ACT="Already in Travel Mode"
 	if [ "$DO_APPLY" = "1" ] && [ "$REVERT" = "1" ] && [ "$CUR_MODE" != "travel" ]; then
-		logger -t poa-smart "eth1 unplugged — auto-reverting to Travel Mode"
-		/usr/sbin/field-mode.sh switch_travel >/dev/null 2>&1 || true
-		CUR_MODE="travel"
-		ACT="Auto-switched to Travel Mode (cable unplugged)"
+		if [ -f "$MANUAL_FLAG" ] && [ "$MODE_FLAG" != "--apply" ]; then
+			ACT="Kept manual mode ($CUR_MODE); no cable on eth1"
+		else
+			logger -t poa-smart "eth1 unplugged — auto-reverting to Travel Mode"
+			fm_out="$(/usr/sbin/field-mode.sh switch_travel 2>&1 9>&-)"
+			fm_rc=$?
+			if [ "$fm_rc" -eq 0 ]; then
+				CUR_MODE="travel"
+				ACT="Auto-switched to Travel Mode (cable unplugged)"
+			else
+				logger -t poa-smart "Auto-revert failed: $fm_out"
+				ACT="Auto-revert failed: $fm_out"
+			fi
+		fi
 	elif [ "$CUR_MODE" != "travel" ]; then
 		ACT="Suggested Travel Mode (no cable)"
 	fi
@@ -139,25 +185,41 @@ if [ "$CARRIER" != "1" ]; then
 	exit 0
 fi
 
-# 2. Check for DHCP server on eth1 (non-disruptive read-only probe)
+# Never run DHCP probe on eth1 while it is bridged to br-lan in L2 mode
+if [ "$CUR_MODE" = "krones_l2" ]; then
+	write_state "1" "unknown_ot_silent" "krones_l2" "" "advisory" "eth1 is currently bridged to br-lan (L2 PROFINET mode); active probes skipped." "Keeping L2 Bridge" "" "" "" "" "$CUR_MODE"
+	exit 0
+fi
+
+# 2. Check for DHCP server on eth1 (non-disruptive read-only JSON probe)
 ETH1_IP=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
 if [ "$CUR_MODE" = "travel" ] && [ -n "$ETH1_IP" ]; then
 	write_state "1" "wan_dhcp" "travel" "" "high" "Active DHCP WAN lease on eth1 ($ETH1_IP)" "Already in Travel Mode" "" "" "" "" "$CUR_MODE"
 	exit 0
 fi
 
-rm -f "$DHCP_OUT"
-udhcpc -i eth1 -n -q -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
-if [ -f "$DHCP_OUT" ]; then
-	. "$DHCP_OUT"
-	if [ -n "$DHCP_IP" ]; then
+DHCP_OUT="$(mktemp /tmp/.poa_smart_dhcp.XXXXXX)"
+POA_SMART_DHCP_OUT="$DHCP_OUT" udhcpc -i eth1 -n -q -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 9>&- || true
+if [ -s "$DHCP_OUT" ]; then
+	DHCP_IP="$(jsonfilter -i "$DHCP_OUT" -e '@.ip' 2>/dev/null || echo "")"
+	DHCP_ROUTER="$(jsonfilter -i "$DHCP_OUT" -e '@.router' 2>/dev/null || echo "")"
+	if [ -n "$DHCP_IP" ] && valid_ipv4 "$DHCP_IP"; then
+		if [ -n "$DHCP_ROUTER" ] && ! valid_ipv4 "$DHCP_ROUTER"; then
+			DHCP_ROUTER=""
+		fi
 		EVID="DHCP server responded on eth1 (Offer: $DHCP_IP${DHCP_ROUTER:+, GW: $DHCP_ROUTER})"
 		ACT="Already in Travel Mode"
 		if [ "$DO_APPLY" = "1" ] && [ "$CUR_MODE" != "travel" ]; then
 			logger -t poa-smart "$EVID — auto-switching to Travel Mode"
-			/usr/sbin/field-mode.sh switch_travel >/dev/null 2>&1 || true
-			CUR_MODE="travel"
-			ACT="Auto-switched to Travel Mode (DHCP WAN)"
+			fm_out="$(/usr/sbin/field-mode.sh switch_travel 2>&1 9>&-)"
+			fm_rc=$?
+			if [ "$fm_rc" -eq 0 ]; then
+				CUR_MODE="travel"
+				ACT="Auto-switched to Travel Mode (DHCP WAN)"
+			else
+				logger -t poa-smart "Auto-switch to Travel failed: $fm_out"
+				ACT="Auto-switch failed: $fm_out"
+			fi
 		elif [ "$CUR_MODE" != "travel" ]; then
 			ACT="Suggested Travel Mode"
 		fi
@@ -168,24 +230,34 @@ fi
 
 # 3A. No DHCP -> Check saved Krones Line profiles via RFC 5227 arping -D (zero-IP!)
 for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2}'); do
-	pmode=$(uci -q get fieldmode."$sec".mode || echo "")
+	pmode=$(uci -q get "fieldmode.${sec}.mode" || echo "")
 	[ "$pmode" = "krones_line" ] || continue
-	pgw=$(uci -q get fieldmode."$sec".ot_gateway || echo "")
-	[ -n "$pgw" ] || continue
+	pgw=$(uci -q get "fieldmode.${sec}.ot_gateway" || echo "")
+	[ -n "$pgw" ] && valid_ipv4 "$pgw" || continue
 	if arp_alive "$pgw"; then
-		pname=$(uci -q get fieldmode."$sec".name || echo "$sec")
-		pip=$(uci -q get fieldmode."$sec".ot_ip || echo "")
-		pmask=$(uci -q get fieldmode."$sec".ot_netmask || echo "255.255.255.0")
-		proutes=$(uci -q get fieldmode."$sec".ot_routes || echo "")
-		pfx=$(echo "$pgw" | awk -F. '{print $1"."$2"."$3}')
-		free_ip=$(find_free_ip "$pfx" "$pip")
+		pname=$(uci -q get "fieldmode.${sec}.name" || echo "$sec")
+		pip=$(uci -q get "fieldmode.${sec}.ot_ip" || echo "")
+		pmask=$(uci -q get "fieldmode.${sec}.ot_netmask" || echo "255.255.255.0")
+		proutes=$(uci -q get "fieldmode.${sec}.ot_routes" || echo "")
+		pfx=$(printf '%s' "$pgw" | awk -F. '{print $1"."$2"."$3}')
+		if ! free_ip="$(find_free_ip "$pfx" "$pip")"; then
+			EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname), but all candidate technician IPs are in use!"
+			write_state "1" "krones_line" "krones_line" "$pname" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
+			exit 0
+		fi
 		EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname). Free IP: $free_ip"
 		ACT="Already in matching Krones Line profile"
 		if [ "$DO_APPLY" = "1" ] && { [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; }; then
 			logger -t poa-smart "$EVID — auto-switching to Krones Line ($pname)"
-			/usr/sbin/field-mode.sh apply krones_line "$free_ip" "$pmask" "$pgw" "$proutes" "1" >/dev/null 2>&1 || true
-			CUR_MODE="krones_line"
-			ACT="Auto-switched to Krones Line ($pname)"
+			fm_out="$(/usr/sbin/field-mode.sh apply krones_line "$free_ip" "$pmask" "$pgw" "$proutes" "1" 2>&1 9>&-)"
+			fm_rc=$?
+			if [ "$fm_rc" -eq 0 ]; then
+				CUR_MODE="krones_line"
+				ACT="Auto-switched to Krones Line ($pname)"
+			else
+				logger -t poa-smart "Auto-switch to Krones Line failed: $fm_out"
+				ACT="Auto-switch failed: $fm_out"
+			fi
 		elif [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; then
 			ACT="Suggested Krones Line ($pname)"
 		fi
@@ -201,14 +273,24 @@ if arp_alive "192.168.0.250"; then
 	[ -n "$HITS" ] && HITS="$HITS + HMI 192.168.0.250" || HITS="HMI 192.168.0.250"
 fi
 if [ -n "$HITS" ]; then
-	free_ip=$(find_free_ip "192.168.0" "192.168.0.240")
+	if ! free_ip="$(find_free_ip "192.168.0" "192.168.0.240")"; then
+		EVID="No DHCP; PROFINET machine detected ($HITS), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
+		write_state "1" "krones_machine" "krones_machine" "Krones Machine PROFINET" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "255.255.255.0" "" "" "$CUR_MODE"
+		exit 0
+	fi
 	EVID="No DHCP; PROFINET machine detected ($HITS). Free technician IP: $free_ip"
 	ACT="Already in Krones Machine Mode"
 	if [ "$DO_APPLY" = "1" ] && [ "$CUR_MODE" != "krones_machine" ]; then
 		logger -t poa-smart "$EVID — auto-switching to Krones Machine"
-		/usr/sbin/field-mode.sh apply krones_machine "$free_ip" "255.255.255.0" "" "" "1" >/dev/null 2>&1 || true
-		CUR_MODE="krones_machine"
-		ACT="Auto-switched to Krones Machine ($free_ip)"
+		fm_out="$(/usr/sbin/field-mode.sh apply krones_machine "$free_ip" "255.255.255.0" "" "" "1" 2>&1 9>&-)"
+		fm_rc=$?
+		if [ "$fm_rc" -eq 0 ]; then
+			CUR_MODE="krones_machine"
+			ACT="Auto-switched to Krones Machine ($free_ip)"
+		else
+			logger -t poa-smart "Auto-switch to Krones Machine failed: $fm_out"
+			ACT="Auto-switch failed: $fm_out"
+		fi
 	elif [ "$CUR_MODE" != "krones_machine" ]; then
 		ACT="Suggested Krones Machine ($free_ip)"
 	fi

@@ -141,6 +141,7 @@ async function ubus(obj, method, params = {}) {
       params: [SID || '00000000000000000000000000000000', obj, method, params]
     })
   });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
   if (data.error) {
     if (data.error.code === -32002) { logout(); throw new Error('Session expired'); }
@@ -608,7 +609,10 @@ function renderWifi(rep, ap) {
   $('rf-country').className = 'mono' + (isTurbo ? ' turbo-txt' : '');
   $('rf-txpower').textContent = (ap.live_txpower || '—') + ' dBm' + (ap.live_txpower_mw && ap.live_txpower_mw !== '—' ? ` (${ap.live_txpower_mw} mW)` : '');
   $('rf-max-txp').textContent = (ap.max_txpower || '20') + ' dBm (Ch 1–' + (ap.max_channel || 11) + ')';
-  $('rf-chan-live').textContent = `Ch ${ap.live_channel || ap.channel || '—'} • ${ap.htmode || 'HT20'}`;
+  const chLabel = (ap.live_channel && ap.channel && ap.channel !== 'auto' && String(ap.live_channel) !== String(ap.channel))
+    ? `Ch ${ap.live_channel} (locked; UCI ${ap.channel}) • ${ap.htmode || 'HT20'}`
+    : `Ch ${ap.live_channel || ap.channel || '—'} • ${ap.htmode || 'HT20'}`;
+  $('rf-chan-live').textContent = chLabel;
   $('rf-noise').textContent = (ap.noise || '—') + ' dBm';
   $('rf-dist-live').textContent = ap.distance > 0 ? (ap.distance + 'm Long-Range') : 'Standard (0m)';
 
@@ -827,8 +831,15 @@ function renderVpn(ts) {
     window._tsPrefsInit = true;
   }
 
+  let safeAuthUrl = '';
   if (d.AuthURL) {
-    $('ts-auth-box').innerHTML = `Auth required: <a href="${esc(d.AuthURL)}" target="_blank">${esc(d.AuthURL)}</a>`;
+    try {
+      const u = new URL(d.AuthURL);
+      if (u.protocol === 'https:') safeAuthUrl = u.href;
+    } catch (e) {}
+  }
+  if (safeAuthUrl) {
+    $('ts-auth-box').innerHTML = `Auth required: <a href="${esc(safeAuthUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeAuthUrl)}</a>`;
     $('ts-auth-box').classList.remove('hidden');
   } else {
     $('ts-auth-box').classList.add('hidden');
@@ -1110,7 +1121,7 @@ $('smart-detect-btn').onclick = async () => {
   btn.disabled = true;
   btn.textContent = 'Scanning eth1...';
   try {
-    const r = await ubus('luci.poaui', 'smart_detect', {});
+    const r = await ubus('luci.poaui-diag', 'smart_detect', { apply: false });
     if (r.state) {
       LAST_SMART.state = r.state;
       renderSmartMode(LAST_SMART);
@@ -1203,7 +1214,7 @@ $('fm-scan-btn').onclick = async () => {
   out.textContent = 'Checking ARP table & free technician IPs on eth1...';
   const ip = $('fm-ip').value.trim() || '192.168.0.240';
   const sub = ip.split('.').slice(0, 3).join('.');
-  const r = await ubus('luci.poaui', 'ot_scan', { subnet: sub });
+  const r = await ubus('luci.poaui-diag', 'ot_scan', { subnet: sub });
   const freeList = r.suggested_free || [];
   const free = freeList.map((x, idx) =>
     `<button class="chip" style="color:var(--green);border-color:rgba(16,185,129,0.4);" data-free-ip="${idx}">${esc(x)}</button>`
@@ -1287,7 +1298,7 @@ $('tool-run-btn').onclick = async () => {
   out.classList.remove('hidden');
   $('tool-copy-btn').classList.remove('hidden');
   out.textContent = `Running ${ACTIVE_DIAG_MODE.toUpperCase()} diagnostic...`;
-  const r = await ubus('luci.poaui', 'tool_test', {
+  const r = await ubus('luci.poaui-diag', 'tool_test', {
     host: $('tool-host').value.trim(),
     port: ACTIVE_DIAG_MODE === 'tcp' ? $('tool-port').value.trim() : '',
     mode: ACTIVE_DIAG_MODE

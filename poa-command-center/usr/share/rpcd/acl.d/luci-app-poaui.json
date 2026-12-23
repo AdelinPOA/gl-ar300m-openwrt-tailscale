@@ -3,7 +3,8 @@
 		"description": "Grant access to POA-WRT Command Center UI",
 		"read": {
 			"ubus": {
-				"luci.poaui": [ "overview", "ap_get", "ot_scan", "tool_test", "net_inspect", "logs", "smart_status" ],
+				"luci.poaui": [ "overview", "ap_get", "net_inspect", "logs", "smart_status" ],
+				"luci.poaui-diag": [ "ot_scan", "tool_test" ],
 				"luci.fieldmode": [ "status", "probe" ],
 				"luci.repeater": [ "status", "scan" ],
 				"luci.tailscale": [ "status" ]
@@ -11,7 +12,8 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "smart_detect", "reboot" ],
+				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "reboot" ],
+				"luci.poaui-diag": [ "smart_detect" ],
 				"luci.fieldmode": [ "apply", "save_profile", "delete_profile" ],
 				"luci.repeater": [ "connect", "disconnect" ],
 				"luci.tailscale": [ "apply", "action" ]

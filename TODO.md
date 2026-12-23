@@ -36,46 +36,46 @@
 
 ### Security & Input Validation
 
-- [ ] `[P0]` Replace `. "$DHCP_OUT"` shell sourcing (`poa-command-center/usr/sbin/smart-dhcp-probe.sh:6-13`, `smart-mode.sh:143`) with strict IPv4 validation + JSON output written to a `mktemp` file.
-- [ ] `[P0]` Add strict validation in `luci-app-repeater/usr/libexec/rpcd/luci.repeater:35-84` and `poa-command-center/usr/share/rpcd/ucode/luci.poaui:421-490` (`ap_set`):
+- [x] `[P0]` Replace `. "$DHCP_OUT"` shell sourcing (`poa-command-center/usr/sbin/smart-dhcp-probe.sh:6-13`, `smart-mode.sh:143`) with strict IPv4 validation + JSON output written to a `mktemp` file.
+- [x] `[P0]` Add strict validation in `luci-app-repeater/usr/libexec/rpcd/luci.repeater:35-84` and `poa-command-center/usr/share/rpcd/ucode/luci.poaui:421-490` (`ap_set`):
   - `ssid`: 1–32 UTF-8 bytes, no control chars or newlines
   - `key`: 8–63 printable ASCII for WPA2-PSK
   - `encryption`: allowlist (`none`, `psk2`, `sae-mixed`)
   - `channel`: `auto` or `1–13`
   - `bssid` / `macaddr`: strict MAC regex
   - Fix `luci.repeater:14` ESSID parsing when an SSID contains `"` (use `iwinfo` JSON/ubus or `iw`).
-- [ ] `[P0]` Reject leading-`-` hosts (`^[a-zA-Z0-9][a-zA-Z0-9._:-]*$`) and pass `--` before positional host/IP arguments in `tool_test` (`ucode/luci.poaui:759-783`) and `arping` (`smart-mode.sh:164`, `field-mode.sh:57`).
-- [ ] `[P0]` Validate all `save_profile` fields (`luci.fieldmode:95-119`), enforce real `0–255` IPv4/CIDR and true subnet-overlap math (catching `/16` collisions) in `field-mode.sh:7-13,89-93`, and disable globbing (`set -f`) around `for cidr in $ot_routes` (`field-mode.sh:160`).
-- [ ] `[P2]` Validate `https://` scheme on `d.AuthURL` (`app.js:814`) and check `res.ok` before `res.json()` (`app.js:152`).
+- [x] `[P0]` Reject leading-`-` hosts (`^[a-zA-Z0-9][a-zA-Z0-9._:-]*$`) and pass `--` before positional host/IP arguments in `tool_test` (`luci.poaui-diag`) and `arping` (`smart-mode.sh`, `field-mode.sh`).
+- [x] `[P0]` Validate all `save_profile` fields (`luci.fieldmode`), enforce real `0–255` IPv4/CIDR and true subnet-overlap math (catching `/16` collisions) in `field-mode.sh`, and disable globbing (`set -f`) around `for cidr in $ot_routes`.
+- [x] `[P2]` Validate `https://` scheme on `d.AuthURL` (`app.js`) and check `res.ok` before `res.json()` (`app.js`).
 
 ### Field Mode & Smart Auto-Mode Races
 
-- [ ] `[P0]` Reorder `krones_l2` teardown in `field-mode.sh:185-203`: stop/reload `dnsmasq` **and** `odhcpd` *before* bridging `eth1` into `br-lan`; restore `dhcpv6`/`ra` and reload `odhcpd` when leaving `krones_l2`.
-- [ ] `[P0]` Add mutual-exclusion locking (`flock`/atomic lock) to `field-mode.sh`, debounce `BTN_0`/`BTN_1`, and coordinate manual slide-switch overrides with `poa-smartd`.
-- [ ] `[P1]` Fix `field-mode.sh` structural bugs:
-  - Locate `br-lan` by device name instead of hardcoded `network.@device[0]` (`:41-44,185`).
+- [x] `[P0]` Reorder `krones_l2` teardown in `field-mode.sh`: stop/reload `dnsmasq` **and** `odhcpd` *before* bridging `eth1` into `br-lan`; restore `dhcpv6`/`ra` and reload `odhcpd` when leaving `krones_l2`.
+- [x] `[P0]` Add mutual-exclusion locking (`flock`/atomic lock) to `field-mode.sh`, debounce `BTN_0`/`BTN_1`, and coordinate manual slide-switch overrides with `poa-smartd`.
+- [x] `[P1]` Fix `field-mode.sh` structural bugs:
+  - Locate `br-lan` by device name instead of hardcoded `network.@device[0]`.
   - Auto-initialize `/etc/config/fieldmode` if missing (prevent `set -e` abort).
-  - Preserve `ot_gateway` and `ot_routes` during `switch_travel` (`:104-105`).
-  - Stop setting a default route via `network.ot.gateway` in `krones_line` (`:155`) so non-OT traffic never leaks onto OT.
-  - Unbridge `eth1` and wait for 100BASE-TX auto-negotiation before `arping` in `check_arp_conflict` (`:49-53`).
-- [ ] `[P1]` Fix `smart-mode.sh` & UI trigger:
+  - Preserve `ot_gateway` and `ot_routes` during `switch_travel`.
+  - Stop setting a default route via `network.ot.gateway` in `krones_line` so non-OT traffic never leaks onto OT.
+  - Unbridge `eth1` and wait for 100BASE-TX auto-negotiation before `arping` in `check_arp_conflict`.
+- [x] `[P1]` Fix `smart-mode.sh` & UI trigger:
   - Check `field-mode.sh` exit code (never record `"Auto-switched"` if ARP conflict aborted).
-  - Return explicit error/busy state when all 5 candidates in `find_free_ip()` (`:33-47`) respond.
-  - Replace GNU `date -r "$LOCK_DIR"` (`:16`) with BusyBox-safe stale-lock handling.
-  - Default `app.js:1089` ("Detect Connected Network") to `--suggest` preview instead of auto-applying under `policy=auto`.
+  - Return explicit error/busy state when all 5 candidates in `find_free_ip()` respond.
+  - Replace GNU `date -r "$LOCK_DIR"` with BusyBox-safe stale-lock handling (`flock` + PID fallback).
+  - Default `app.js` ("Detect Connected Network") to `--suggest` preview instead of auto-applying under `policy=auto`.
 
 ### Live `rpcd` / `ucode` Performance & Telemetry Bugs
 
-- [ ] `[P0]` Offload blocking ops (`smart_detect`, `ot_scan`, `tool_test`) out of in-process `rpcd-mod-ucode` (async job + poll, or forked exec helper) so single-threaded `rpcd` never stalls.
-- [ ] `[P1]` Fix blank `sta_ssid` (`ucode/luci.poaui:153,161`): parse `iw dev phy0-sta0 link` or query `ucode-mod-nl80211`.
-- [ ] `[P1]` Fix `wifi_noise: "—"` (`ucode/luci.poaui:193`): replace unsupported non-greedy `*?` regex with line-by-line parsing or `nl80211` survey.
-- [ ] `[P1]` Fix wired client `state` (`ucode/luci.poaui:298`, distinguish ARP `REACHABLE`/`DELAY` vs `STALE`) and replace `popen('iw ...')`/`iwinfo` forks in `overview` (397 ms) and `ap_get` (1,024 ms) with `ucode-mod-nl80211` / `ucode-mod-rtnl`.
+- [x] `[P0]` Offload blocking ops (`smart_detect`, `ot_scan`, `tool_test`) out of in-process `rpcd-mod-ucode` (forked exec plugin `usr/libexec/rpcd/luci.poaui-diag`) so single-threaded `rpcd` never stalls.
+- [x] `[P1]` Fix blank `sta_ssid` (`ucode/luci.poaui`): query `nl80211` STA iface, `network.wireless` status, and UCI `rep_sta` fallback.
+- [x] `[P1]` Fix `wifi_noise: "—"` (`ucode/luci.poaui`): replace unsupported non-greedy `*?` regex with native `nl80211` survey dump.
+- [x] `[P1]` Fix wired client `state` (`ucode/luci.poaui`, distinguish ARP `REACHABLE`/`DELAY`/`PROBE` vs idle) and replace `popen('iw ...')`/`iwinfo` forks in `overview` and `ap_get` with `nl80211` / `rtnl`.
 
 ### Tailscale & `ar300m-guard`
 
-- [ ] `[P1]` Harden `luci.tailscale`: migrate LocalAPI queries to `ucode-mod-socket` (valid JSON, zero `curl` forks), preserve `AdvertiseRoutes` instead of destructive `tailscale up --reset` (`:36-46`), and load Classic LuCI `status.js:62-65` checkbox defaults from `res.prefs`.
-- [ ] `[P1]` Fix `files/etc/init.d/tailscale`: move `--cleanup` from `stop_service()` to `service_stopped()`, drop synchronous double-spawn `--cleanup` in `start_service()`, tune `GOGC=25` / `GOMEMLIMIT=44MiB`, and eliminate 60 s `no-derp-connection` log spam when `BackendState == Stopped`.
-- [ ] `[P1]` Fix `package/ar300m-guard/src/ar300m-guard.c` & `Makefile`: switch `time(NULL)` to `CLOCK_MONOTONIC`, respect manual Tailscale stop and Krones OT modes (suppress external `1.1.1.1`/`8.8.8.8` SYNs on OT), remove `drop_caches` SquashFS-thrashing block (`:180-184`), set safe LED state on `SIGTERM` (`:191`), and honor OpenWrt `TARGET_CFLAGS`.
+- [x] `[P1]` Harden `luci.tailscale`: migrate LocalAPI queries to `ucode-mod-socket` (valid JSON, `curl` fallback), preserve `AdvertiseRoutes` via `tailscale set` instead of destructive `tailscale up --reset`, and load Classic LuCI `status.js` checkbox defaults from `res.prefs`.
+- [x] `[P1]` Fix `files/etc/init.d/tailscale`: move `--cleanup` from `stop_service()` to `service_stopped()`, drop synchronous double-spawn `--cleanup` in `start_service()`, tune `GOGC=25` / `GOMEMLIMIT=44MiB`, and eliminate 60 s `no-derp-connection` log spam when `BackendState == Stopped` (via `user_stopped` flag + daemon stop).
+- [x] `[P1]` Fix `package/ar300m-guard/src/ar300m-guard.c` & `Makefile`: switch `time(NULL)` to `CLOCK_MONOTONIC`, respect manual Tailscale stop and Krones OT modes (suppress external `1.1.1.1`/`8.8.8.8` SYNs on OT), remove `drop_caches` SquashFS-thrashing block, set safe LED state on `SIGTERM`, and honor OpenWrt `TARGET_CFLAGS`.
 
 **Exit Gate:** Malicious-input & `/16`-collision tests pass; `rpcd` remains responsive during `traceroute`/`smart_detect`; `overview` latency < 50 ms; `sta_ssid` and `wifi_noise` report live values.
 

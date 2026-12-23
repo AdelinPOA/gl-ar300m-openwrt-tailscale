@@ -8,9 +8,9 @@ start_service() {
 	local state_file="/etc/tailscale/tailscaled.state"
 	local port="41641"
 
-	mkdir -p /etc/tailscale /var/run/tailscale
+	[ -f /etc/tailscale/user_stopped ] && return 0
 
-	/usr/sbin/tailscaled --cleanup >/dev/null 2>&1
+	mkdir -p /etc/tailscale /var/run/tailscale
 
 	procd_open_instance
 	procd_set_param command /usr/sbin/tailscaled
@@ -19,8 +19,8 @@ start_service() {
 	procd_append_param command --socket /var/run/tailscale/tailscaled.sock
 
 	procd_set_param env \
-		GOGC=10 \
-		GOMEMLIMIT=48MiB \
+		GOGC=25 \
+		GOMEMLIMIT=44MiB \
 		TS_NO_LOGS_NO_SUPPORT=true \
 		TS_DEBUG_FIREWALL_MODE=nftables
 
@@ -30,6 +30,6 @@ start_service() {
 	procd_close_instance
 }
 
-stop_service() {
-	/usr/sbin/tailscaled --cleanup >/dev/null 2>&1
+service_stopped() {
+	/usr/sbin/tailscaled --cleanup >/dev/null 2>&1 || true
 }
