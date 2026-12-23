@@ -1,0 +1,6 @@
+config smart 'smart'
+	option policy 'auto'
+	option revert_unplug '1'
+
+config rf 'rf'
+	option turbo '0'

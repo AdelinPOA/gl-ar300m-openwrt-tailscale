@@ -72,9 +72,10 @@ uci set luci.themes.Argon='/luci-static/argon'
 uci set luci.main.mediaurlbase='/luci-static/argon'
 uci commit luci
 
-# Enable tailscale and ar300m-guard on boot
+# Enable tailscale, ar300m-guard, and poa-smartmode on boot
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
+[ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable
 /etc/init.d/travelmate disable
 
 exit 0
