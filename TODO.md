@@ -98,8 +98,8 @@
 
 ## Phase 4 — Dual NOR + NAND Target Split (Dual-Flash Units Only)
 
-- [ ] `[P2]` Split `config/diffconfig` into `diffconfig.common` + `diffconfig.nor` (`1024 KiB` SquashFS) + `diffconfig.nand` (`glinet_gl-ar300m-nand`, `256 KiB` SquashFS).
-- [ ] `[P0]` Gate NAND flashing strictly on `/proc/mtd` exposing `nand_kernel`/`nand_ubi` and `fw_printenv boot_dev != on` (**do not flash NAND onto this NOR-only `GL-AR300M16`**).
+- [x] `[P2]` Split `config/diffconfig` into `diffconfig.common` + `diffconfig.nor` (`1024 KiB` SquashFS) + `diffconfig.nand` (`glinet_gl-ar300m-nand`, `256 KiB` SquashFS).
+- [x] `[P0]` Gate NAND flashing strictly on `/proc/mtd` exposing `nand_kernel`/`nand_ubi` and `fw_printenv boot_dev != on` (**do not flash NAND onto this NOR-only `GL-AR300M16`**). *(Implemented in `scripts/flash-preflight.sh`.)*
 
 **Exit Gate:** Both profiles build cleanly; NAND hardware pre-flight check documented and enforced.
 
