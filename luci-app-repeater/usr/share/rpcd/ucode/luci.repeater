@@ -62,21 +62,14 @@ function getStaTelemetry(staIf) {
 		}
 	} catch (e) {}
 
-	// Fallback to iwinfo ubus if nl80211 lacked SSID/channel/signal
-	if (!out.ssid || !out.channel || !out.signal) {
-		const iwi = rpc.ubCall('iwinfo', 'info', { device: staIf });
-		if (iwi && type(iwi) == 'object') {
-			if (!out.ssid && iwi.ssid) out.ssid = `${iwi.ssid}`;
-			if (!out.channel && iwi.channel != null) out.channel = `${iwi.channel}`;
-			if (!out.signal && iwi.signal != null) out.signal = `${iwi.signal}`;
-		}
-	}
-
+	// NOTE: Never call ubus 'iwinfo.info' synchronously here — rpcd hosts iwinfo in the
+	// same single-threaded process, so calling it from rpcd-mod-ucode self-deadlocks rpcd.
+	// Missing STA ssid/channel are recovered from wpa_supplicant STATUS (separate process).
 	return out;
 }
 
 function parseSupplicantStatus(staIf) {
-	const res = { wpa_state: '', bssid: '', key_mgmt: '' };
+	const res = { wpa_state: '', bssid: '', key_mgmt: '', ssid: '', freq: '' };
 	const ctrl = rpc.ubCall(`wpa_supplicant.${staIf}`, 'control', { command: 'STATUS' });
 	const raw = ctrl?.result;
 	if (type(raw) != 'string' || !raw) return res;
@@ -88,6 +81,8 @@ function parseSupplicantStatus(staIf) {
 		if (k == 'wpa_state') res.wpa_state = v;
 		else if (k == 'bssid') res.bssid = v;
 		else if (k == 'key_mgmt') res.key_mgmt = v;
+		else if (k == 'ssid') res.ssid = v;
+		else if (k == 'freq') res.freq = v;
 	}
 	return res;
 }
@@ -197,11 +192,11 @@ const methods = {
 			const base = {
 				cfgDis: cfgDis,
 				connected: connected,
-				ssid: tel.ssid || cfgSsid,
+				ssid: tel.ssid || sup.ssid || cfgSsid,
 				target_ssid: cfgSsid,
 				ip: tel.ip || 'none',
 				gateway: gateway,
-				channel: tel.channel || '—',
+				channel: tel.channel || (sup.freq ? freqToChannel(sup.freq) : '') || '—',
 				signal: tel.signal || '—',
 				tx_rate: tel.tx_rate,
 				rx_rate: tel.rx_rate,

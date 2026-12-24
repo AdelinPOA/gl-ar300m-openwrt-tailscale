@@ -755,7 +755,7 @@ function connect() {
 				};
 			}
 			if (obj == 'wpa_supplicant.phy0-sta0' && method == 'control') {
-				return { result: 'wpa_state=COMPLETED\nbssid=aa:bb:cc:dd:ee:ff\nkey_mgmt=WPA2-PSK\n' };
+				return { result: 'wpa_state=COMPLETED\nbssid=aa:bb:cc:dd:ee:ff\nkey_mgmt=WPA2-PSK\nssid=Hotel "VIP" 2.4G\nfreq=2437\n' };
 			}
 			if (obj == 'iwinfo' && method == 'scan') {
 				return {
@@ -765,7 +765,8 @@ function connect() {
 				};
 			}
 			if (obj == 'iwinfo' && method == 'info') {
-				return { ssid: 'Hotel "VIP" 2.4G', channel: 6, signal: -55 };
+				warn('[FAIL] synchronous iwinfo.info ubus call would deadlock rpcd!\n');
+				exit(1);
 			}
 			if (obj == 'system' && method == 'info') {
 				return {
@@ -804,7 +805,7 @@ function request(cmd, flags, attrs) {
 	if (cmd == _const.NL80211_CMD_GET_INTERFACE) {
 		return [
 			{ ifname: 'phy0-ap0', wiphy: 0, wiphy_freq: 2437, channel_width: 1, wiphy_tx_power_level: 2000 },
-			{ ifname: 'phy0-sta0', wiphy: 0, wiphy_freq: 2437, ssid: 'Hotel "VIP" 2.4G' }
+			{ ifname: 'phy0-sta0', wiphy: 0, wiphy_freq: 2437 }
 		];
 	}
 	if (cmd == _const.NL80211_CMD_GET_STATION) {
@@ -1009,7 +1010,7 @@ const repSt = rep.status.call({ args: {} });
 for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 'signal', 'tx_rate', 'rx_rate', 'bssid', 'key_mgmt', 'uptime', 'state', 'wpa_state', 'last_event', 'error_hint', 'enabled', 'scan_running' ]) {
 	assert(exists(repSt, f), 'repeater.status missing field: ' + f);
 }
-assert(repSt.ssid == 'Hotel "VIP" 2.4G', 'repeater.status mangled quoted SSID: ' + repSt.ssid);
+assert(repSt.ssid == 'Hotel "VIP" 2.4G' && repSt.channel == '6', 'repeater.status failed to recover quoted SSID/channel via wpa_supplicant: ' + sprintf('%J', repSt));
 const scanRes = runJobToDone(rep, 'scan', {});
 assert(type(scanRes.results) == 'array' && length(scanRes.results) == 1, 'repeater.scan async result invalid');
 
@@ -1065,7 +1066,7 @@ assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
 // 6. luci.poaui tests (including zero-secret WireGuard dump parser & Split-DNS RPC)
 const poa = allPlugins['luci.poaui'];
 const ov = poa.overview.call({ args: {} });
-assert(ov.sta_ssid == 'Hotel "VIP" 2.4G' && ov.wifi_noise == '-94' && ov.led_pattern == 'ts_up', 'poaui.overview telemetry mismatch: ' + sprintf('%J', ov));
+assert(ov.sta_ssid == hostileSsid && ov.wifi_noise == '-94' && ov.led_pattern == 'ts_up', 'poaui.overview telemetry mismatch: ' + sprintf('%J', ov));
 assert(ov.wg_status && ov.wg_status.connected === true && ov.wg_status.mss_clamp === 1380 && ov.wg_status.zone_ready === true, 'wg_status mismatch: ' + sprintf('%J', ov.wg_status));
 const ovJson = sprintf('%J', ov);
 assert(index(ovJson, 'SUPER_SECRET_PRIVKEY') < 0 && index(ovJson, 'SUPER_SECRET_PSK') < 0, 'WireGuard secret leaked in overview JSON!');
@@ -1282,6 +1283,17 @@ for path in ucode_files:
             errors.append(f"{path}: forbidden shellquote() helper")
         if re.search(r"\bsystem\(\s*['\"`]", code_no_comments):
             errors.append(f"{path}: forbidden shell-string system() call (use argv array)")
+        # Guard against rpcd single-threaded self-deadlock (iwinfo/file/luci/luci-rpc/session live inside rpcd)
+        if re.search(r"ubCall\(\s*['\"](iwinfo|file|luci|luci-rpc|session)['\"]\s*,\s*['\"]info['\"]", code_no_comments):
+            errors.append(f"{path}: forbidden synchronous ubCall to in-process rpcd object (causes deadlock)")
+        if not path.endswith("luci.repeater"):
+            if re.search(r"ubCall\(\s*['\"](iwinfo|file|luci|luci-rpc|session)['\"]", code_no_comments):
+                errors.append(f"{path}: forbidden ubCall to in-process rpcd object (causes deadlock)")
+        else:
+            iw_calls = re.findall(r"ubCall\(\s*['\"](iwinfo|file|luci|luci-rpc|session)['\"]\s*,\s*['\"]([^'\"]+)['\"]", code_no_comments)
+            for obj_n, meth_n in iw_calls:
+                if not (obj_n == "iwinfo" and meth_n == "scan"):
+                    errors.append(f"{path}: forbidden ubCall('{obj_n}', '{meth_n}') (only iwinfo.scan inside uloop.task is allowed)")
     if path.endswith("luci.tailscale"):
         if "tailscale up --timeout" in code_no_comments or "'--timeout'" in code_no_comments:
             errors.append(f"{path}: must not invoke tailscale up --timeout (breaks simpleUp)")
