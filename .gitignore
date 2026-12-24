@@ -4,3 +4,4 @@
 *u-boot*.bin
 tailscaled.state
 out/
+firmware/*.bin

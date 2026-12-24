@@ -6,7 +6,7 @@ Custom, source-compiled **OpenWrt 25.12.6** firmware engineered for the **GL.iNe
 
 ## Highlights
 
-- **OpenWrt 25.12.6 / Linux 6.12.112** compiled with `-O2 -mips32r2 -mtune=24kc`, with `KALLSYMS`, `DEBUG_FS`, `DEBUG_KERNEL`, and `CRASHLOG` disabled to reclaim the wasted 64 KiB kernel eraseblock padding.
+- **OpenWrt 25.12.6 / Linux 6.12.112** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.19 MiB` NOR image, `3.1 MiB` free `/overlay`).
 - **Tier 1 Flash Cleanup (~0.68 MiB saved, zero feature loss):**
   - `curl`/`libcurl4`/`libnghttp2-14` replaced by `ucode-mod-socket` (with `CONFIG_PACKAGE_ca-bundle=y` explicitly pinned for Tailscale's `ts_omit_bakedroots` and `zlib` retained for `apk-mbedtls`).
   - Untracked Argon overlay replaced by tracked **Bootstrap** for Classic LuCI (`/cgi-bin/luci/`).
@@ -15,7 +15,7 @@ Custom, source-compiled **OpenWrt 25.12.6** firmware engineered for the **GL.iNe
 - **POA-WRT Command Center v3 (`https://192.168.8.1`):**
   - Single native in-process `rpcd-mod-ucode` plugin (`luci.poaui`) using zero-fork `nl80211`/`rtnl` telemetry (fixes blank `sta_ssid`, `wifi_noise`, and wired-client states).
   - Blocking diagnostics (`ot_scan`, `tool_test`, `smart_detect`) isolated in forked exec plugin `luci.poaui-diag` so single-threaded `rpcd` never stalls.
-  - Smart Auto-Mode (`poa-smartd` + JSON-validated DHCP probe — zero shell sourcing), UniFi-style live SVG topology, 2.4 GHz spectrum analyzer, Turbo RF consent modal, Dark/Light UI, and `uhttpd` `max_requests=6` + HTTPS redirect.
+  - Smart Auto-Mode (`poa-smartd` + JSON-validated DHCP probe — zero shell sourcing), UniFi-style live SVG topology, live 4-step **Wi-Fi Repeater** connection stepper (`wpa_supplicant` ubus status + failure diagnostics + inline banners/spinners), interactive 2.4 GHz spectrum analyzer (hover tooltips, legend, single-radio Repeater-lock indicator), fixed desktop sidebar, Turbo RF consent modal, Dark/Light UI, and `uhttpd` `max_requests=6` + HTTPS redirect.
 - **Native Tailscale `v1.106.6` Ultra-Slim:** `GOGC=25` / `GOMEMLIMIT=44MiB`, `nftables` mode, `service_stopped()` cleanup, `tailscale set` (preserves `AdvertiseRoutes`), manual stop flag (`/etc/tailscale/user_stopped`), and `ucode-mod-socket` LocalAPI queries.
 - **Hardened `ar300m-guard` (`package/ar300m-guard/`):** Native C daemon with `CLOCK_MONOTONIC` timers, zero unsolicited external SYNs during Krones OT modes, manual-stop awareness, `fork`/`execl` restarts, clean shutdown LED, and no `drop_caches` SquashFS thrashing.
 - **Network Stack:** **TCP BBR** + `fq_codel`, Kernel **WireGuard**, `flow_offloading=0` (preserves `fq_codel` & Tailscale/WG nftables accuracy), `zram-swap` (`lzo-rle`), and built-in `iputils-arping`.
@@ -29,6 +29,10 @@ Custom, source-compiled **OpenWrt 25.12.6** firmware engineered for the **GL.iNe
   3. **Krones Machine Mode (PROFINET `192.168.0.x` NAT):** Direct machine access with PLC (`.2`: Ping/S7-102/HTTP-80) and HMI (`.250`: Ping/VNC-5900) diagnostics + Free Technician IP ARP Finder.
   4. **Krones L2 PROFINET Bridge:** Transparent bridge for TIA Portal DCP — `dnsmasq` **and** `odhcpd` are stopped *before* bridging `eth1` (and restored only *after* unbridging).
 - **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = Last Krones OT Mode (sets manual override flag).
+
+## Prebuilt Releases
+
+Prebuilt `.bin` firmware images are published under [GitHub Releases](https://github.com/AdelinPOA/gl-ar300m-openwrt-tailscale/releases) rather than committed to git (`firmware/*.bin` is gitignored). Lightweight `.manifest` and `SHA256SUMS` files remain tracked in `firmware/` for verification.
 
 ## Reproducible Build
 
@@ -56,6 +60,9 @@ Always back up `mtd0` (`u-boot`), `mtd1` (`u-boot-env`), and `mtd6` (`art`) firs
 `flash-preflight.sh` verifies SHA-256 checksums, NOR partition headroom, `board_name`, and **hard-blocks NAND flashing** if `/proc/mtd` lacks `nand_kernel`/`nand_ubi` or if U-Boot `boot_dev=on` conflicts with Field Mode's slide switch.
 
 ```bash
-scp -O out/firmware/<image-sysupgrade.bin> root@192.168.8.1:/tmp/firmware.bin
-ssh root@192.168.8.1 "sysupgrade -n /tmp/firmware.bin"
+# Config-preserving upgrade (recommended over Wi-Fi — keeps wireless, Dropbear SSH keys, and /etc/tailscale/)
+scp -O <image-sysupgrade.bin> root@192.168.8.1:/tmp/firmware.bin
+ssh root@192.168.8.1 "sysupgrade /tmp/firmware.bin"
 ```
+
+> **Warning:** `sysupgrade -n` wipes `/etc/config/wireless` (disabling Wi-Fi on first boot) — only use `-n` when physically connected via Ethernet (`eth0`).
