@@ -24,7 +24,7 @@ if [ ! -f "$FW_FILE" ]; then
 	exit 1
 fi
 
-FW_DIR="$(CDPATH= cd -- "$(dirname -- "$FW_FILE")" && pwd)"
+FW_DIR="$(CDPATH='' cd -- "$(dirname -- "$FW_FILE")" && pwd)"
 FW_BASE="$(basename -- "$FW_FILE")"
 FW_SIZE="$(wc -c < "$FW_FILE" | tr -d ' ')"
 

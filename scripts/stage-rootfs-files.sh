@@ -3,8 +3,8 @@
 # Usage: ./scripts/stage-rootfs-files.sh [dest_files_dir] [--tailscale-bin <path>]
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 
 DEST="${REPO_ROOT}/out/files"
 TS_BIN=""
@@ -50,7 +50,7 @@ for layer in $LAYERS; do
 	fi
 	# Stage every regular file or symlink inside the layer
 	find "$src" \( -type f -o -type l \) | sort | while IFS= read -r f; do
-		rel="${f#${src}/}"
+		rel="${f#"${src}"/}"
 		if grep -Fxq "$rel" "$SEEN_FILE"; then
 			echo "ERROR: Collision detected for '${rel}' (layer: ${layer})" >&2
 			echo "COLLISION" >> "${SEEN_FILE}.err"

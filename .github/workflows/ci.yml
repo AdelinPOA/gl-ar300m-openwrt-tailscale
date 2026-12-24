@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'refactor/**'
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure verification tools are installed
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shellcheck jq
+          fi
+
+      - name: Run shellcheck (OpenWrt sh scripts)
+        run: |
+          shellcheck -s sh \
+            files/etc/init.d/tailscale \
+            files/etc/uci-defaults/99-ar300m-ultimate \
+            package/ar300m-guard/files/ar300m-guard.init \
+            luci-app-fieldmode/etc/rc.button/BTN_0 \
+            luci-app-fieldmode/etc/rc.button/BTN_1 \
+            luci-app-fieldmode/usr/sbin/field-mode.sh \
+            luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode \
+            luci-app-repeater/usr/libexec/rpcd/luci.repeater \
+            poa-command-center/etc/init.d/poa-smartmode \
+            poa-command-center/usr/sbin/smart-mode.sh \
+            poa-command-center/usr/sbin/smart-dhcp-probe.sh \
+            scripts/stage-rootfs-files.sh \
+            scripts/flash-preflight.sh
+
+      - name: Run shellcheck (bash scripts)
+        run: |
+          shellcheck -s bash \
+            scripts/build-tailscale-slim.sh \
+            scripts/build-firmware.sh \
+            scripts/test-refactor.sh
+
+      - name: Run offline verification suite
+        run: ./scripts/test-refactor.sh

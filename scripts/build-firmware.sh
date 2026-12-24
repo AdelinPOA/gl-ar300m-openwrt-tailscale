@@ -144,11 +144,11 @@ if [ ! -d "$BIN_DIR" ]; then
 fi
 
 cp -f "${BIN_DIR}"/*gl-ar300m-"${TARGET}"* "$FW_OUT/"
-(cd "$FW_OUT" && sha256sum *gl-ar300m-"${TARGET}"*sysupgrade* > "SHA256SUMS.${TARGET}")
+(cd "$FW_OUT" && sha256sum -- *gl-ar300m-"${TARGET}"*sysupgrade* > "SHA256SUMS.${TARGET}")
 
 # 7. Enforce NOR flash size + overlay headroom gate
 if [ "$TARGET" = "nor" ]; then
-  SYSUPG="$(ls -1 "${FW_OUT}"/*gl-ar300m-nor*sysupgrade.bin | head -n 1)"
+  SYSUPG="$(find "${FW_OUT}" -maxdepth 1 -type f -name '*gl-ar300m-nor*sysupgrade.bin' | sort | head -n 1)"
   SZ="$(wc -c < "$SYSUPG" | tr -d ' ')"
   HEADROOM=$((NOR_FW_LIMIT - SZ))
   echo "==> NOR sysupgrade image: ${SZ} bytes (headroom: ${HEADROOM} bytes)"

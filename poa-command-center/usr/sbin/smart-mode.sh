@@ -7,13 +7,13 @@
 #   4. krones_machine    -> krones_machine (PROFINET PLC .2 / HMI .250 replied)
 #   5. unknown_ot_silent -> advisory ONLY (suggests krones_l2; NEVER auto-applies!)
 
-STATE_FILE="/tmp/poa_smart_state.json"
 LOCK_FILE="/var/lock/poa-smart.lock"
 LOCK_DIR="/tmp/poa-smart.lock"
 MANUAL_FLAG="/tmp/poa_manual_override"
 USE_LOCKDIR=0
 DHCP_OUT=""
 
+# shellcheck disable=SC2329
 cleanup() {
 	[ -n "$DHCP_OUT" ] && rm -f "$DHCP_OUT" "${DHCP_OUT}.tmp."*
 	[ "$USE_LOCKDIR" = "1" ] && rm -rf "$LOCK_DIR"
@@ -80,7 +80,8 @@ find_free_ip() {
 
 write_state() {
 	# Args passed via env vars to guarantee 100% valid JSON encoding via ucode
-	export SM_TS="$(date +%s)"
+	SM_TS="$(date +%s)"
+	export SM_TS
 	export SM_CARRIER="$1"
 	export SM_TYPE="$2"
 	export SM_REC="$3"
@@ -133,7 +134,6 @@ write_state() {
 	'
 }
 
-ACTION="${1:-detect}"
 MODE_FLAG="${2:-}"
 
 POLICY=$(uci -q get poaui.smart.policy || echo "auto")
@@ -233,7 +233,9 @@ for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2
 	pmode=$(uci -q get "fieldmode.${sec}.mode" || echo "")
 	[ "$pmode" = "krones_line" ] || continue
 	pgw=$(uci -q get "fieldmode.${sec}.ot_gateway" || echo "")
-	[ -n "$pgw" ] && valid_ipv4 "$pgw" || continue
+	if [ -z "$pgw" ] || ! valid_ipv4 "$pgw"; then
+		continue
+	fi
 	if arp_alive "$pgw"; then
 		pname=$(uci -q get "fieldmode.${sec}.name" || echo "$sec")
 		pip=$(uci -q get "fieldmode.${sec}.ot_ip" || echo "")

@@ -1,0 +1,57 @@
+name: Cloud Firmware Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'GL-AR300M flash target'
+        type: choice
+        required: true
+        default: 'nor'
+        options:
+          - nor
+          - nand
+      openwrt_tag:
+        description: 'OpenWrt release tag'
+        type: string
+        required: true
+        default: 'v25.12.6'
+      tailscale_version:
+        description: 'Tailscale release tag'
+        type: string
+        required: true
+        default: 'v1.106.6'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Reclaim runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build firmware inside Docker
+        run: |
+          ./scripts/build-firmware.sh \
+            --target "${{ inputs.target }}" \
+            --openwrt-tag "${{ inputs.openwrt_tag }}" \
+            --tailscale-version "${{ inputs.tailscale_version }}"
+
+      - name: Enforce NOR size gate (<= 12.3 MiB for >= 3.0 MiB overlay)
+        if: ${{ inputs.target == 'nor' }}
+        run: |
+          SYSUPG="$(find out/firmware -maxdepth 1 -type f -name '*gl-ar300m-nor*sysupgrade.bin' | sort | head -n 1)"
+          SZ="$(wc -c < "$SYSUPG" | tr -d ' ')"
+          echo "NOR sysupgrade size: ${SZ} bytes (limit: 12897484 bytes)"
+          test "$SZ" -le 12897484
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gl-ar300m-${{ inputs.target }}-${{ inputs.openwrt_tag }}
+          path: out/firmware/*

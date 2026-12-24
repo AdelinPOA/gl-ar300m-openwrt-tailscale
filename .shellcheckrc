@@ -1,0 +1,2 @@
+# OpenWrt BusyBox ash supports `local` (SC3043) and runtime `/usr/share/libubox/jshn.sh` (SC1091)
+disable=SC1091,SC3043

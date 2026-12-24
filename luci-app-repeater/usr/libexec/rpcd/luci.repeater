@@ -115,6 +115,7 @@ call)
 			exit 0
 		fi
 
+		# shellcheck disable=SC2154
 		case "$encryption" in
 			none|psk2|sae-mixed) ;;
 			*)

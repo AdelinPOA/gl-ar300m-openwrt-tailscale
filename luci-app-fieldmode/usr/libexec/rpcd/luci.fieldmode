@@ -116,6 +116,7 @@ call)
 		json_get_var ot_routes ot_routes ""
 		json_get_var arp_check arp_check 1
 
+		# shellcheck disable=SC2154
 		out=$(/usr/sbin/field-mode.sh apply "$mode" "$ot_ip" "$ot_netmask" "$ot_gateway" "$ot_routes" "$arp_check" 2>&1)
 		rc=$?
 		json_init
@@ -170,6 +171,7 @@ call)
 				;;
 		esac
 
+		# shellcheck disable=SC2154
 		name_len=$(printf '%s' "$name" | wc -c | tr -d ' ')
 		if [ "$name_len" -lt 1 ] || [ "$name_len" -gt 64 ] || has_ctrl "$name"; then
 			echo '{"rc":1,"output":"Invalid profile name (1-64 printable chars required)"}'
