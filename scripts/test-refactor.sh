@@ -312,7 +312,11 @@ EOF
   printf "%s" "$out_pw" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted short password"; exit 1; }
   out_ok=$(printf "%s\n" "{\"ssid\":\"Hotel VIP 2.4G\",\"encryption\":\"psk2\",\"password\":\"validpass123\",\"channel\":\"6\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
   printf "%s" "$out_ok" | grep -q "\"rc\":0" || { echo "FAIL: repeater rejected valid SSID: $out_ok"; exit 1; }
-  echo "[PASS] luci.repeater validates SSID/encryption/channel/MAC/password"
+  out_st=$(sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call status)
+  for fld in state wpa_state target_ssid gateway uptime last_event error_hint bssid key_mgmt; do
+    printf "%s" "$out_st" | grep -q "\"${fld}\"" || { echo "FAIL: repeater status missing ${fld}: $out_st"; exit 1; }
+  done
+  echo "[PASS] luci.repeater validates SSID/encryption/channel/MAC/password and returns rich status JSON"
 
   # TEST 8: luci.fieldmode rejects invalid save_profile & probe inputs
   out_pr=$(printf "%s\n" "{\"ot_ip\":\"300.0.0.1\"}" | sh /repo/luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode call probe)

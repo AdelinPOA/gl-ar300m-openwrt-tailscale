@@ -662,6 +662,101 @@ tbody tr:hover { background: rgba(148,163,184,0.04); }
   .kpi-grid-6, .mode-cards, .two-col, .two-col-wide, .form-row, .probe-cards, .checks-2col, .checks-3col { grid-template-columns: 1fr; }
   .rf-metrics-strip { grid-template-columns: repeat(2, 1fr); }
   .smart-strip { grid-template-columns: repeat(2, 1fr); }
+  .rep-live-grid { grid-template-columns: 1fr; }
+  .rep-steps { grid-template-columns: repeat(2, 1fr); }
   .search-sm { width: 100%; }
   .toast-stack { bottom: 76px; right: 12px; left: 12px; max-width: none; }
 }
+
+/* Action Feedback, Button Spinners & Repeater Live Stepper */
+.btn-spinner {
+  display: inline-block; width: 13px; height: 13px; flex-shrink: 0;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: poaSpin 0.7s linear infinite;
+}
+.btn.is-busy { opacity: 0.85; cursor: progress; }
+@keyframes poaSpin { to { transform: rotate(360deg); } }
+
+.pulse-dot.amber {
+  background: var(--amber);
+  animation: pulseAmber 1.4s infinite;
+}
+@keyframes pulseAmber {
+  0% { box-shadow: 0 0 0 0 rgba(245,158,11,0.65); }
+  70% { box-shadow: 0 0 0 7px rgba(245,158,11,0); }
+  100% { box-shadow: 0 0 0 0 rgba(245,158,11,0); }
+}
+
+.action-banner {
+  margin-top: 10px; padding: 9px 12px; border-radius: 9px; font-size: 12.5px;
+  background: rgba(59,130,246,0.10); border: 1px solid rgba(59,130,246,0.32);
+  border-left: 3px solid var(--blue); color: var(--text);
+}
+.action-banner.success { background: rgba(16,185,129,0.11); border-color: rgba(16,185,129,0.32); border-left-color: var(--green); }
+.action-banner.warn { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.36); border-left-color: var(--amber); }
+.action-banner.error { background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.38); border-left-color: var(--red); }
+
+.rep-live-grid {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 14px;
+}
+.rep-stat {
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 9px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.rep-stat strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.rep-progress {
+  margin-bottom: 14px; padding: 12px 14px; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(59,130,246,0.08), rgba(6,182,212,0.04)), var(--surface2);
+  border: 1px solid rgba(59,130,246,0.32);
+}
+.rep-progress.is-error {
+  background: linear-gradient(135deg, rgba(239,68,68,0.10), transparent), var(--surface2);
+  border-color: rgba(239,68,68,0.45);
+}
+.rep-progress.is-warn {
+  background: linear-gradient(135deg, rgba(245,158,11,0.10), transparent), var(--surface2);
+  border-color: rgba(245,158,11,0.42);
+}
+.rep-progress.is-done {
+  background: linear-gradient(135deg, rgba(16,185,129,0.12), transparent), var(--surface2);
+  border-color: rgba(16,185,129,0.45);
+}
+.rep-prog-head {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.rep-steps {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-bottom: 10px;
+}
+.rep-step {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); font-size: 11.5px; color: var(--muted); font-weight: 600;
+}
+.step-dot {
+  width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10.5px; font-weight: 700;
+  background: var(--surface3); color: var(--muted);
+}
+.rep-step.active {
+  border-color: var(--blue); color: var(--text);
+  box-shadow: 0 0 0 2px rgba(59,130,246,0.16);
+}
+.rep-step.active .step-dot { background: var(--blue); color: #fff; animation: pulseStep 1.2s infinite; }
+.rep-step.done { border-color: rgba(16,185,129,0.45); color: var(--green); }
+.rep-step.done .step-dot { background: var(--green); color: #052e16; }
+.rep-step.error { border-color: rgba(239,68,68,0.55); color: var(--red); }
+.rep-step.error .step-dot { background: var(--red); color: #fff; }
+@keyframes pulseStep {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(59,130,246,0.5); }
+  50% { box-shadow: 0 0 0 5px rgba(59,130,246,0); }
+}
+.rep-prog-event {
+  margin-top: 6px; padding: 5px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 11px; color: var(--muted); overflow-x: auto; white-space: nowrap;
+}
+tr.row-selected { background: rgba(59,130,246,0.14) !important; }

@@ -149,6 +149,7 @@
           <div id="page-sub" class="muted sm">Live telemetry, throughput &amp; UniFi-style topology</div>
         </div>
         <div class="topbar-right">
+          <span id="top-conn-pill" class="pill amber hidden">Reconnecting...</span>
           <button id="top-turbo-pill" class="pill turbo clickable hidden" onclick="switchTab('wifi')" title="Turbo RF Regulatory Unlock Active">⚡ TURBO RF</button>
           <button id="top-smart-pill" class="pill cyan clickable" onclick="switchTab('krones')" title="Smart Auto-Mode status">Smart: Auto</button>
           <button id="top-mode-pill" class="pill blue clickable" onclick="switchTab('krones')">Travel Mode</button>
@@ -391,7 +392,40 @@
               <h3>Wi-Fi Repeater (Uplink)</h3>
               <span id="rep-badge" class="badge gray">Disconnected</span>
             </div>
+            <div id="rep-connected-box" class="rep-live-grid hidden">
+              <div class="rep-stat"><span class="rf-m-label">Network &amp; Signal</span><strong id="rep-st-ssid" class="mono">—</strong></div>
+              <div class="rep-stat"><span class="rf-m-label">Uplink IP / GW</span><strong id="rep-st-ip" class="mono">—</strong></div>
+              <div class="rep-stat"><span class="rf-m-label">Channel &amp; Rate</span><strong id="rep-st-rate" class="mono">—</strong></div>
+              <div class="rep-stat"><span class="rf-m-label">Security &amp; Uptime</span><strong id="rep-st-sec" class="mono">—</strong></div>
+            </div>
             <p id="rep-info" class="muted sm" style="margin-bottom:14px;">Repeater off — POA-WRT has 100% Wi-Fi airtime</p>
+
+            <div id="rep-progress-box" class="rep-progress hidden" aria-live="polite">
+              <div class="rep-prog-head">
+                <div class="head-left">
+                  <span id="rep-prog-spinner" class="btn-spinner"></span>
+                  <strong id="rep-prog-title">Connecting...</strong>
+                </div>
+                <div class="head-left">
+                  <span id="rep-prog-wpa" class="badge gray mono">—</span>
+                  <span id="rep-prog-timer" class="muted sm mono">0s</span>
+                </div>
+              </div>
+              <div class="rep-steps">
+                <div class="rep-step pending" data-step="1"><span class="step-dot">1</span><span>Reload Radio</span></div>
+                <div class="rep-step pending" data-step="2"><span class="step-dot">2</span><span>Scan &amp; Join</span></div>
+                <div class="rep-step pending" data-step="3"><span class="step-dot">3</span><span>WPA Auth</span></div>
+                <div class="rep-step pending" data-step="4"><span class="step-dot">4</span><span>DHCP IP</span></div>
+              </div>
+              <div id="rep-prog-msg" class="sm">Preparing radio...</div>
+              <div id="rep-prog-event" class="rep-prog-event mono hidden"></div>
+              <div id="rep-prog-actions" class="btn-row hidden" style="margin-top:10px;">
+                <button type="button" id="rep-act-edit" class="btn sm primary">Edit Password</button>
+                <button type="button" id="rep-act-retry" class="btn sm accent">Retry</button>
+                <button type="button" id="rep-act-cancel" class="btn sm danger ghost">Cancel &amp; Disconnect</button>
+              </div>
+            </div>
+
             <div class="btn-row">
               <button id="rep-scan-btn" class="btn primary">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
@@ -406,7 +440,15 @@
             <div class="form-grid">
               <div class="field"><label>Upstream SSID</label><input id="rep-ssid" type="text" placeholder="Click Scan or type SSID"></div>
               <div class="form-row">
-                <div class="field"><label>Password</label><input id="rep-pass" type="password" placeholder="Empty if Open"></div>
+                <div class="field">
+                  <label>Password</label>
+                  <div class="input-with-btn">
+                    <input id="rep-pass" type="password" placeholder="Empty if Open">
+                    <button type="button" id="rep-pass-eye" class="eye-btn" title="Show/Hide Password" aria-label="Toggle repeater password visibility">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                  </div>
+                </div>
                 <div class="field">
                   <label>Security</label>
                   <select id="rep-enc">
@@ -434,6 +476,7 @@
                 </div>
               </div>
             </details>
+            <div id="rep-err" class="action-banner error hidden" role="alert"></div>
             <button id="rep-conn-btn" class="btn accent" style="margin-top:12px;">Connect Repeater</button>
           </div>
 
@@ -532,6 +575,7 @@
               </div>
             </div>
             <button id="ap-save-btn" class="btn primary" style="margin-top:14px;">Save AP &amp; RF Settings</button>
+            <div id="ap-status-msg" class="action-banner hidden" aria-live="polite"></div>
           </div>
         </div>
       </section>
@@ -664,6 +708,7 @@
               <button id="fm-probe-btn" class="btn accent">Probe PLC (.2) &amp; HMI (.250)</button>
               <button id="fm-scan-btn" class="btn ghost">Find Free IPs</button>
             </div>
+            <div id="fm-status-msg" class="action-banner hidden" aria-live="polite"></div>
 
             <div id="fm-probe-out" class="probe-cards hidden"></div>
             <div id="fm-scan-out" class="probe-panel hidden"></div>
@@ -722,6 +767,7 @@
               <button id="ts-down-btn" class="btn danger ghost">Disconnect</button>
               <button id="ts-restart-btn" class="btn ghost">Restart</button>
             </div>
+            <div id="ts-status-msg" class="action-banner hidden" aria-live="polite"></div>
           </div>
 
           <div class="card">
