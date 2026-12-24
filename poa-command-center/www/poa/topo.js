@@ -337,8 +337,13 @@
   }
 
   // 2.4 GHz Interactive Spectrum & Channel Congestion SVG Analyzer
-  function renderSpectrum(el, aps, ownChannel, maxCh) {
+  function renderSpectrum(el, aps, ownChannel, maxCh, opts) {
     if (!el) return { bestChannel: 1 };
+    opts = opts || {};
+    var repLocked = !!opts.repeaterLocked;
+    var repSsid = opts.repeaterSsid || '';
+    var uciCh = opts.uciChannel || '';
+
     aps = (aps || []).filter(function(a) { return Number(a.channel) >= 1 && Number(a.channel) <= 14; });
     maxCh = Math.max(11, Math.min(13, Number(maxCh) || 13));
 
@@ -387,7 +392,7 @@
     var bx = chToX(bestCh);
     svg.push('<rect x="' + (bx - 22).toFixed(1) + '" y="' + padT + '" width="44" height="' + plotH + '" rx="6" fill="#10b981" fill-opacity="0.09" stroke="#10b981" stroke-opacity="0.35" stroke-dasharray="3 3"/>');
 
-    // Draw bell curves for discovered APs (top 18 strongest) with vertical label de-collision
+    // Draw bell curves for discovered APs (top 18 strongest) with hover tooltips & vertical label de-collision
     var topAps = aps.slice().sort(function(a, b) { return (b.signal || -100) - (a.signal || -100); }).slice(0, 18);
     var chLabelUsed = {};
     topAps.forEach(function(ap, idx) {
@@ -397,6 +402,8 @@
       var baseY = padT + plotH;
       var halfW = (2.1 / 14) * plotW;
       var col = palette[idx % palette.length];
+      var secTxt = (ap.encryption && ap.encryption.enabled) ? 'WPA2/WPA3' : 'Open';
+      var tip = (ap.ssid || 'Hidden') + ' • Ch ' + ch + ' • ' + (ap.signal != null ? ap.signal + ' dBm' : '—') + ' • ' + secTxt;
       var d = 'M' + (cx - halfW).toFixed(1) + ',' + baseY.toFixed(1)
         + ' C' + (cx - halfW * 0.55).toFixed(1) + ',' + baseY.toFixed(1)
         + ' ' + (cx - halfW * 0.45).toFixed(1) + ',' + topY.toFixed(1)
@@ -404,21 +411,24 @@
         + ' C' + (cx + halfW * 0.45).toFixed(1) + ',' + topY.toFixed(1)
         + ' ' + (cx + halfW * 0.55).toFixed(1) + ',' + baseY.toFixed(1)
         + ' ' + (cx + halfW).toFixed(1) + ',' + baseY.toFixed(1) + ' Z';
-      svg.push('<path d="' + d + '" fill="' + col + '" fill-opacity="0.16" stroke="' + col + '" stroke-width="1.6"/>');
+      svg.push('<path class="spec-ap-curve" d="' + d + '" fill="' + col + '" fill-opacity="0.16" stroke="' + col + '" stroke-width="1.6"><title>' + esc(tip) + '</title></path>');
       if (idx < 6) {
         var stack = chLabelUsed[ch] || 0;
         chLabelUsed[ch] = stack + 1;
         var ly = Math.max(padT + 11, topY - 5 - stack * 12);
-        svg.push('<text x="' + cx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="middle" fill="' + col + '" font-size="9.5" font-weight="650">' + esc(trunc(ap.ssid, 12)) + '</text>');
+        svg.push('<text x="' + cx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="middle" fill="' + col + '" font-size="9.5" font-weight="650" pointer-events="none">' + esc(trunc(ap.ssid, 12)) + '</text>');
       }
     });
 
-    // Own AP marker
+    // Own AP marker (with edge clamping & single-radio Repeater lock clarity)
     var own = Number(ownChannel);
     if (own >= 1 && own <= 14) {
       var ox = chToX(own);
+      var ownLabel = repLocked ? ('POA Ch ' + own + ' (Repeater)') : ('POA Ch ' + own);
+      var badgeW = Math.max(64, ownLabel.length * 6.3 + 16);
+      var bxClamped = Math.max(padL + badgeW / 2, Math.min(W - padR - badgeW / 2, ox));
       svg.push('<line x1="' + ox.toFixed(1) + '" y1="' + padT + '" x2="' + ox.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="#f97316" stroke-width="2" stroke-dasharray="4 3"/>');
-      svg.push(badgePill(ox, padT + 8, 'POA Ch ' + own, '#f97316', 'var(--svg-card)'));
+      svg.push(badgePill(bxClamped, padT + 8, ownLabel, '#f97316', 'var(--svg-card)'));
     }
 
     // Channel X-axis labels
@@ -429,6 +439,17 @@
       svg.push('<text x="' + lx.toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle" fill="' + (isBest ? '#10b981' : (isLocked ? '#64748b' : 'var(--svg-muted)')) + '" font-size="' + (isBest ? '11' : '10') + '" font-weight="' + (isBest ? '700' : '500') + '" class="mono">' + chLbl + (isBest ? '★' : '') + '</text>');
     }
     svg.push('</svg>');
+
+    var ownLegend = own >= 1
+      ? ('POA-WRT Live: Ch ' + own + (repLocked ? (' — locked to "' + esc(repSsid || 'upstream') + '" (single radio' + (uciCh && String(uciCh) !== 'auto' && String(uciCh) !== String(own) ? '; UCI Ch ' + esc(uciCh) + ' applies after Disconnect' : '') + ')') : ''))
+      : 'POA-WRT Live: —';
+
+    svg.push('<div class="spec-legend">');
+    svg.push('  <span class="spec-leg-item"><span class="spec-swatch orange"></span>' + ownLegend + '</span>');
+    svg.push('  <span class="spec-leg-item"><span class="spec-swatch green"></span>Ch ' + bestCh + '★ Cleanest</span>');
+    svg.push('  <span class="spec-leg-item muted">Bell height = signal (dBm) • Width = 20 MHz overlap • Hover curve for details</span>');
+    svg.push('</div>');
+
     el.innerHTML = svg.join('\n');
     return { bestChannel: bestCh, scores: scores };
   }

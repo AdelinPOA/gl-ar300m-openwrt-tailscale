@@ -814,6 +814,7 @@ function renderWifi(rep, ap) {
   $('ap-hidden').checked = !!ap.hidden;
   $('ap-isolate').checked = !!ap.isolate;
   $('ap-dis').checked = !!ap.disabled;
+  if (LAST_SCAN_APS.length > 0) renderSpectrumPanel();
 }
 
 // TURBO RF Button Handler (with Mandatory Consent Popup on Enable!)
@@ -1102,6 +1103,33 @@ $('quick-exit-btn').onclick = () => {
 };
 
 // Wi-Fi Repeater & Spectrum Scan
+function renderSpectrumPanel() {
+  if (!window.PoaTopo || !LAST_SCAN_APS.length) return;
+  const rep = LAST_STATE.rep || {};
+  const repLocked = !!rep.connected;
+  const sp = PoaTopo.renderSpectrum(
+    $('spectrum-wrap'),
+    LAST_SCAN_APS,
+    LAST_AP.live_channel || LAST_AP.channel,
+    LAST_AP.max_channel || 13,
+    {
+      repeaterLocked: repLocked,
+      repeaterSsid: rep.ssid || '',
+      uciChannel: LAST_AP.channel || ''
+    }
+  );
+  LAST_BEST_CH = sp.bestChannel;
+  $('spec-best-wrap').classList.remove('hidden');
+  const btn = $('spec-apply-best');
+  if (repLocked) {
+    btn.textContent = `Save Ch ${sp.bestChannel} (after Repeater)`;
+    btn.title = `Single-radio router is locked to "${rep.ssid || 'upstream'}" while Repeater is connected; Ch ${sp.bestChannel} takes effect after Disconnect.`;
+  } else {
+    btn.textContent = `Apply Cleanest Ch ${sp.bestChannel}`;
+    btn.title = `Switch POA-WRT AP to cleanest Channel ${sp.bestChannel}`;
+  }
+}
+
 let SCAN_IN_FLIGHT = false;
 async function runWifiScan() {
   if (SCAN_IN_FLIGHT) return;
@@ -1121,12 +1149,7 @@ async function runWifiScan() {
     $('spec-ap-count').textContent = raw.length + ' APs detected';
     $('spec-ap-count').className = 'badge blue mono';
 
-    if (window.PoaTopo) {
-      const sp = PoaTopo.renderSpectrum($('spectrum-wrap'), raw, LAST_AP.live_channel || LAST_AP.channel, LAST_AP.max_channel || 13);
-      LAST_BEST_CH = sp.bestChannel;
-      $('spec-best-wrap').classList.remove('hidden');
-      $('spec-apply-best').textContent = `Apply Cleanest Ch ${sp.bestChannel}`;
-    }
+    renderSpectrumPanel();
 
     const best = {};
     raw.forEach(ap => {
@@ -1176,14 +1199,22 @@ $('spec-scan-btn').onclick = runWifiScan;
 $('spec-apply-best').onclick = async () => {
   if (!LAST_BEST_CH) return;
   await withBusy($('spec-apply-best'), 'Switching...', async () => {
+    const rep = LAST_STATE.rep || {};
+    const repLocked = !!rep.connected;
     $('ap-chan').value = String(LAST_BEST_CH);
     const r = await ubus('luci.poaui', 'ap_set', { channel: String(LAST_BEST_CH) });
     if (r.rc !== 0) {
       setBanner('ap-status-msg', r.output || 'Failed to switch channel', 'error');
       return toast(r.output || 'Channel switch failed', 'error');
     }
-    setBanner('ap-status-msg', `Switching AP to Channel ${LAST_BEST_CH} (radio reload ~5s)...`, 'info');
-    toast(r.output || ('Switched AP to Channel ' + LAST_BEST_CH), 'success');
+    if (repLocked) {
+      const msg = `Saved Ch ${LAST_BEST_CH} in config — radio0 stays locked on Ch ${LAST_AP.live_channel || '?'} while Repeater "${rep.ssid || 'upstream'}" is connected. It activates after Disconnect.`;
+      setBanner('ap-status-msg', msg, 'warn');
+      toast(msg, 'warn', 6000);
+    } else {
+      setBanner('ap-status-msg', `Switching AP to Channel ${LAST_BEST_CH} (radio reload ~5s)...`, 'info');
+      toast(r.output || ('Switched AP to Channel ' + LAST_BEST_CH), 'success');
+    }
     setTimeout(() => { refreshFast(); refreshSecondary(); }, 4500);
   });
 };
