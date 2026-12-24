@@ -542,6 +542,7 @@ const methods = {
 			const wHtUci = u.get('wireless', 'radio0', 'htmode') || 'HT20';
 			const wTurbo = (u.get('poaui', 'rf', 'turbo') == '1') || (wCc == 'PA');
 			const curMode = u.get('fieldmode', 'global', 'mode') || 'travel';
+			const curGw = u.get('fieldmode', 'global', 'ot_gateway') || '';
 			const smartPolicy = u.get('poaui', 'smart', 'policy') || 'auto';
 
 			// LED & TCP CC
@@ -625,7 +626,10 @@ const methods = {
 			}
 
 			const sm = readSmartState(gSt);
-			const smartNeeds = !!(sm.recommended_mode && sm.recommended_mode != curMode && sm.confidence != 'none');
+			const smRec = sm.recommended_mode || '';
+			const smHasConflict = (smRec == 'krones_line' || smRec == 'krones_machine') && !sm.suggested_ip;
+			const smDiffLine = (smRec == 'krones_line' && curMode == 'krones_line' && sm.suggested_gw && sm.suggested_gw != curGw);
+			const smartNeeds = !!(smRec && sm.confidence && sm.confidence != 'none' && !smHasConflict && (smRec != curMode || smDiffLine));
 
 			return {
 				hw_model: st.hw_model,

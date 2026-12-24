@@ -131,7 +131,64 @@ function fmtUptime(s) {
 
 function validIpv4(ip) {
   const p = String(ip || '').trim().split('.');
-  return p.length === 4 && p.every(x => /^\d{1,3}$/.test(x) && Number(x) >= 0 && Number(x) <= 255);
+  return p.length === 4 && p.every(x => /^\d{1,3}$/.test(x) && Number(x) >= 0 && Number(x) <= 255)
+    && !(p.every(x => Number(x) === 0)) && !(p.every(x => Number(x) === 255));
+}
+
+function ipv4ToInt(ip) {
+  if (!validIpv4(ip)) return null;
+  const p = String(ip).trim().split('.').map(Number);
+  return ((p[0] * 16777216) + (p[1] * 65536) + (p[2] * 256) + p[3]);
+}
+
+function netmaskPrefixLen(mask) {
+  const p = String(mask || '').trim().split('.');
+  if (p.length !== 4 || !p.every(x => /^\d{1,3}$/.test(x) && Number(x) >= 0 && Number(x) <= 255)) return 0;
+  let seenZero = false;
+  let ones = 0;
+  for (let i = 0; i < 4; i++) {
+    const oct = Number(p[i]);
+    for (let b = 7; b >= 0; b--) {
+      if ((oct >> b) & 1) {
+        if (seenZero) return 0;
+        ones++;
+      } else {
+        seenZero = true;
+      }
+    }
+  }
+  return (ones >= 1 && ones <= 30) ? ones : 0;
+}
+
+function validNetmask(mask) {
+  return netmaskPrefixLen(mask) >= 1;
+}
+
+function validHostInSubnet(ip, mask) {
+  const a = ipv4ToInt(ip);
+  const p = netmaskPrefixLen(mask);
+  if (a === null || p < 1) return false;
+  const block = Math.pow(2, 32 - p);
+  const host = a % block;
+  return host > 0 && host < (block - 1);
+}
+
+function sameSubnet(ip1, ip2, mask) {
+  const a1 = ipv4ToInt(ip1);
+  const a2 = ipv4ToInt(ip2);
+  const p = netmaskPrefixLen(mask);
+  if (a1 === null || a2 === null || p < 1) return false;
+  const block = Math.pow(2, 32 - p);
+  return Math.floor(a1 / block) === Math.floor(a2 / block);
+}
+
+function validCidr(cidr) {
+  const parts = String(cidr || '').trim().split('/');
+  if (parts.length !== 2 || !/^\d{1,2}$/.test(parts[1])) return false;
+  const pfx = Number(parts[1]);
+  if (pfx < 1 || pfx > 32) return false;
+  const o = parts[0].split('.');
+  return o.length === 4 && o.every(x => /^\d{1,3}$/.test(x) && Number(x) >= 0 && Number(x) <= 255);
 }
 
 async function ubus(obj, method, params = {}) {
@@ -164,7 +221,7 @@ async function ubusPollJob(obj, method, params = {}, onPending = null) {
   if (!r || !r.pending || !r.job_id) return r;
   const jobId = r.job_id;
   if (onPending) onPending(r);
-  const deadline = Date.now() + 45000;
+  const deadline = Date.now() + 55000;
   while (Date.now() < deadline) {
     await new Promise(res => setTimeout(res, 1000));
     const st = await ubus(obj, 'job_status', { job_id: jobId });
@@ -349,6 +406,7 @@ function logout() {
   SID = '';
   LAST_STATE_EPOCH = null;
   window._fmInit = false;
+  window._lastActiveMode = '';
   window._tsPrefsInit = false;
   sessionStorage.removeItem('poa_sid');
   clearInterval(FAST_TIMER);
@@ -995,10 +1053,21 @@ function validateOtInputs() {
   const ip = $('fm-ip').value.trim();
   const mask = $('fm-mask').value.trim();
   const gw = $('fm-gw').value.trim();
+  const routes = $('fm-routes').value.trim();
   let msg = '';
   if (!validIpv4(ip)) msg = 'Invalid Technician IPv4 address (e.g. 192.168.0.240).';
-  else if (!validIpv4(mask)) msg = 'Invalid Netmask (e.g. 255.255.255.0).';
-  else if (SELECTED_MODE === 'krones_line' && gw && !validIpv4(gw)) msg = 'Invalid Line Gateway IPv4 address.';
+  else if (!validNetmask(mask)) msg = 'Invalid contiguous Netmask (e.g. 255.255.255.0, /1 to /30).';
+  else if (!validHostInSubnet(ip, mask)) msg = 'Technician IP must be a valid host address (not network or broadcast).';
+  else if (SELECTED_MODE === 'krones_line' && gw) {
+    if (!validIpv4(gw)) msg = 'Invalid Line Gateway IPv4 address.';
+    else if (!validHostInSubnet(gw, mask)) msg = 'Line Gateway must be a valid host address.';
+    else if (!sameSubnet(ip, gw, mask)) msg = 'Line Gateway must be inside the same subnet as Technician IP.';
+    else if (gw === ip) msg = 'Line Gateway cannot equal Technician IP.';
+  }
+  if (!msg && SELECTED_MODE === 'krones_line' && routes) {
+    const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
+    if (bad) msg = `Invalid CIDR in Extra Line Subnets: '${bad}' (e.g. 10.50.0.0/16).`;
+  }
 
   if (msg) {
     errEl.textContent = msg;
@@ -1032,6 +1101,9 @@ function updateOtPreview() {
 });
 
 function renderKrones(fm) {
+  const activeEl = document.activeElement;
+  const kronesTab = $('tab-krones');
+  const editingKrones = !!(activeEl && kronesTab && kronesTab.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT' || activeEl.tagName === 'TEXTAREA'));
   if (!window._fmInit) {
     SELECTED_MODE = fm.mode || 'travel';
     $('fm-ip').value = fm.ot_ip || '192.168.0.240';
@@ -1040,7 +1112,21 @@ function renderKrones(fm) {
     $('fm-routes').value = fm.ot_routes || '';
     $('fm-arp').checked = fm.arp_check !== false;
     window._fmInit = true;
+    window._lastActiveMode = fm.mode || 'travel';
     updateOtFormVisibility();
+  } else if (window._lastActiveMode && window._lastActiveMode !== fm.mode) {
+    if (!editingKrones) {
+      SELECTED_MODE = fm.mode || 'travel';
+      $('fm-ip').value = fm.ot_ip || '192.168.0.240';
+      $('fm-mask').value = fm.ot_netmask || '255.255.255.0';
+      $('fm-gw').value = fm.ot_gateway || '';
+      $('fm-routes').value = fm.ot_routes || '';
+      $('fm-arp').checked = fm.arp_check !== false;
+      updateOtFormVisibility();
+    }
+    window._lastActiveMode = fm.mode || 'travel';
+  } else if (!window._lastActiveMode) {
+    window._lastActiveMode = fm.mode || 'travel';
   }
   document.querySelectorAll('.mode-card').forEach(c => {
     const isSel = c.dataset.mode === SELECTED_MODE;
@@ -1204,33 +1290,32 @@ $('sdns-save-btn').onclick = async () => {
   const brato_dns = $('sdns-brato-dns').value.trim();
   const ts_domain = $('sdns-ts-domain').value.trim();
   const ts_dns = $('sdns-ts-dns').value.trim();
-  setBanner('sdns-msg', 'info', 'Saving and syncing Split-DNS...', true);
-  setBtnBusy(btn, true, 'Syncing...');
-  try {
-    const r = await ubus('luci.poaui', 'split_dns_set', {
-      enabled,
-      rov_domain,
-      rov_dns,
-      brato_domain,
-      brato_dns,
-      ts_domain,
-      ts_dns
-    });
-    if (r && r.rc === 0) {
-      window._sdnsInit = false;
-      setBanner('sdns-msg', 'success', r.output || 'Split-DNS saved and synced.');
-      toast('Split-DNS settings saved', 'success');
-      refreshFast();
-    } else {
-      setBanner('sdns-msg', 'error', (r && r.output) || 'Failed to save Split-DNS settings.');
-      toast((r && r.output) || 'Split-DNS save failed', 'error');
+  await withBusy(btn, 'Syncing...', async () => {
+    setBanner('sdns-msg', 'Saving and syncing Split-DNS...', 'info');
+    try {
+      const r = await ubus('luci.poaui', 'split_dns_set', {
+        enabled,
+        rov_domain,
+        rov_dns,
+        brato_domain,
+        brato_dns,
+        ts_domain,
+        ts_dns
+      });
+      if (r && r.rc === 0) {
+        window._sdnsInit = false;
+        setBanner('sdns-msg', r.output || 'Split-DNS saved and synced.', 'success');
+        toast('Split-DNS settings saved', 'success');
+        refreshFast();
+      } else {
+        setBanner('sdns-msg', (r && r.output) || 'Failed to save Split-DNS settings.', 'error');
+        toast((r && r.output) || 'Split-DNS save failed', 'error');
+      }
+    } catch (e) {
+      setBanner('sdns-msg', 'Split-DNS save error: ' + (e.message || e), 'error');
+      toast('Split-DNS save error', 'error');
     }
-  } catch (e) {
-    setBanner('sdns-msg', 'error', 'Split-DNS save error: ' + (e.message || e));
-    toast('Split-DNS save error', 'error');
-  } finally {
-    setBtnBusy(btn, false);
-  }
+  });
 };
 $('quick-exit-btn').onclick = () => {
   if (!CURRENT_EXIT && !PROX_EXIT_IP) {
@@ -1662,7 +1747,9 @@ function renderSmartMode(sm) {
   $('sm-act').textContent = st.action_taken || 'none';
   $('sm-evidence').textContent = st.evidence || 'Plug a cable into eth1 or click Detect Connected Network.';
 
-  const needsApply = !!(st.recommended_mode && st.recommended_mode !== ACTIVE_ROUTER_MODE && st.confidence && st.confidence !== 'none');
+  const hasConflict = (st.recommended_mode === 'krones_line' || st.recommended_mode === 'krones_machine') && !st.suggested_ip;
+  const diffLine = st.recommended_mode === 'krones_line' && ACTIVE_ROUTER_MODE === 'krones_line' && st.suggested_gw && st.suggested_gw !== ((LAST_STATE.fm && LAST_STATE.fm.ot_gateway) || '');
+  const needsApply = !!(st.recommended_mode && st.confidence && st.confidence !== 'none' && !hasConflict && (st.recommended_mode !== ACTIVE_ROUTER_MODE || diffLine));
   const applyBtn = $('smart-apply-rec-btn');
   applyBtn.classList.toggle('hidden', !needsApply);
   if (needsApply) applyBtn.textContent = 'Apply ' + (MODE_NAMES[st.recommended_mode] || st.recommended_mode);
@@ -1721,22 +1808,34 @@ async function applySmartRecommendation() {
   const st = (LAST_SMART && LAST_SMART.state) || {};
   const rec = st.recommended_mode || LAST_STATE.ov.smart_recommended;
   if (!rec) return;
+  if ((rec === 'krones_line' || rec === 'krones_machine') && !st.suggested_ip) {
+    toast('IP conflict detected — choose a free technician IP manually before applying.', 'error', 5500);
+    return;
+  }
   if (rec === 'krones_l2') {
     const ok = await showConfirm('Enable L2 PROFINET Bridge?', 'Smart Mode detected a silent OT network and NEVER auto-enables L2 Bridge. Confirming will bridge eth1 to LAN and disable router DHCP/RA.', 'Enable L2 Bridge', 'danger');
     if (!ok) return;
   }
+  setBanner('fm-status-msg', `Applying recommended mode: ${MODE_NAMES[rec] || rec}...`, 'info');
   toast('Applying recommended mode: ' + (MODE_NAMES[rec] || rec) + '...', 'info');
-  const r = await ubus('luci.fieldmode', 'apply', {
-    mode: rec,
-    ot_ip: st.suggested_ip || $('fm-ip').value.trim() || '192.168.0.240',
-    ot_netmask: st.suggested_mask || $('fm-mask').value.trim() || '255.255.255.0',
-    ot_gateway: st.suggested_gw || '',
-    ot_routes: st.suggested_routes || '',
-    arp_check: true
-  });
-  toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 4500);
-  LAST_SEC_TS = 0;
-  setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
+  try {
+    const r = await ubusPollJob('luci.fieldmode', 'apply', {
+      mode: rec,
+      ot_ip: st.suggested_ip || '',
+      ot_netmask: st.suggested_mask || '255.255.255.0',
+      ot_gateway: rec === 'krones_line' ? (st.suggested_gw || '') : '',
+      ot_routes: rec === 'krones_line' ? (st.suggested_routes || '') : '',
+      arp_check: true
+    });
+    setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
+    toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 4500);
+    if (r.rc === 0) window._fmInit = false;
+    LAST_SEC_TS = 0;
+    setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
+  } catch (e) {
+    setBanner('fm-status-msg', 'Apply failed: ' + e.message, 'error');
+    toast('Apply error: ' + e.message, 'error');
+  }
 }
 $('smart-apply-rec-btn').onclick = applySmartRecommendation;
 $('smart-banner-apply').onclick = applySmartRecommendation;
@@ -1759,11 +1858,16 @@ $('fm-apply-btn').onclick = async () => {
     setBanner('fm-status-msg', `Applying ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE} (ARP conflict check)...`, 'info');
     try {
       const r = await ubusPollJob('luci.fieldmode', 'apply', {
-        mode: SELECTED_MODE, ot_ip: $('fm-ip').value.trim(), ot_netmask: $('fm-mask').value.trim(),
-        ot_gateway: $('fm-gw').value.trim(), ot_routes: $('fm-routes').value.trim(), arp_check: $('fm-arp').checked
+        mode: SELECTED_MODE,
+        ot_ip: $('fm-ip').value.trim(),
+        ot_netmask: $('fm-mask').value.trim(),
+        ot_gateway: SELECTED_MODE === 'krones_line' ? $('fm-gw').value.trim() : '',
+        ot_routes: SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : '',
+        arp_check: $('fm-arp').checked
       });
       setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
       toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 5000);
+      if (r.rc === 0) window._fmInit = false;
       setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
     } catch (e) {
       setBanner('fm-status-msg', 'Apply failed: ' + e.message, 'error');
@@ -1777,10 +1881,17 @@ $('fm-probe-btn').onclick = async () => {
   out.classList.remove('hidden');
   out.innerHTML = '<div class="muted sm">Probing PLC (.2) &amp; HMI VNC (.250)...</div>';
   await withBusy($('fm-probe-btn'), 'Probing...', async () => {
-    const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
-    if (r.error) { out.textContent = r.error; return; }
-    const pill = (ok, t) => `<span class="badge ${ok ? 'green' : 'gray'}">${t} ${ok ? 'OK' : '—'}</span>`;
-    out.innerHTML = `
+    try {
+      const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
+      if (!r || r.error) {
+        out.innerHTML = `<div class="muted sm">${esc((r && r.error) || 'Probe failed')}</div>`;
+        return;
+      }
+      const warnHtml = r.warning
+        ? `<div class="alert warn" style="grid-column:1 / -1;margin:0 0 8px 0;">${esc(r.warning)}</div>`
+        : '';
+      const pill = (ok, t) => `<span class="badge ${ok ? 'green' : 'gray'}">${t} ${ok ? 'OK' : '—'}</span>`;
+      out.innerHTML = warnHtml + `
       <div class="probe-card">
         <div class="probe-head"><strong>PLC</strong><code>${esc(r.plc_ip)}</code></div>
         <div class="btn-row" style="margin-bottom:8px;">${pill(r.plc_ping,'Ping')} ${pill(r.plc_s7,'S7/102')} ${pill(r.plc_http,'HTTP/80')}</div>
@@ -1791,51 +1902,83 @@ $('fm-probe-btn').onclick = async () => {
         <div class="btn-row" style="margin-bottom:8px;">${pill(r.hmi_ping,'Ping')} ${pill(r.hmi_vnc,'VNC/5900')}</div>
         <button class="btn sm ghost" id="copy-vnc-btn">Copy VNC Address</button>
       </div>`;
-    const copyBtn = $('copy-vnc-btn');
-    if (copyBtn) copyBtn.onclick = () => {
-      navigator.clipboard?.writeText(r.hmi_ip + ':5900');
-      toast('Copied ' + r.hmi_ip + ':5900', 'success', 2200);
-    };
+      const copyBtn = $('copy-vnc-btn');
+      if (copyBtn) copyBtn.onclick = () => {
+        navigator.clipboard?.writeText(r.hmi_ip + ':5900');
+        toast('Copied ' + r.hmi_ip + ':5900', 'success', 2200);
+      };
+    } catch (e) {
+      out.innerHTML = `<div class="muted sm">Probe error: ${esc(e.message)}</div>`;
+      toast('Probe error: ' + e.message, 'error');
+    }
   });
 };
 
 $('fm-scan-btn').onclick = async () => {
   const out = $('fm-scan-out');
   out.classList.remove('hidden');
-  out.textContent = 'Checking ARP table & free technician IPs on eth1...';
+  out.textContent = 'Checking ARP table & free technician IPs...';
   await withBusy($('fm-scan-btn'), 'Scanning...', async () => {
-    const ip = $('fm-ip').value.trim() || '192.168.0.240';
-    const sub = ip.split('.').slice(0, 3).join('.');
-    const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub });
-    const freeList = r.suggested_free || [];
-    const free = freeList.map((x, idx) =>
-      `<button class="chip" style="color:var(--green);border-color:rgba(16,185,129,0.4);" data-free-ip="${idx}">${esc(x)}</button>`
-    ).join('') || '<span class="muted">No cable / none checked</span>';
-    const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || '<span class="muted">None in eth1 ARP cache</span>';
-    out.innerHTML = `<div><strong>Suggested Free IPs (${esc(r.prefix)}.x):</strong><div class="chip-row" style="margin-top:6px;">${free}</div></div><div style="margin-top:10px;"><strong>Active eth1 Neighbors:</strong> ${neigh}</div>`;
-    out.querySelectorAll('[data-free-ip]').forEach(btn => {
-      btn.onclick = () => {
-        const chosen = freeList[Number(btn.dataset.freeIp)];
-        $('fm-ip').value = chosen;
-        updateOtPreview();
-        validateOtInputs();
-        renderBlueprintNow();
-        toast('Selected ' + chosen, 'success', 2200);
-      };
-    });
+    try {
+      const ip = $('fm-ip').value.trim() || '192.168.0.240';
+      const sub = ip.split('.').slice(0, 3).join('.');
+      const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub });
+      if (!r || r.error) {
+        out.textContent = (r && r.error) || 'Scan failed';
+        return;
+      }
+      const pDev = r.probe_dev || 'eth1';
+      const freeList = r.suggested_free || [];
+      let free;
+      if (r.carrier === 0) {
+        free = '<span class="muted">No Ethernet cable detected on eth1</span>';
+      } else {
+        free = freeList.map((x, idx) =>
+          `<button class="chip" style="color:var(--green);border-color:rgba(16,185,129,0.4);" data-free-ip="${idx}">${esc(x)}</button>`
+        ).join('') || '<span class="muted">All candidate IPs responded or probe errored</span>';
+      }
+      const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || `<span class="muted">None in ${esc(pDev)} ARP cache</span>`;
+      out.innerHTML = `<div><strong>Suggested Free IPs (${esc(r.prefix)}.x on ${esc(pDev)}):</strong><div class="chip-row" style="margin-top:6px;">${free}</div></div><div style="margin-top:10px;"><strong>Active ${esc(pDev)} Neighbors:</strong> ${neigh}</div>`;
+      out.querySelectorAll('[data-free-ip]').forEach(btn => {
+        btn.onclick = () => {
+          const chosen = freeList[Number(btn.dataset.freeIp)];
+          $('fm-ip').value = chosen;
+          updateOtPreview();
+          validateOtInputs();
+          renderBlueprintNow();
+          toast('Selected ' + chosen, 'success', 2200);
+        };
+      });
+    } catch (e) {
+      out.textContent = 'Scan error: ' + e.message;
+      toast('Scan error: ' + e.message, 'error');
+    }
   });
 };
 
 $('fm-prof-save').onclick = async () => {
   const name = $('fm-prof-name').value.trim();
   if (!name) return toast('Enter a profile name first', 'warn');
-  await ubus('luci.fieldmode', 'save_profile', {
-    name, mode: SELECTED_MODE, ot_ip: $('fm-ip').value.trim(), ot_netmask: $('fm-mask').value.trim(),
-    ot_gateway: $('fm-gw').value.trim(), ot_routes: $('fm-routes').value.trim()
-  });
-  $('fm-prof-name').value = '';
-  toast('Profile saved', 'success');
-  refreshSecondary();
+  if (!validateOtInputs()) return toast('Fix invalid OT IP / Netmask / Gateway before saving', 'error');
+  try {
+    const r = await ubus('luci.fieldmode', 'save_profile', {
+      name,
+      mode: SELECTED_MODE,
+      ot_ip: $('fm-ip').value.trim(),
+      ot_netmask: $('fm-mask').value.trim(),
+      ot_gateway: SELECTED_MODE === 'krones_line' ? $('fm-gw').value.trim() : '',
+      ot_routes: SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : ''
+    });
+    if (!r || r.rc !== 0) {
+      toast((r && r.output) || 'Failed to save profile', 'error', 5000);
+      return;
+    }
+    $('fm-prof-name').value = '';
+    toast('Profile saved', 'success');
+    refreshSecondary();
+  } catch (e) {
+    toast('Save profile error: ' + e.message, 'error');
+  }
 };
 
 function loadProfile(p) {

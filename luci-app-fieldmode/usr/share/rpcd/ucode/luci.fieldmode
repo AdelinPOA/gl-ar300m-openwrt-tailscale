@@ -53,7 +53,7 @@ function validateRoutes(routesStr) {
 }
 
 function probePortOpen(host, port) {
-	return system([ 'nc', '-z', '-w', '1', '--', host, `${port}` ], 2500) == 0 ? 1 : 0;
+	return rpc.tcpProbe(host, port, 1200) ? 1 : 0;
 }
 
 function probePing(host) {
@@ -145,7 +145,7 @@ const methods = {
 			return jobs.run(req, 'apply', function() {
 				const res = rpc.execTaskCmd(
 					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, arpChk ? '1' : '0' ],
-					25000,
+					45000,
 					{ POA_SOURCE: 'ui' }
 				);
 				return {
@@ -167,10 +167,13 @@ const methods = {
 		args: { ot_ip: '', async: false },
 		call: function(req) {
 			const a = req.args || {};
+			const u = cursor();
+			u.load('fieldmode');
+			const curMode = u.get('fieldmode', 'global', 'mode') || 'travel';
+			const otActive = (curMode == 'krones_machine' || curMode == 'krones_line');
+			const warning = otActive ? '' : `Router is in '${curMode}' mode (L3 OT interface inactive; probe uses current routing table).`;
 			let otIp = trim(`${a.ot_ip ?? ''}`);
 			if (!otIp) {
-				const u = cursor();
-				u.load('fieldmode');
 				otIp = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
 			}
 			if (!rpc.validIpv4(otIp)) {
@@ -184,6 +187,9 @@ const methods = {
 
 			return jobs.run(req, 'probe', function() {
 				return {
+					mode: curMode,
+					ot_active: otActive,
+					warning: warning,
 					plc_ip: plc,
 					plc_ping: probePing(plc),
 					plc_s7: probePortOpen(plc, 102),
@@ -197,6 +203,7 @@ const methods = {
 				waitMs: 12000,
 				pendingPayload: function() {
 					return {
+						mode: curMode, ot_active: otActive, warning: warning,
 						plc_ip: plc, plc_ping: 0, plc_s7: 0, plc_http: 0,
 						hmi_ip: hmi, hmi_ping: 0, hmi_vnc: 0
 					};
@@ -229,6 +236,10 @@ const methods = {
 			if (length(name) < 1 || length(name) > 64 || rpc.hasCtrl(name)) {
 				return { rc: 1, output: 'Invalid profile name (1-64 printable chars required)' };
 			}
+			let saveIp = '';
+			let saveMask = '';
+			let saveGw = '';
+			let saveRoutes = '';
 			if (mode == 'krones_line' || mode == 'krones_machine') {
 				if (!rpc.validIpv4(otIp)) {
 					return { rc: 1, output: 'Invalid OT IPv4 address' };
@@ -236,11 +247,31 @@ const methods = {
 				if (!rpc.validNetmask(otMask)) {
 					return { rc: 1, output: 'Invalid OT netmask' };
 				}
-				if (otGw && !rpc.validIpv4(otGw)) {
-					return { rc: 1, output: 'Invalid Line Gateway IPv4 address' };
+				if (!rpc.validHostInSubnet(otIp, otMask)) {
+					return { rc: 1, output: 'OT IP must be a valid host address (not network or broadcast)' };
 				}
-				if (!validateRoutes(otRoutes)) {
-					return { rc: 1, output: 'Invalid CIDR in ot_routes' };
+				saveIp = otIp;
+				saveMask = otMask;
+				if (mode == 'krones_line') {
+					if (otGw) {
+						if (!rpc.validIpv4(otGw)) {
+							return { rc: 1, output: 'Invalid Line Gateway IPv4 address' };
+						}
+						if (!rpc.validHostInSubnet(otGw, otMask)) {
+							return { rc: 1, output: 'Line Gateway must be a valid host address' };
+						}
+						if (!rpc.sameSubnet(otIp, otGw, otMask)) {
+							return { rc: 1, output: 'Line Gateway must be inside the OT subnet' };
+						}
+						if (otGw == otIp) {
+							return { rc: 1, output: 'Line Gateway cannot equal OT IP' };
+						}
+					}
+					if (!validateRoutes(otRoutes)) {
+						return { rc: 1, output: 'Invalid CIDR in ot_routes' };
+					}
+					saveGw = otGw;
+					saveRoutes = otRoutes;
 				}
 			}
 
@@ -256,10 +287,10 @@ const methods = {
 				u.set('fieldmode', id, 'profile');
 				u.set('fieldmode', id, 'name', name);
 				u.set('fieldmode', id, 'mode', mode);
-				u.set('fieldmode', id, 'ot_ip', otIp);
-				u.set('fieldmode', id, 'ot_netmask', otMask);
-				u.set('fieldmode', id, 'ot_gateway', otGw);
-				u.set('fieldmode', id, 'ot_routes', otRoutes);
+				u.set('fieldmode', id, 'ot_ip', saveIp);
+				u.set('fieldmode', id, 'ot_netmask', saveMask);
+				u.set('fieldmode', id, 'ot_gateway', saveGw);
+				u.set('fieldmode', id, 'ot_routes', saveRoutes);
 				u.commit('fieldmode');
 				return id;
 			});

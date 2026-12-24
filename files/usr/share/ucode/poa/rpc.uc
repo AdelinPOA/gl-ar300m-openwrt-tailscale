@@ -139,6 +139,88 @@ function validNetmask(s) {
 	return ones >= 1 && ones <= 30;
 }
 
+function ipv4ToInt(s) {
+	if (!validIpv4(s)) return null;
+	const p = split(s, '.');
+	return int(p[0]) * 16777216 + int(p[1]) * 65536 + int(p[2]) * 256 + int(p[3]);
+}
+
+function netmaskPrefixLen(mask) {
+	if (!validNetmask(mask)) return 0;
+	const p = split(mask, '.');
+	let ones = 0;
+	for (let i = 0; i < 4; i++) {
+		const oct = int(p[i]);
+		for (let b = 7; b >= 0; b--) {
+			if ((oct >> b) & 1) ones++;
+			else return ones;
+		}
+	}
+	return ones;
+}
+
+function subnetBlockSize(pfx) {
+	let block = 1;
+	for (let i = 0; i < (32 - pfx); i++) block *= 2;
+	return block;
+}
+
+function validHostInSubnet(ip, mask) {
+	const ipVal = ipv4ToInt(ip);
+	const pfx = netmaskPrefixLen(mask);
+	if (ipVal === null || pfx < 1 || pfx > 30) return false;
+	const block = subnetBlockSize(pfx);
+	const hostPart = ipVal % block;
+	return hostPart > 0 && hostPart < (block - 1);
+}
+
+function sameSubnet(ip1, ip2, mask) {
+	const v1 = ipv4ToInt(ip1);
+	const v2 = ipv4ToInt(ip2);
+	const pfx = netmaskPrefixLen(mask);
+	if (v1 === null || v2 === null || pfx < 1 || pfx > 30) return false;
+	const block = subnetBlockSize(pfx);
+	return int(v1 / block) == int(v2 / block);
+}
+
+function tcpProbe(host, port, timeoutMs) {
+	if (type(host) != 'string' || !host) return false;
+	const p = int(port);
+	if (p < 1 || p > 65535) return false;
+
+	let sockMod = null;
+	try {
+		sockMod = require('socket');
+	} catch (e) {
+		return false;
+	}
+	if (!sockMod) return false;
+
+	const hints = { socktype: sockMod.SOCK_STREAM };
+	if (validIpv4(host) && sockMod.AI_NUMERICHOST != null) {
+		hints.flags = sockMod.AI_NUMERICHOST;
+	}
+
+	let conn = null;
+	try {
+		conn = sockMod.connect(host, p, hints, int(timeoutMs || 1500));
+	} catch (e) {
+		return false;
+	}
+	if (!conn) return false;
+
+	let soErr = 0;
+	let peer = null;
+	try {
+		soErr = conn.getopt(sockMod.SOL_SOCKET, sockMod.SO_ERROR);
+		peer = conn.peername();
+	} catch (e) {
+		soErr = 1;
+	}
+	try { conn.close(); } catch (e) {}
+	return (soErr === 0 || soErr == null) && peer != null;
+}
+
 function validCidr(s) {
 	if (type(s) != 'string' || !s) return false;
 	const parts = split(s, '/');
@@ -549,6 +631,9 @@ export {
 	isPrintableAscii,
 	validIpv4,
 	validNetmask,
+	validHostInSubnet,
+	sameSubnet,
+	tcpProbe,
 	validCidr,
 	validPrefix3,
 	validMac,

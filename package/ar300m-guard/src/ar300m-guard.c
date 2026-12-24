@@ -2105,6 +2105,14 @@ static void on_ubus_connect(struct ubus_context *ctx) {
     g_net_ev.cb = on_net_event;
     (void)ubus_register_event_handler(ctx, &g_net_ev, "network.interface");
     g_ubus_ready = true;
+    if (!g_state.transition_in_progress) {
+        read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
+                           g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+        copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), g_state.mode);
+        sync_led(monotonic_sec());
+        (void)sync_split_dns(false);
+        persist_state();
+    }
 }
 
 static void handle_sig(int sig) {

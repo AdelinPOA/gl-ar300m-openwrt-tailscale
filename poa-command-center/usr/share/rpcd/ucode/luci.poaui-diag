@@ -2,13 +2,14 @@
 // All blocking probes run non-blocking inside uloop.task + req.defer() with zero shell calls.
 'use strict';
 
+import { access } from 'fs';
 import { cursor } from 'uci';
 import * as rtnl from 'rtnl';
 import * as rpc from 'poa.rpc';
 
 const jobs = rpc.createJobManager('diag');
 
-function getEth1Neighbors() {
+function getIfaceNeighbors(devName) {
 	const neighbors = [];
 	let neighs = null;
 	try {
@@ -19,7 +20,7 @@ function getEth1Neighbors() {
 	if (type(neighs) == 'array') {
 		const badMask = (rtnl.const.NUD_FAILED ?? 32) | (rtnl.const.NUD_INCOMPLETE ?? 1);
 		for (let n in neighs) {
-			if (n.dev != 'eth1' || !n.dst) continue;
+			if (n.dev != devName || !n.dst) continue;
 			const st = int(n.state ?? 0);
 			if (st & badMask) continue;
 			let stName = 'STALE';
@@ -32,7 +33,7 @@ function getEth1Neighbors() {
 		return neighbors;
 	}
 
-	const nRes = rpc.execTaskCmd([ 'ip', '-4', 'neigh', 'show', 'dev', 'eth1' ], 3000, null);
+	const nRes = rpc.execTaskCmd([ 'ip', '-4', 'neigh', 'show', 'dev', devName ], 3000, null);
 	for (let line in split(nRes.out || '', '\n')) {
 		const p = split(trim(line), /\s+/);
 		if (length(p) < 2) continue;
@@ -67,30 +68,35 @@ const methods = {
 			}
 
 			const carrierPath = getenv('POA_CARRIER_FILE') || '/sys/class/net/eth1/carrier';
+			const masterPath = getenv('POA_ETH1_MASTER') || '/sys/class/net/eth1/master';
+			const bridged = (curMode == 'krones_l2') || !!access(masterPath);
+			const probeDev = bridged ? 'br-lan' : 'eth1';
 
 			return jobs.run(req, 'ot_scan', function() {
-				const neighbors = getEth1Neighbors();
-				if (curMode != 'krones_l2') {
+				const neighbors = getIfaceNeighbors(probeDev);
+				if (!bridged) {
 					system([ 'ip', 'link', 'set', 'eth1', 'up' ], 2000);
 				}
 				const carrier = int(rpc.rf(carrierPath, '0'));
+				if (carrier != 1) {
+					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: neighbors, suggested_free: [] };
+				}
 				const suggested = [];
 				for (let h in [ 235, 240, 241, 245, 249 ]) {
 					const cand = `${sub}.${h}`;
-					let busy = false;
-					if (carrier == 1) {
-						const ar = rpc.execTaskCmd([ 'arping', '-D', '-I', 'eth1', '-c', '1', '-w', '1', '--', cand ], 3000, null);
-						if (match(ar.out || '', /Unicast reply|Received [1-9]/i)) busy = true;
+					const ar = rpc.execTaskCmd([ 'arping', '-D', '-I', probeDev, '-c', '1', '-w', '1', '--', cand ], 3000, null);
+					const busy = (ar.rc == 1) || !!match(ar.out || '', /Unicast reply|Broadcast reply|Broadcast request|Received [1-9]/i);
+					if (!busy && ar.rc === 0) {
+						push(suggested, cand);
 					}
-					if (!busy) push(suggested, cand);
 				}
-				return { prefix: sub, neighbors: neighbors, suggested_free: suggested };
+				return { prefix: sub, carrier: carrier, probe_dev: probeDev, neighbors: neighbors, suggested_free: suggested };
 			}, {
 				asyncOnly: asyncOnly,
 				waitMs: 12000,
 				dedupKey: `ot_scan_${sub}`,
 				pendingPayload: function() {
-					return { prefix: sub, neighbors: [], suggested_free: [] };
+					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: [], suggested_free: [] };
 				}
 			});
 		}
@@ -122,10 +128,10 @@ const methods = {
 
 			return jobs.run(req, `tool_${mode}`, function() {
 				if (mode == 'tcp') {
-					const rc = system([ 'nc', '-z', '-w', '2', '--', host, port ], 4000);
+					const ok = rpc.tcpProbe(host, int(port), 2000);
 					return {
 						rc: 0,
-						output: rc == 0 ? `TCP ${host}:${port} -> OPEN` : `TCP ${host}:${port} -> CLOSED / TIMEOUT`
+						output: ok ? `TCP ${host}:${port} -> OPEN` : `TCP ${host}:${port} -> CLOSED / TIMEOUT`
 					};
 				}
 				if (mode == 'traceroute') {
@@ -158,9 +164,9 @@ const methods = {
 			const smBin = getenv('POA_SMARTMODE_BIN') || '/usr/sbin/smart-mode.sh';
 
 			return jobs.run(req, 'smart_detect', function() {
-				system([ smBin, 'detect', flag, '--wait' ], 25000);
+				const res = rpc.execTaskCmd([ smBin, 'detect', flag, '--wait' ], 45000, null);
 				const gs = rpc.readGuardState();
-				return { rc: 0, state: rpc.readSmartState(gs.state) };
+				return { rc: res.rc == null ? 1 : int(res.rc), state: rpc.readSmartState(gs.state) };
 			}, {
 				asyncOnly: asyncOnly,
 				waitMs: 12000,

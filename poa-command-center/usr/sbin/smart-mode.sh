@@ -14,7 +14,7 @@
 DHCP_OUT=""
 MODE_FLAG=""
 LOCK_WAIT=0
-shift || true
+[ "${1:-}" = "detect" ] && shift || true
 for arg in "$@"; do
 	case "$arg" in
 		--apply|--suggest) MODE_FLAG="$arg" ;;
@@ -52,8 +52,11 @@ arp_alive() {
 	ip_t="$1"
 	valid_ipv4 "$ip_t" || return 1
 	command -v arping >/dev/null 2>&1 || return 1
-	out=$(poa_run_nolock arping -D -I eth1 -c 1 -w 1 -- "$ip_t" 2>&1 || true)
-	printf '%s' "$out" | grep -qiE "Unicast reply|Received [1-9]"
+	out=""
+	rc=0
+	out=$(poa_run_nolock arping -D -I eth1 -c 1 -w 1 -- "$ip_t" 2>&1) || rc=$?
+	[ "$rc" -eq 1 ] && return 0
+	printf '%s' "$out" | grep -qiE "Unicast reply|Broadcast reply|Broadcast request|Received [1-9]"
 }
 
 # Echoes a free IP and returns 0, or returns 1 if every candidate is busy
@@ -159,7 +162,11 @@ if [ "$CUR_MODE" = "travel" ] && [ -n "$ETH1_IP" ]; then
 fi
 
 DHCP_OUT="$(mktemp /tmp/.poa_smart_dhcp.XXXXXX)"
-POA_SMART_DHCP_OUT="$DHCP_OUT" poa_run_nolock udhcpc -i eth1 -n -q -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
+if [ "$CUR_MODE" != "travel" ]; then
+	POA_SMART_DHCP_OUT="$DHCP_OUT" poa_run_nolock udhcpc -i eth1 -n -q -R -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
+else
+	POA_SMART_DHCP_OUT="$DHCP_OUT" poa_run_nolock udhcpc -i eth1 -n -q -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
+fi
 if [ -s "$DHCP_OUT" ]; then
 	if command -v jsonfilter >/dev/null 2>&1; then
 		DHCP_IP="$(jsonfilter -i "$DHCP_OUT" -e '@.ip' 2>/dev/null || echo "")"
@@ -198,7 +205,7 @@ if [ -s "$DHCP_OUT" ]; then
 fi
 
 # 3A. No DHCP -> Check saved Krones Line profiles via RFC 5227 arping -D (zero-IP!)
-for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2}'); do
+for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/^fieldmode\.[^.=]+=profile$/{print $2}'); do
 	pmode=$(uci -q get "fieldmode.${sec}.mode" || echo "")
 	[ "$pmode" = "krones_line" ] || continue
 	pgw=$(uci -q get "fieldmode.${sec}.ot_gateway" || echo "")
@@ -230,30 +237,40 @@ for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2
 				ACT="Auto-switch failed: $fm_out"
 			fi
 		elif [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; then
-			ACT="Suggested Krones Line ($pname)"
+			if [ "$MANUAL_OVR" = "1" ]; then
+				ACT="Kept manual mode ($CUR_MODE); suggested Krones Line ($pname)"
+			else
+				ACT="Suggested Krones Line ($pname)"
+			fi
 		fi
 		write_state "1" "krones_line" "krones_line" "$pname" "high" "$EVID" "$ACT" "$free_ip" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
 		exit 0
 	fi
 done
 
-# 3B. No DHCP -> Check standard Krones Machine PROFINET (192.168.0.2 PLC / .250 HMI)
-HITS=""
-arp_alive "192.168.0.2" && HITS="PLC 192.168.0.2"
-if arp_alive "192.168.0.250"; then
-	[ -n "$HITS" ] && HITS="$HITS + HMI 192.168.0.250" || HITS="HMI 192.168.0.250"
-fi
-if [ -n "$HITS" ]; then
-	if ! free_ip="$(find_free_ip "192.168.0" "192.168.0.240")"; then
-		EVID="No DHCP; PROFINET machine detected ($HITS), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
-		write_state "1" "krones_machine" "krones_machine" "Krones Machine PROFINET" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "255.255.255.0" "" "" "$CUR_MODE"
-		exit 0
+# 3B. No DHCP -> Check standard Krones Machine PROFINET (192.168.0.x) then up to 4 saved machine profile /24 prefixes
+probe_machine_prefix() {
+	_pfx="$1"
+	_pref_ip="$2"
+	_pmask="$3"
+	_pname="$4"
+	_hits=""
+	arp_alive "${_pfx}.2" && _hits="PLC ${_pfx}.2"
+	if arp_alive "${_pfx}.250"; then
+		[ -n "$_hits" ] && _hits="$_hits + HMI ${_pfx}.250" || _hits="HMI ${_pfx}.250"
 	fi
-	EVID="No DHCP; PROFINET machine detected ($HITS). Free technician IP: $free_ip"
+	[ -n "$_hits" ] || return 1
+
+	if ! free_ip="$(find_free_ip "$_pfx" "$_pref_ip")"; then
+		EVID="No DHCP; PROFINET machine detected ($_hits), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
+		write_state "1" "krones_machine" "krones_machine" "$_pname" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "$_pmask" "" "" "$CUR_MODE"
+		return 0
+	fi
+	EVID="No DHCP; PROFINET machine detected ($_hits). Free technician IP: $free_ip"
 	ACT="Already in Krones Machine Mode"
 	if [ "$DO_APPLY" = "1" ] && [ "$CUR_MODE" != "krones_machine" ]; then
-		logger -t poa-smart "$EVID — auto-switching to Krones Machine"
-		fm_out="$(POA_SOURCE=smart POA_MANUAL_OVERRIDE=0 "$FIELDMODE_BIN" apply krones_machine "$free_ip" "255.255.255.0" "" "" "1" 2>&1)"
+		logger -t poa-smart "$EVID — auto-switching to Krones Machine ($_pname)"
+		fm_out="$(POA_SOURCE=smart POA_MANUAL_OVERRIDE=0 "$FIELDMODE_BIN" apply krones_machine "$free_ip" "$_pmask" "" "" "1" 2>&1)"
 		fm_rc=$?
 		if [ "$fm_rc" -eq 0 ]; then
 			CUR_MODE="krones_machine"
@@ -263,11 +280,40 @@ if [ -n "$HITS" ]; then
 			ACT="Auto-switch failed: $fm_out"
 		fi
 	elif [ "$CUR_MODE" != "krones_machine" ]; then
-		ACT="Suggested Krones Machine ($free_ip)"
+		if [ "$MANUAL_OVR" = "1" ]; then
+			ACT="Kept manual mode ($CUR_MODE); suggested Krones Machine ($free_ip)"
+		else
+			ACT="Suggested Krones Machine ($free_ip)"
+		fi
 	fi
-	write_state "1" "krones_machine" "krones_machine" "Krones Machine PROFINET" "high" "$EVID" "$ACT" "$free_ip" "255.255.255.0" "" "" "$CUR_MODE"
+	write_state "1" "krones_machine" "krones_machine" "$_pname" "high" "$EVID" "$ACT" "$free_ip" "$_pmask" "" "" "$CUR_MODE"
+	return 0
+}
+
+if probe_machine_prefix "192.168.0" "192.168.0.240" "255.255.255.0" "Krones Machine PROFINET"; then
 	exit 0
 fi
+
+SEEN_PFX=" 192.168.0 "
+EXTRA_PFX_COUNT=0
+for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/^fieldmode\.[^.=]+=profile$/{print $2}'); do
+	[ "$EXTRA_PFX_COUNT" -ge 4 ] && break
+	pmode=$(uci -q get "fieldmode.${sec}.mode" || echo "")
+	[ "$pmode" = "krones_machine" ] || continue
+	pip=$(uci -q get "fieldmode.${sec}.ot_ip" || echo "")
+	valid_ipv4 "$pip" || continue
+	pfx=$(printf '%s' "$pip" | awk -F. '{print $1"."$2"."$3}')
+	case "$SEEN_PFX" in
+		*" ${pfx} "*) continue ;;
+	esac
+	SEEN_PFX="${SEEN_PFX}${pfx} "
+	EXTRA_PFX_COUNT=$((EXTRA_PFX_COUNT + 1))
+	pname=$(uci -q get "fieldmode.${sec}.name" || echo "$sec")
+	pmask=$(uci -q get "fieldmode.${sec}.ot_netmask" || echo "255.255.255.0")
+	if probe_machine_prefix "$pfx" "$pip" "$pmask" "$pname"; then
+		exit 0
+	fi
+done
 
 # 3C. Unknown / Silent OT Switch (HARD SAFETY: NEVER auto-apply L2 Bridge!)
 EVID="Ethernet link UP on eth1, no DHCP and no known .2/.250 PLC/HMI or saved Line GW responded. Likely silent PROFINET / unconfigured device — L2 Bridge recommended manually (never auto-applied to prevent DHCP lockout)."

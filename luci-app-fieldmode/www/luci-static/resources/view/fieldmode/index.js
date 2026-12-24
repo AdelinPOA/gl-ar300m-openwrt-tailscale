@@ -15,6 +15,25 @@ var callSaveProfile = rpc.declare({
 	params: [ 'name', 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes' ]
 });
 var callDeleteProfile = rpc.declare({ object: 'luci.fieldmode', method: 'delete_profile', params: [ 'id' ] });
+var callJobStatus = rpc.declare({ object: 'luci.fieldmode', method: 'job_status', params: [ 'job_id' ] });
+
+function pollFieldJob(res) {
+	if (!res || !res.pending || !res.job_id) return Promise.resolve(res);
+	var jobId = res.job_id;
+	var deadline = Date.now() + 45000;
+	var tick = function() {
+		if (Date.now() >= deadline) return Promise.resolve(res);
+		return new Promise(function(resolve) { setTimeout(resolve, 1000); }).then(function() {
+			return callJobStatus(jobId);
+		}).then(function(st) {
+			if (!st || st.status === 'not_found') return res;
+			if (st.status === 'done' && st.result) return st.result;
+			if (st.status === 'error') return { rc: 1, output: st.error || 'Background job failed', error: st.error || 'Background job failed' };
+			return tick();
+		});
+	};
+	return tick();
+}
 
 var MODE_LABELS = {
 	travel: 'Travel / Hotel Router',
@@ -56,8 +75,11 @@ return view.extend({
 		var probeBox = E('div', { 'style': 'margin-top:10px;' });
 
 		var doApply = function() {
+			var m = modeSelect.value;
+			var gw = m === 'krones_line' ? inGw.value.trim() : '';
+			var routes = m === 'krones_line' ? inRoutes.value.trim() : '';
 			msgBox.textContent = 'Applying mode (with ARP duplicate-IP pre-flight check)...';
-			callApply(modeSelect.value, inIp.value.trim(), inMask.value.trim(), inGw.value.trim(), inRoutes.value.trim(), cbArp.checked).then(function(r) {
+			callApply(m, inIp.value.trim(), inMask.value.trim(), gw, routes, cbArp.checked).then(pollFieldJob).then(function(r) {
 				msgBox.textContent = (r && r.output) ? r.output : 'Applied!';
 				if (r && r.rc === 0) setTimeout(function() { window.location.reload(); }, 1500);
 			}).catch(function(e) { msgBox.textContent = 'Error: ' + e.message; });
@@ -65,13 +87,22 @@ return view.extend({
 
 		var doProbe = function() {
 			probeBox.textContent = 'Probing PLC (.2) and HMI VNC (.250)...';
-			callProbe(inIp.value.trim()).then(function(r) {
+			callProbe(inIp.value.trim()).then(pollFieldJob).then(function(r) {
+				if (!r || r.error) {
+					probeBox.textContent = (r && r.error) ? r.error : 'Probe failed';
+					return;
+				}
 				var badge = function(ok, txt) {
 					return E('span', {
 						'style': 'display:inline-block;margin-right:6px;padding:2px 8px;border-radius:10px;color:#fff;font-size:12px;background:' + (ok ? '#22c55e' : '#64748b')
 					}, txt + ': ' + (ok ? 'OK' : 'DOWN'));
 				};
 				probeBox.innerHTML = '';
+				if (r.warning) {
+					probeBox.appendChild(E('div', {
+						'style': 'margin-bottom:8px;padding:6px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:12px;'
+					}, r.warning));
+				}
 				probeBox.appendChild(E('div', { 'style': 'margin-bottom:6px;' }, [
 					E('strong', {}, 'PLC (' + r.plc_ip + '): '),
 					badge(r.plc_ping, 'Ping'),
@@ -88,10 +119,17 @@ return view.extend({
 
 		var doSaveProfile = function() {
 			var name = inProfName.value.trim();
+			var m = modeSelect.value;
+			var gw = m === 'krones_line' ? inGw.value.trim() : '';
+			var routes = m === 'krones_line' ? inRoutes.value.trim() : '';
 			if (!name) { msgBox.textContent = 'Enter a profile name first.'; return; }
-			callSaveProfile(name, modeSelect.value, inIp.value.trim(), inMask.value.trim(), inGw.value.trim(), inRoutes.value.trim()).then(function() {
+			callSaveProfile(name, m, inIp.value.trim(), inMask.value.trim(), gw, routes).then(function(r) {
+				if (r && r.rc !== 0) {
+					msgBox.textContent = r.output || 'Failed to save profile';
+					return;
+				}
 				window.location.reload();
-			});
+			}).catch(function(e) { msgBox.textContent = 'Save error: ' + e.message; });
 		};
 
 		var profRows = profiles.map(function(p) {

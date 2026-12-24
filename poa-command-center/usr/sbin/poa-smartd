@@ -22,12 +22,13 @@ function getPolicy() {
 
 function triggerDetect(reason, carrier) {
 	if (getPolicy() == 'off') return;
+	const detMode = (reason == 'boot') ? 'suggest' : 'policy';
 	const c = connect();
 	if (c) {
 		let res = null;
 		try {
 			res = c.call('poa.guard', 'request_detect', {
-				mode: 'policy',
+				mode: detMode,
 				reason: reason,
 				carrier: carrier
 			});
@@ -37,7 +38,8 @@ function triggerDetect(reason, carrier) {
 		c.disconnect();
 		if (res != null) return;
 	}
-	system('/usr/sbin/smart-mode.sh detect >/dev/null 2>&1 &');
+	const flag = (detMode == 'suggest') ? ' --suggest' : '';
+	system(`/usr/sbin/smart-mode.sh detect${flag} >/dev/null 2>&1 &`);
 }
 
 uloop.init();

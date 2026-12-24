@@ -332,6 +332,8 @@ case "$cmd" in
     if [ "$1" = "network" ]; then
       echo "network.cfgbrlan=device"
       echo "network.cfgbrlan.name='\''br-lan'\''"
+    elif [ "$1" = "fieldmode" ] && [ -f /tmp/mockdb/fieldmode_show ]; then
+      cat /tmp/mockdb/fieldmode_show
     fi
     ;;
 esac
@@ -368,6 +370,14 @@ EOF
   cat > /tmp/mockbin/arping <<'"'"'EOF'"'"'
 #!/bin/sh
 echo "ARPING:$*" >> /tmp/mockdb/calls.log
+if [ -f /tmp/mockdb/arping_busy_ips ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if grep -Fxq "$last" /tmp/mockdb/arping_busy_ips; then
+    echo "Received 1 response(s)"
+    exit 1
+  fi
+fi
 exit 0
 EOF
   chmod +x /tmp/mockbin/arping
@@ -379,6 +389,7 @@ EOF
   chmod +x /tmp/mockbin/logger
   cat > /tmp/mockbin/ip <<'"'"'EOF'"'"'
 #!/bin/sh
+echo "IP:$*" >> /tmp/mockdb/calls.log
 exit 0
 EOF
   chmod +x /tmp/mockbin/ip
@@ -576,6 +587,141 @@ EOF
   grep -q "\"manual_override\":false" /tmp/run/poa-state.json || { echo "FAIL: button fallback did not clear manual_override: $(cat /tmp/run/poa-state.json)"; exit 1; }
   rm -f /tmp/mockbin/ubus
   echo "[PASS] BTN_0/BTN_1 use poa.guard ubus fast-path, ignore released, and converge on rapid fallback reversal"
+
+  # TEST 14: field-mode.sh host/gateway/route validation (network, broadcast, out-of-subnet GW, self-GW, LAN route)
+  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.0 255.255.255.0 "" "" 0 >/dev/null 2>&1; then
+    echo "FAIL: field-mode accepted network address 192.168.0.0/24"; exit 1
+  fi
+  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.255 255.255.255.0 "" "" 0 >/dev/null 2>&1; then
+    echo "FAIL: field-mode accepted broadcast address 192.168.0.255/24"; exit 1
+  fi
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.20.1 "10.50.0.0/16" 0 >/dev/null 2>&1; then
+    echo "FAIL: field-mode accepted out-of-subnet gateway 10.50.20.1"; exit 1
+  fi
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.240 "10.50.0.0/16" 0 >/dev/null 2>&1; then
+    echo "FAIL: field-mode accepted self-gateway"; exit 1
+  fi
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "192.168.8.0/24" 0 >/dev/null 2>&1; then
+    echo "FAIL: field-mode accepted LAN-conflicting ot_route 192.168.8.0/24"; exit 1
+  fi
+  echo "[PASS] field-mode.sh rejects network/broadcast IP, out-of-subnet/self GW, and LAN-conflicting routes"
+
+  # TEST 15: krones_line -> krones_machine -> switch_travel preserves ot_gateway/ot_routes, sets ipv6=0, and L2 sets stp/igmp/ndp safely
+  : > /tmp/mockdb/calls.log
+  /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/16" 0 >/dev/null
+  grep -q "UCI_SET:network.ot.ipv6=0" /tmp/mockdb/calls.log || { echo "FAIL: network.ot.ipv6=0 missing in krones_line"; exit 1; }
+  : > /tmp/mockdb/calls.log
+  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 0 >/dev/null
+  grep -q "UCI_SET:network.ot.ipv6=0" /tmp/mockdb/calls.log || { echo "FAIL: network.ot.ipv6=0 missing in krones_machine"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_gateway)" = "10.50.10.1" ] || { echo "FAIL: ot_gateway wiped on krones_machine switch"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_routes)" = "10.50.0.0/16" ] || { echo "FAIL: ot_routes wiped on krones_machine switch"; exit 1; }
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  [ "$(uci get fieldmode.global.ot_gateway)" = "10.50.10.1" ] || { echo "FAIL: ot_gateway wiped on switch_travel"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_routes)" = "10.50.0.0/16" ] || { echo "FAIL: ot_routes wiped on switch_travel"; exit 1; }
+  : > /tmp/mockdb/calls.log
+  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 0 >/dev/null
+  [ "$(uci get network.cfgbrlan.stp)" = "0" ] || { echo "FAIL: stp=0 not set in krones_l2"; exit 1; }
+  [ "$(uci get network.cfgbrlan.igmp_snooping)" = "0" ] || { echo "FAIL: igmp_snooping=0 not set in krones_l2"; exit 1; }
+  [ "$(uci get dhcp.lan.ndp)" = "disabled" ] || { echo "FAIL: dhcp.lan.ndp=disabled not set in krones_l2"; exit 1; }
+  : > /tmp/mockdb/calls.log
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  grep -q "UCI_DEL:dhcp.lan.ndp" /tmp/mockdb/calls.log || { echo "FAIL: dhcp.lan.ndp not cleaned on L2 exit"; exit 1; }
+  echo "[PASS] field-mode.sh preserves krones_line GW/routes, sets ot.ipv6=0, and hardens krones_l2 bridge/NDP"
+
+  # TEST 16: ARP conflict abort on krones_machine, restoring eth1 master br-lan when aborting out of krones_l2, and LAN IP DAD entering krones_l2
+  printf "1\n" > /tmp/mockdb/carrier
+  printf "192.168.0.240\n" > /tmp/mockdb/arping_busy_ips
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  : > /tmp/mockdb/calls.log
+  if POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
+    echo "FAIL: field-mode ignored ARP conflict on krones_machine"; exit 1
+  fi
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: mode mutated on ARP conflict"; exit 1; }
+  mkdir -p /tmp/mockdb/sys/br-lan /tmp/mockdb/sys/eth1
+  ln -sf /tmp/mockdb/sys/br-lan /tmp/mockdb/sys/eth1/master
+  printf "krones_l2" > /tmp/mockdb/uci/fieldmode_global_mode
+  : > /tmp/mockdb/calls.log
+  if POA_CARRIER_FILE=/tmp/mockdb/carrier POA_ETH1_MASTER=/tmp/mockdb/sys/eth1/master \
+     /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
+    echo "FAIL: field-mode ignored ARP conflict leaving krones_l2"; exit 1
+  fi
+  grep -q "^IP:link set eth1 master br-lan$" /tmp/mockdb/calls.log || {
+    echo "FAIL: eth1 was not restored to br-lan after conflict abort:"; cat /tmp/mockdb/calls.log; exit 1;
+  }
+  rm -rf /tmp/mockdb/sys
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "192.168.8.1\n" > /tmp/mockdb/arping_busy_ips
+  : > /tmp/mockdb/calls.log
+  if POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 >/dev/null 2>&1; then
+    echo "FAIL: field-mode bridged into krones_l2 despite 192.168.8.1 LAN IP conflict"; exit 1
+  fi
+  grep -q "ARPING:-D -I eth1 -c 2 -w 2 -- 192.168.8.1" /tmp/mockdb/calls.log || {
+    echo "FAIL: missing LAN IP DAD check before krones_l2:"; cat /tmp/mockdb/calls.log; exit 1;
+  }
+  rm -f /tmp/mockdb/arping_busy_ips /tmp/mockdb/carrier
+  echo "[PASS] field-mode.sh handles ARP conflict abort, restores br-lan master, and runs LAN IP DAD for L2"
+
+  # TEST 17: switch_krones sanitizes corrupted last_krones_mode=travel back to krones_machine
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_last_krones_mode
+  printf "192.168.0.240" > /tmp/mockdb/uci/fieldmode_global_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_global_ot_netmask
+  printf "0\n" > /tmp/mockdb/carrier
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/field-mode.sh switch_krones >/dev/null
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: switch_krones did not sanitize last_krones_mode=travel"; exit 1; }
+  echo "[PASS] field-mode.sh switch_krones sanitizes corrupted last_krones_mode"
+
+  # TEST 18: smart-mode.sh Krones Machine, custom machine profile, silent OT advisory-only, L2 skip, and Line IP conflict
+  printf "1\n" > /tmp/mockdb/carrier
+  printf "auto" > /tmp/mockdb/uci/poaui_smart_policy
+  printf "{\"schema_version\":1,\"mode\":\"travel\",\"manual_override\":false}\n" > /tmp/run/poa-state.json
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "192.168.0.2\n" > /tmp/mockdb/arping_busy_ips
+  rm -f /tmp/mockdb/fieldmode_show /tmp/mockdb/dhcp_offer
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: smart-mode did not auto-switch on PLC 192.168.0.2"; exit 1; }
+
+  # Custom saved krones_machine profile on 192.168.10.x
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "fieldmode.mach10=profile\n" > /tmp/mockdb/fieldmode_show
+  printf "krones_machine" > /tmp/mockdb/uci/fieldmode_mach10_mode
+  printf "Custom Machine 10" > /tmp/mockdb/uci/fieldmode_mach10_name
+  printf "192.168.10.240" > /tmp/mockdb/uci/fieldmode_mach10_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_mach10_ot_netmask
+  printf "192.168.10.2\n" > /tmp/mockdb/arping_busy_ips
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: smart-mode did not detect custom machine profile 192.168.10.2"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_ip)" = "192.168.10.240" ] || { echo "FAIL: smart-mode did not use custom profile ot_ip"; exit 1; }
+
+  # Silent OT must NEVER auto-apply krones_l2
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  rm -f /tmp/mockdb/arping_busy_ips /tmp/mockdb/fieldmode_show
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: smart-mode auto-applied krones_l2 on silent OT!"; exit 1; }
+  grep -q "\"detected_type\":\"unknown_ot_silent\"" /tmp/run/poa-state.json || { echo "FAIL: missing unknown_ot_silent state"; exit 1; }
+  grep -q "\"recommended_mode\":\"krones_l2\"" /tmp/run/poa-state.json || { echo "FAIL: missing krones_l2 recommendation"; exit 1; }
+
+  # Active krones_l2 skips DHCP & ARP probes
+  printf "krones_l2" > /tmp/mockdb/uci/fieldmode_global_mode
+  : > /tmp/mockdb/calls.log
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  ! grep -q "^ARPING:" /tmp/mockdb/calls.log || { echo "FAIL: smart-mode ran ARPING during krones_l2!"; exit 1; }
+
+  # krones_line conflict when all candidate IPs reply leaves suggested_ip="" and does not apply
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "fieldmode.line1=profile\n" > /tmp/mockdb/fieldmode_show
+  printf "krones_line" > /tmp/mockdb/uci/fieldmode_line1_mode
+  printf "Line 1" > /tmp/mockdb/uci/fieldmode_line1_name
+  printf "10.50.10.240" > /tmp/mockdb/uci/fieldmode_line1_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_line1_ot_netmask
+  printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_line1_ot_gateway
+  printf "10.50.0.0/16" > /tmp/mockdb/uci/fieldmode_line1_ot_routes
+  printf "10.50.10.1\n10.50.10.240\n10.50.10.241\n10.50.10.245\n10.50.10.249\n10.50.10.235\n" > /tmp/mockdb/arping_busy_ips
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: smart-mode switched to krones_line despite all IPs busy"; exit 1; }
+  grep -q "\"suggested_ip\":\"\"" /tmp/run/poa-state.json || { echo "FAIL: expected empty suggested_ip on conflict: $(cat /tmp/run/poa-state.json)"; exit 1; }
+  rm -f /tmp/mockdb/arping_busy_ips /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
+  echo "[PASS] smart-mode.sh handles machine/custom-machine/silent-OT/L2-skip/line-conflict safely"
 
   # TEST 12: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
   rm -rf /tmp/mockdb/uci
@@ -893,6 +1039,14 @@ EOF
 cat > "$UCTEST_DIR/mockbin/arping" <<'EOF'
 #!/bin/sh
 printf 'ARPING:%s\n' "$*" >> /tmp/ucmock/calls.log
+if [ -f /tmp/ucmock/arping_busy_ips ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if grep -Fxq "$last" /tmp/ucmock/arping_busy_ips; then
+    echo "Received 1 response(s)"
+    exit 1
+  fi
+fi
 exit 0
 EOF
 cat > "$UCTEST_DIR/mockbin/ip" <<'EOF'
@@ -910,6 +1064,8 @@ cat > "$UCTEST_DIR/test-plugins.uc" <<'EOF'
 'use strict';
 import { readfile, writefile, access } from 'fs';
 import * as uloop from 'uloop';
+import * as socket from 'socket';
+import * as rpc from 'poa.rpc';
 
 function assert(cond, msg) {
 	if (!cond) {
@@ -1023,14 +1179,28 @@ for (let f in [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'arp_c
 assert(fm.probe.call({ args: { ot_ip: '300.0.0.1' } }).error == 'Invalid IP', 'fieldmode.probe accepted 300.0.0.1');
 assert(fm.save_profile.call({ args: { name: 'Bad', mode: 'krones_line', ot_ip: '10.0.0.2', ot_netmask: '255.0.255.0' } }).rc == 1, 'fieldmode.save_profile accepted non-contiguous netmask');
 assert(fm.save_profile.call({ args: { name: 'Bad2', mode: 'krones_line', ot_ip: '10.0.0.2', ot_netmask: '255.255.255.0', ot_routes: '10.0.0.0/99' } }).rc == 1, 'fieldmode.save_profile accepted /99 CIDR');
+assert(fm.save_profile.call({ args: { name: 'BadNet', mode: 'krones_machine', ot_ip: '192.168.0.0', ot_netmask: '255.255.255.0' } }).rc == 1, 'fieldmode.save_profile accepted network address .0');
+assert(fm.save_profile.call({ args: { name: 'BadBcast', mode: 'krones_machine', ot_ip: '192.168.0.255', ot_netmask: '255.255.255.0' } }).rc == 1, 'fieldmode.save_profile accepted broadcast address .255');
+assert(fm.save_profile.call({ args: { name: 'BadGw', mode: 'krones_line', ot_ip: '10.50.10.240', ot_netmask: '255.255.255.0', ot_gateway: '10.50.20.1' } }).rc == 1, 'fieldmode.save_profile accepted out-of-subnet gateway');
+assert(fm.save_profile.call({ args: { name: 'SelfGw', mode: 'krones_line', ot_ip: '10.50.10.240', ot_netmask: '255.255.255.0', ot_gateway: '10.50.10.240' } }).rc == 1, 'fieldmode.save_profile accepted self gateway');
 const spOk = fm.save_profile.call({ args: { name: 'LineA', mode: 'krones_line', ot_ip: '10.50.0.240', ot_netmask: '255.255.255.0', ot_gateway: '10.50.0.1', ot_routes: '10.50.0.0/16' } });
 assert(spOk.rc == 0 && spOk.id, 'fieldmode.save_profile failed on valid profile: ' + sprintf('%J', spOk));
 assert(fm.delete_profile.call({ args: { id: spOk.id } }).rc == 0, 'fieldmode.delete_profile failed');
 assert(fm.apply.call({ args: { mode: 'bogus' } }).rc == 1, 'fieldmode.apply accepted bogus mode');
 const apRes = runJobToDone(fm, 'apply', { mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', ot_gateway: '', ot_routes: '', arp_check: false });
 assert(apRes.rc == 0, 'fieldmode.apply async failed: ' + sprintf('%J', apRes));
-const prRes = runJobToDone(fm, 'probe', { ot_ip: '192.168.0.240' });
-assert(prRes.plc_ip == '192.168.0.2' && prRes.hmi_ip == '192.168.0.250' && prRes.plc_ping == 1, 'fieldmode.probe async failed');
+const prResTravel = runJobToDone(fm, 'probe', { ot_ip: '192.168.0.240' });
+assert(prResTravel.plc_ip == '192.168.0.2' && prResTravel.hmi_ip == '192.168.0.250' && prResTravel.plc_ping == 1, 'fieldmode.probe async failed');
+assert(prResTravel.ot_active === false && length(prResTravel.warning) > 0, 'fieldmode.probe missing travel warning: ' + sprintf('%J', prResTravel));
+{
+	const udb = json(readfile('/tmp/ucmock/uci.json'));
+	udb.fieldmode.global.mode = 'krones_machine';
+	writefile('/tmp/ucmock/uci.json', sprintf('%J', udb));
+	const prResOt = runJobToDone(fm, 'probe', { ot_ip: '192.168.0.240' });
+	assert(prResOt.ot_active === true && prResOt.warning == '', 'fieldmode.probe unexpected warning in krones_machine: ' + sprintf('%J', prResOt));
+	udb.fieldmode.global.mode = 'travel';
+	writefile('/tmp/ucmock/uci.json', sprintf('%J', udb));
+}
 
 // 4. luci.tailscale tests (validation + no --reset/--timeout + async apply/action)
 const ts = allPlugins['luci.tailscale'];
@@ -1050,15 +1220,61 @@ assert(index(calls, '--reset') < 0, 'tailscale must never call --reset');
 assert(index(calls, '--timeout') < 0, 'tailscale must never call --timeout');
 assert(index(calls, '--exit-node=100.64.0.10') >= 0, 'tailscale set missing --exit-node');
 
-// 5. luci.poaui-diag tests (leading dash, injection host, bad port, bad subnet, async jobs)
+// 5. luci.poaui-diag tests (leading dash, injection host, bad port, bad subnet, real TCP socket probe, carrier/L2 ot_scan)
 const diag = allPlugins['luci.poaui-diag'];
 assert(diag.tool_test.call({ args: { host: '-c1', port: '', mode: 'ping' } }).rc == 1, 'tool_test accepted leading dash');
 assert(diag.tool_test.call({ args: { host: '1.1.1.1;touch /tmp/pwned', port: '', mode: 'ping' } }).rc == 1, 'tool_test accepted shell metachar host');
 assert(diag.tool_test.call({ args: { host: '1.1.1.1', port: '99999', mode: 'tcp' } }).rc == 1, 'tool_test accepted port 99999');
 assert(diag.ot_scan.call({ args: { subnet: '999.0.0' } }).error == 'Invalid subnet prefix', 'ot_scan accepted 999.0.0');
-assert(runJobToDone(diag, 'tool_test', { host: '192.168.0.2', port: '102', mode: 'tcp' }).rc == 0, 'tool_test tcp async failed');
-const otRes = runJobToDone(diag, 'ot_scan', { subnet: '192.168.0' });
-assert(otRes.prefix == '192.168.0' && length(otRes.suggested_free) == 5, 'ot_scan async failed');
+
+// Real loopback TCP probe tests (rpc.tcpProbe + tool_test TCP open/closed)
+const srv = socket.listen('127.0.0.1', 0, { family: socket.AF_INET, socktype: socket.SOCK_STREAM });
+assert(srv != null, 'failed to bind loopback test listener');
+const openPort = srv.sockname().port;
+assert(rpc.tcpProbe('127.0.0.1', openPort, 1000) === true, 'rpc.tcpProbe must return true for open port');
+const openTool = runJobToDone(diag, 'tool_test', { host: '127.0.0.1', port: `${openPort}`, mode: 'tcp' });
+assert(openTool.rc == 0 && index(openTool.output, '-> OPEN') >= 0, 'tool_test TCP open mismatch: ' + sprintf('%J', openTool));
+srv.close();
+assert(rpc.tcpProbe('127.0.0.1', openPort, 500) === false, 'rpc.tcpProbe must return false for closed port');
+const closedTool = runJobToDone(diag, 'tool_test', { host: '127.0.0.1', port: `${openPort}`, mode: 'tcp' });
+assert(closedTool.rc == 0 && index(closedTool.output, '-> CLOSED / TIMEOUT') >= 0, 'tool_test TCP closed mismatch: ' + sprintf('%J', closedTool));
+assert(rpc.tcpProbe('192.0.2.1', 102, 200) === false, 'rpc.tcpProbe must time out cleanly on unreachable IP');
+
+// ot_scan: carrier=0 returns empty suggested_free
+writefile('/tmp/ucmock/carrier', '0\n');
+const otNoCable = runJobToDone(diag, 'ot_scan', { subnet: '192.168.0' });
+assert(otNoCable.prefix == '192.168.0' && otNoCable.carrier === 0 && length(otNoCable.suggested_free) == 0, 'ot_scan no-cable must return empty suggested_free: ' + sprintf('%J', otNoCable));
+
+// ot_scan: carrier=1 in krones_machine probes -I eth1 and excludes busy IP 192.168.0.240
+{
+	const udb = json(readfile('/tmp/ucmock/uci.json'));
+	udb.fieldmode.global.mode = 'krones_machine';
+	writefile('/tmp/ucmock/uci.json', sprintf('%J', udb));
+	writefile('/tmp/ucmock/carrier', '1\n');
+	writefile('/tmp/ucmock/arping_busy_ips', '192.168.0.240\n');
+	writefile('/tmp/ucmock/calls.log', '');
+	const otMach = runJobToDone(diag, 'ot_scan', { subnet: '192.168.0' });
+	const logMach = readfile('/tmp/ucmock/calls.log') || '';
+	assert(otMach.carrier === 1 && otMach.probe_dev == 'eth1', 'ot_scan krones_machine wrong probe_dev: ' + sprintf('%J', otMach));
+	assert(index(logMach, 'ARPING:-D -I eth1 -c 1 -w 1 -- 192.168.0.240') >= 0, 'ot_scan krones_machine did not probe eth1');
+	assert(!('192.168.0.240' in otMach.suggested_free) && ('192.168.0.241' in otMach.suggested_free) && length(otMach.suggested_free) == 4, 'ot_scan did not filter busy IP: ' + sprintf('%J', otMach));
+
+	// ot_scan: carrier=1 in krones_l2 probes -I br-lan and returns br-lan neighbor
+	udb.fieldmode.global.mode = 'krones_l2';
+	writefile('/tmp/ucmock/uci.json', sprintf('%J', udb));
+	writefile('/tmp/ucmock/arping_busy_ips', '');
+	writefile('/tmp/ucmock/calls.log', '');
+	const otL2 = runJobToDone(diag, 'ot_scan', { subnet: '192.168.8' });
+	const logL2 = readfile('/tmp/ucmock/calls.log') || '';
+	assert(otL2.carrier === 1 && otL2.probe_dev == 'br-lan', 'ot_scan krones_l2 wrong probe_dev: ' + sprintf('%J', otL2));
+	assert(index(logL2, 'ARPING:-D -I br-lan -c 1 -w 1 -- 192.168.8.240') >= 0, 'ot_scan krones_l2 did not probe br-lan');
+	assert(length(otL2.neighbors) == 1 && otL2.neighbors[0].ip == '192.168.8.100', 'ot_scan krones_l2 missing br-lan neighbor: ' + sprintf('%J', otL2));
+
+	udb.fieldmode.global.mode = 'travel';
+	writefile('/tmp/ucmock/uci.json', sprintf('%J', udb));
+	writefile('/tmp/ucmock/carrier', '0\n');
+}
+
 const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
 assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
 assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
@@ -1108,6 +1324,7 @@ done
 
 POA_TEST_NO_SPAWN=1 \
 POA_CARRIER_FILE=/tmp/ucmock/carrier \
+POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
 POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \
 POA_TS_BIN=/uctest/mockbin/tailscale \
@@ -1283,6 +1500,8 @@ for path in ucode_files:
             errors.append(f"{path}: forbidden shellquote() helper")
         if re.search(r"\bsystem\(\s*['\"`]", code_no_comments):
             errors.append(f"{path}: forbidden shell-string system() call (use argv array)")
+        if re.search(r"\[\s*['\"]nc['\"]\s*,", code_no_comments):
+            errors.append(f"{path}: forbidden 'nc' call (OpenWrt BusyBox nc lacks -z/-w; use rpc.tcpProbe)")
         # Guard against rpcd single-threaded self-deadlock (iwinfo/file/luci/luci-rpc/session live inside rpcd)
         if re.search(r"ubCall\(\s*['\"](iwinfo|file|luci|luci-rpc|session)['\"]\s*,\s*['\"]info['\"]", code_no_comments):
             errors.append(f"{path}: forbidden synchronous ubCall to in-process rpcd object (causes deadlock)")
