@@ -90,6 +90,29 @@ if ! uci -q get firewall.ts_to_wan >/dev/null 2>&1; then
   uci set firewall.ts_to_wan.src='tailscale'
   uci set firewall.ts_to_wan.dest='wan'
 fi
+
+if ! uci -q get firewall.wireguard >/dev/null 2>&1; then
+  uci set firewall.wireguard=zone
+  uci set firewall.wireguard.name='wireguard'
+  uci set firewall.wireguard.input='ACCEPT'
+  uci set firewall.wireguard.output='ACCEPT'
+  uci set firewall.wireguard.forward='ACCEPT'
+  uci set firewall.wireguard.masq='1'
+  uci set firewall.wireguard.mtu_fix='1'
+  uci add_list firewall.wireguard.device='wg+'
+fi
+
+if ! uci -q get firewall.lan_to_wg >/dev/null 2>&1; then
+  uci set firewall.lan_to_wg=forwarding
+  uci set firewall.lan_to_wg.src='lan'
+  uci set firewall.lan_to_wg.dest='wireguard'
+fi
+
+if ! uci -q get firewall.wg_to_lan >/dev/null 2>&1; then
+  uci set firewall.wg_to_lan=forwarding
+  uci set firewall.wg_to_lan.src='wireguard'
+  uci set firewall.wg_to_lan.dest='lan'
+fi
 uci commit firewall
 
 # DNS: balanced cache defaults + idempotent rebind allow for Tailscale MagicDNS & poa-srv.eu
@@ -99,7 +122,31 @@ uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
 uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
+mkdir -p /tmp/poa-dns
+chmod 755 /tmp/poa-dns
+if [ ! -f /tmp/poa-dns/split.servers ]; then
+  : > /tmp/poa-dns/split.servers
+  chmod 644 /tmp/poa-dns/split.servers
+fi
+[ -n "$(uci -q get dhcp.@dnsmasq[0].serversfile || echo "")" ] || \
+  uci set dhcp.@dnsmasq[0].serversfile='/tmp/poa-dns/split.servers'
+uci -q del_list dhcp.@dnsmasq[0].addnmount='/tmp/poa-dns' || true
+uci add_list dhcp.@dnsmasq[0].addnmount='/tmp/poa-dns'
 uci commit dhcp
+
+# Initialize poaui.split_dns if missing without clobbering existing poaui.smart/rf overrides
+[ -f /etc/config/poaui ] || : > /etc/config/poaui
+if ! uci -q get poaui.split_dns >/dev/null 2>&1; then
+  uci set poaui.split_dns=split_dns
+  uci set poaui.split_dns.enabled='1'
+  uci set poaui.split_dns.rov_domain='rov.poa-srv.eu'
+  uci set poaui.split_dns.rov_dns='10.10.50.11'
+  uci set poaui.split_dns.brato_domain='brato.poa-srv.eu'
+  uci set poaui.split_dns.brato_dns=''
+  uci set poaui.split_dns.ts_domain='tail75a8b2.ts.net'
+  uci set poaui.split_dns.ts_dns='100.100.100.100'
+  uci commit poaui
+fi
 
 # LuCI Bootstrap theme (tracked in config/diffconfig; no untracked Argon overlay)
 cur_theme="$(uci -q get luci.main.mediaurlbase || echo "")"
@@ -122,6 +169,7 @@ uci commit uhttpd
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
 [ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable || true
+[ -x /etc/init.d/poa-split-dns ] && /etc/init.d/poa-split-dns enable || true
 [ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true
 
 exit 0

@@ -26,6 +26,7 @@ jobs:
         run: |
           shellcheck -s sh \
             files/etc/init.d/tailscale \
+            files/etc/init.d/poa-split-dns \
             files/etc/uci-defaults/99-ar300m-ultimate \
             files/usr/lib/poa/control.sh \
             package/ar300m-guard/files/ar300m-guard.init \

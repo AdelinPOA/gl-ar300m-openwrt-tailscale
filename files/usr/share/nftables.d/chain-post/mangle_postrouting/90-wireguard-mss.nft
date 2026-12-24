@@ -1,0 +1,1 @@
+oifname "wg*" tcp flags syn / syn,fin,rst tcp option maxseg size 1381-65535 tcp option maxseg size set 1380 comment "!fw4: WireGuard egress MSS 1380"

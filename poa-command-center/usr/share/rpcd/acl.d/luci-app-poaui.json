@@ -13,8 +13,8 @@
 		},
 		"write": {
 			"ubus": {
-				"poa.guard": [ "probe_now", "set_override" ],
-				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "reboot" ],
+				"poa.guard": [ "probe_now", "set_override", "sync_dns" ],
+				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "split_dns_set", "reboot" ],
 				"luci.poaui-diag": [ "smart_detect" ],
 				"luci.fieldmode": [ "apply", "save_profile", "delete_profile" ],
 				"luci.repeater": [ "connect", "disconnect" ],

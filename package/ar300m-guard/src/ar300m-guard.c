@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -61,6 +62,9 @@
 #define DEFAULT_SMARTMODE_BIN  "/usr/sbin/smart-mode.sh"
 #define DEFAULT_CARRIER_FILE   "/sys/class/net/eth1/carrier"
 #define DEFAULT_ROUTE_FILE     "/proc/net/route"
+#define DEFAULT_SPLIT_DNS_FILE  "/tmp/poa-dns/split.servers"
+#define DEFAULT_DNSMASQ_PID_DIR "/var/run/dnsmasq"
+#define DEFAULT_DNSMASQ_INIT    "/etc/init.d/dnsmasq"
 
 #define CHECK_INTERVAL_SEC      5
 #define LOW_MEM_KB              12288
@@ -155,14 +159,33 @@ struct poa_state {
     int captive_portal;
     int ts_state;
     int ts_user_stopped;
+    int split_dns_enabled;
+    int split_dns_active;
+    int split_dns_rules;
+    char split_dns_reason[32];
     long mem_avail_kb;
     enum led_pattern led_pat;
     struct smart_state smart;
 };
 
+struct split_dns_cfg {
+    int enabled;
+    char rov_domain[128];
+    char rov_dns[32];
+    char brato_domain[128];
+    char brato_dns[32];
+    char ts_domain[128];
+    char ts_dns[32];
+};
+
 static struct poa_state g_state;
 static enum led_pattern g_last_applied_led = LED_PAT_COUNT;
+static char g_last_split_dns_buf[512];
+static bool g_split_dns_inited = false;
 static volatile sig_atomic_t g_running = 1;
+
+static void spawn_dnsmasq_init(bool need_restart);
+static void ensure_parent_dir(const char *path);
 
 static const char *cfg_path(const char *env_name, const char *def_val) {
     const char *v = getenv(env_name);
@@ -345,6 +368,262 @@ static bool read_smart_policy_off(void) {
 
 static int is_ts_user_stopped(void) {
     return access(cfg_path("POA_TS_STOP_FLAG", DEFAULT_TS_STOP_FLAG), F_OK) == 0 ? 1 : 0;
+}
+
+static bool is_valid_dns_domain(const char *s) {
+    if (!s) return false;
+    size_t len = strlen(s);
+    if (len < 1 || len > 120) return false;
+    if (s[0] == '.' || s[0] == '-' || s[len - 1] == '.' || s[len - 1] == '-') return false;
+    bool has_dot = false;
+    bool prev_dot = false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '.') {
+            if (prev_dot) return false;
+            has_dot = true;
+            prev_dot = true;
+        } else if (isalnum(c) || c == '-') {
+            prev_dot = false;
+        } else {
+            return false;
+        }
+    }
+    return has_dot;
+}
+
+static bool is_valid_ipv4_str(const char *s) {
+    if (!s || s[0] == '\0') return false;
+    struct in_addr a;
+    if (inet_pton(AF_INET, s, &a) != 1) return false;
+    uint32_t h = ntohl(a.s_addr);
+    return (h != 0U && h != 0xFFFFFFFFU);
+}
+
+static void read_split_dns_cfg(struct split_dns_cfg *cfg) {
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->enabled = 1;
+    copy_str(cfg->rov_domain, sizeof(cfg->rov_domain), "rov.poa-srv.eu");
+    copy_str(cfg->rov_dns, sizeof(cfg->rov_dns), "10.10.50.11");
+    copy_str(cfg->brato_domain, sizeof(cfg->brato_domain), "brato.poa-srv.eu");
+    cfg->brato_dns[0] = '\0';
+    copy_str(cfg->ts_domain, sizeof(cfg->ts_domain), "tail75a8b2.ts.net");
+    copy_str(cfg->ts_dns, sizeof(cfg->ts_dns), "100.100.100.100");
+
+    FILE *f = fopen(cfg_path("POA_POAUI_CFG", DEFAULT_POAUI_CFG), "r");
+    if (!f) return;
+
+    char line[256];
+    int in_sec = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '\0' || *p == '#') continue;
+
+        if (strncmp(p, "config ", 7) == 0) {
+            const char *t = p + 7;
+            while (*t && isspace((unsigned char)*t)) t++;
+            in_sec = (strncmp(t, "split_dns", 9) == 0 && (t[9] == '\0' || isspace((unsigned char)t[9])));
+            continue;
+        }
+        if (!in_sec || strncmp(p, "option ", 7) != 0) continue;
+
+        const char *k = p + 7;
+        while (*k && isspace((unsigned char)*k)) k++;
+        if (strncmp(k, "enabled", 7) == 0 && isspace((unsigned char)k[7])) {
+            char val[16];
+            strip_uci_value(val, sizeof(val), k + 7);
+            if (strcmp(val, "0") == 0 || strcasecmp(val, "false") == 0) cfg->enabled = 0;
+            else if (strcmp(val, "1") == 0 || strcasecmp(val, "true") == 0) cfg->enabled = 1;
+        } else if (strncmp(k, "rov_domain", 10) == 0 && isspace((unsigned char)k[10])) {
+            strip_uci_value(cfg->rov_domain, sizeof(cfg->rov_domain), k + 10);
+        } else if (strncmp(k, "rov_dns", 7) == 0 && isspace((unsigned char)k[7])) {
+            strip_uci_value(cfg->rov_dns, sizeof(cfg->rov_dns), k + 7);
+        } else if (strncmp(k, "brato_domain", 12) == 0 && isspace((unsigned char)k[12])) {
+            strip_uci_value(cfg->brato_domain, sizeof(cfg->brato_domain), k + 12);
+        } else if (strncmp(k, "brato_dns", 9) == 0 && isspace((unsigned char)k[9])) {
+            strip_uci_value(cfg->brato_dns, sizeof(cfg->brato_dns), k + 9);
+        } else if (strncmp(k, "ts_domain", 9) == 0 && isspace((unsigned char)k[9])) {
+            strip_uci_value(cfg->ts_domain, sizeof(cfg->ts_domain), k + 9);
+        } else if (strncmp(k, "ts_dns", 6) == 0 && isspace((unsigned char)k[6])) {
+            strip_uci_value(cfg->ts_dns, sizeof(cfg->ts_dns), k + 6);
+        }
+    }
+    fclose(f);
+}
+
+static bool compute_split_dns_desired(const struct poa_state *st, const struct split_dns_cfg *cfg,
+                                      const char **reason_out) {
+    if (!cfg->enabled) {
+        if (reason_out) *reason_out = "disabled";
+        return false;
+    }
+    if (st->transition_in_progress) {
+        if (reason_out) *reason_out = "transition";
+        return false;
+    }
+    if (is_ot_mode_str(st->mode)) {
+        if (reason_out) *reason_out = "ot_mode";
+        return false;
+    }
+    if (st->captive_portal) {
+        if (reason_out) *reason_out = "captive_portal";
+        return false;
+    }
+    if (st->ts_user_stopped || st->ts_state != 2) {
+        if (reason_out) *reason_out = "ts_stopped";
+        return false;
+    }
+    if (reason_out) *reason_out = "active";
+    return true;
+}
+
+static void build_split_dns_content(bool active, const struct split_dns_cfg *cfg,
+                                    char *buf, size_t buf_sz, int *rule_count_out) {
+    int count = 0;
+    size_t off = 0;
+    if (buf_sz > 0) buf[0] = '\0';
+
+    if (active) {
+        const char *doms[3] = { cfg->rov_domain, cfg->brato_domain, cfg->ts_domain };
+        const char *ips[3]  = { cfg->rov_dns,    cfg->brato_dns,    cfg->ts_dns };
+        for (int i = 0; i < 3; i++) {
+            if (is_valid_dns_domain(doms[i]) && is_valid_ipv4_str(ips[i])) {
+                int n = snprintf(buf + off, buf_sz - off, "server=/%s/%s\n", doms[i], ips[i]);
+                if (n > 0 && (size_t)n < buf_sz - off) {
+                    off += (size_t)n;
+                    count++;
+                }
+            }
+        }
+    }
+
+    if (count == 0) {
+        copy_str(buf, buf_sz, "# poa-split-dns inactive\n");
+    }
+    if (rule_count_out) *rule_count_out = count;
+}
+
+static void signal_dnsmasq_reload(bool need_restart) {
+    const char *nosig = getenv("POA_TEST_NO_SIGNAL");
+    if (nosig && strcmp(nosig, "1") == 0) return;
+
+    if (!need_restart) {
+        const char *pdir = cfg_path("POA_DNSMASQ_PID_DIR", DEFAULT_DNSMASQ_PID_DIR);
+        DIR *d = opendir(pdir);
+        int signaled = 0;
+        if (d) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL) {
+                size_t nl = strlen(ent->d_name);
+                if (strncmp(ent->d_name, "dnsmasq", 7) != 0 || nl < 11 ||
+                    strcmp(ent->d_name + nl - 4, ".pid") != 0) {
+                    continue;
+                }
+                char ppath[320];
+                if ((size_t)snprintf(ppath, sizeof(ppath), "%s/%s", pdir, ent->d_name) >= sizeof(ppath)) {
+                    continue;
+                }
+                FILE *pf = fopen(ppath, "r");
+                if (!pf) continue;
+                long pid_l = 0;
+                int ok = (fscanf(pf, "%ld", &pid_l) == 1);
+                fclose(pf);
+                if (!ok || pid_l <= 1) continue;
+
+                char cpath[64], comm[64];
+                snprintf(cpath, sizeof(cpath), "/proc/%ld/comm", pid_l);
+                FILE *cf = fopen(cpath, "r");
+                if (!cf) continue;
+                bool is_dnsmasq = (fgets(comm, sizeof(comm), cf) != NULL &&
+                                   strncmp(comm, "dnsmasq", 7) == 0);
+                fclose(cf);
+                if (is_dnsmasq && kill((pid_t)pid_l, SIGHUP) == 0) {
+                    signaled++;
+                }
+            }
+            closedir(d);
+        }
+        if (signaled > 0) return;
+    }
+
+    const char *init_bin = cfg_path("POA_DNSMASQ_INIT", DEFAULT_DNSMASQ_INIT);
+    if (access(init_bin, X_OK) == 0) {
+        spawn_dnsmasq_init(need_restart);
+    }
+}
+
+static bool write_file_inplace(const char *path, const char *buf, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    size_t written = 0;
+    while (written < len) {
+        ssize_t n = write(fd, buf + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        written += (size_t)n;
+    }
+    (void)fchmod(fd, 0644);
+    return close(fd) == 0;
+}
+
+static bool sync_split_dns(bool force_inactive) {
+    struct split_dns_cfg cfg;
+    read_split_dns_cfg(&cfg);
+
+    const char *reason = "inactive";
+    bool desired = false;
+    if (force_inactive) {
+        reason = "shutdown";
+    } else {
+        desired = compute_split_dns_desired(&g_state, &cfg, &reason);
+    }
+
+    char buf[512];
+    int rules = 0;
+    build_split_dns_content(desired, &cfg, buf, sizeof(buf), &rules);
+    bool active = (desired && rules > 0);
+    if (desired && rules == 0) reason = "no_rules";
+
+    bool state_changed = (g_state.split_dns_enabled != cfg.enabled ||
+                          g_state.split_dns_active != (active ? 1 : 0) ||
+                          g_state.split_dns_rules != rules ||
+                          strcmp(g_state.split_dns_reason, reason) != 0);
+
+    g_state.split_dns_enabled = cfg.enabled;
+    g_state.split_dns_active = active ? 1 : 0;
+    g_state.split_dns_rules = rules;
+    copy_str(g_state.split_dns_reason, sizeof(g_state.split_dns_reason), reason);
+
+    const char *path = cfg_path("POA_SPLIT_DNS_FILE", DEFAULT_SPLIT_DNS_FILE);
+    struct stat st;
+    bool existed = (stat(path, &st) == 0);
+
+    if (!g_split_dns_inited) {
+        g_last_split_dns_buf[0] = '\0';
+        if (existed) {
+            int rfd = open(path, O_RDONLY | O_CLOEXEC);
+            if (rfd >= 0) {
+                ssize_t n = read(rfd, g_last_split_dns_buf, sizeof(g_last_split_dns_buf) - 1);
+                if (n > 0) g_last_split_dns_buf[n] = '\0';
+                close(rfd);
+            }
+        }
+        g_split_dns_inited = true;
+    }
+
+    if (!existed || strcmp(g_last_split_dns_buf, buf) != 0) {
+        ensure_parent_dir(path);
+        if (write_file_inplace(path, buf, strlen(buf))) {
+            copy_str(g_last_split_dns_buf, sizeof(g_last_split_dns_buf), buf);
+            signal_dnsmasq_reload(!existed);
+            return true;
+        }
+    }
+    return state_changed;
 }
 
 static int read_eth1_carrier(void) {
@@ -566,6 +845,10 @@ static int write_state_json_atomic(const struct poa_state *st) {
     fprintf(f, "  \"captive_portal\": %s,\n", st->captive_portal ? "true" : "false");
     fprintf(f, "  \"ts_state\": %d,\n", st->ts_state);
     fprintf(f, "  \"ts_user_stopped\": %s,\n", st->ts_user_stopped ? "true" : "false");
+    fprintf(f, "  \"split_dns_enabled\": %s,\n", st->split_dns_enabled ? "true" : "false");
+    fprintf(f, "  \"split_dns_active\": %s,\n", st->split_dns_active ? "true" : "false");
+    fprintf(f, "  \"split_dns_rules\": %d,\n", st->split_dns_rules);
+    fputs("  \"split_dns_reason\": ", f); json_write_str(f, st->split_dns_reason); fputs(",\n", f);
     fprintf(f, "  \"mem_avail_kb\": %ld,\n", st->mem_avail_kb);
     fputs("  \"led_pattern\": ", f); json_write_str(f, sp->name); fputs(",\n", f);
     fputs("  \"led_trigger\": ", f); json_write_str(f, sp->trigger); fputs(",\n", f);
@@ -642,6 +925,8 @@ static void init_state(void) {
     g_state.wan_up = check_wan_default_route();
     g_state.ts_state = check_tailscale_iface();
     g_state.ts_user_stopped = is_ts_user_stopped();
+    g_state.split_dns_enabled = 1;
+    copy_str(g_state.split_dns_reason, sizeof(g_state.split_dns_reason), "ts_stopped");
     g_state.mem_avail_kb = get_mem_available_kb();
     g_state.updated_at = (int64_t)time(NULL);
     g_state.uptime_monotonic = monotonic_sec();
@@ -791,6 +1076,103 @@ static int run_self_test(void) {
     CHECK(read_smart_policy_off() == false, "policy 'auto' not off");
     (void)unlink(tmp_poaui);
 
+    /* Split-DNS validators, decision matrix, content builder, and in-place inode write */
+    CHECK(is_valid_dns_domain("rov.poa-srv.eu") == true, "valid rov domain");
+    CHECK(is_valid_dns_domain("tail75a8b2.ts.net") == true, "valid ts domain");
+    CHECK(is_valid_dns_domain("bad/domain") == false, "reject slash in domain");
+    CHECK(is_valid_dns_domain("a..b.eu") == false, "reject double dot domain");
+    CHECK(is_valid_dns_domain("-bad.com") == false, "reject leading dash domain");
+    CHECK(is_valid_dns_domain("nodot") == false, "reject domain without dot");
+    CHECK(is_valid_dns_domain("a b.com") == false, "reject whitespace in domain");
+
+    CHECK(is_valid_ipv4_str("10.10.50.11") == true, "valid rov dns ip");
+    CHECK(is_valid_ipv4_str("100.100.100.100") == true, "valid magicdns ip");
+    CHECK(is_valid_ipv4_str("0.0.0.0") == false, "reject 0.0.0.0");
+    CHECK(is_valid_ipv4_str("255.255.255.255") == false, "reject 255.255.255.255");
+    CHECK(is_valid_ipv4_str("999.1.1.1") == false, "reject 999.1.1.1");
+    CHECK(is_valid_ipv4_str("10.10.50.11\n") == false, "reject trailing newline ip");
+
+    struct split_dns_cfg scfg;
+    memset(&scfg, 0, sizeof(scfg));
+    scfg.enabled = 1;
+    copy_str(scfg.rov_domain, sizeof(scfg.rov_domain), "rov.poa-srv.eu");
+    copy_str(scfg.rov_dns, sizeof(scfg.rov_dns), "10.10.50.11");
+    copy_str(scfg.brato_domain, sizeof(scfg.brato_domain), "brato.poa-srv.eu");
+    scfg.brato_dns[0] = '\0';
+    copy_str(scfg.ts_domain, sizeof(scfg.ts_domain), "tail75a8b2.ts.net");
+    copy_str(scfg.ts_dns, sizeof(scfg.ts_dns), "100.100.100.100");
+
+    struct poa_state sst;
+    memset(&sst, 0, sizeof(sst));
+    copy_str(sst.mode, sizeof(sst.mode), "travel");
+    sst.ts_state = 2;
+    const char *sreason = "";
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == true && strcmp(sreason, "active") == 0, "split-dns active when travel+ts up");
+    sst.ts_state = 1;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when ts_state=1");
+    sst.ts_state = 0;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when ts_state=0");
+    sst.ts_state = 2;
+    sst.ts_user_stopped = 1;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when ts_user_stopped");
+    sst.ts_user_stopped = 0;
+    sst.captive_portal = 1;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when captive portal");
+    sst.captive_portal = 0;
+    sst.transition_in_progress = 1;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off during transition");
+    sst.transition_in_progress = 0;
+    copy_str(sst.mode, sizeof(sst.mode), "krones_machine");
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off on krones_machine");
+    copy_str(sst.mode, sizeof(sst.mode), "krones_line");
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off on krones_line");
+    copy_str(sst.mode, sizeof(sst.mode), "krones_l2");
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off on krones_l2");
+    copy_str(sst.mode, sizeof(sst.mode), "travel");
+    scfg.enabled = 0;
+    CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when disabled");
+    scfg.enabled = 1;
+
+    char sbuf[512];
+    int srules = 0;
+    build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
+    CHECK(srules == 2 && strstr(sbuf, "server=/rov.poa-srv.eu/10.10.50.11\n") != NULL &&
+          strstr(sbuf, "server=/tail75a8b2.ts.net/100.100.100.100\n") != NULL, "split-dns builds 2 rules without brato_dns");
+    copy_str(scfg.brato_dns, sizeof(scfg.brato_dns), "10.12.50.11");
+    build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
+    CHECK(srules == 3 && strstr(sbuf, "server=/brato.poa-srv.eu/10.12.50.11\n") != NULL, "split-dns builds 3 rules with brato_dns");
+    build_split_dns_content(false, &scfg, sbuf, sizeof(sbuf), &srules);
+    CHECK(srules == 0 && strcmp(sbuf, "# poa-split-dns inactive\n") == 0, "split-dns inactive header");
+
+    char tmp_sdns[128], tmp_sdns_cfg[128];
+    snprintf(tmp_sdns, sizeof(tmp_sdns), "/tmp/poa-selftest-split-%ld.servers", (long)getpid());
+    snprintf(tmp_sdns_cfg, sizeof(tmp_sdns_cfg), "/tmp/poa-selftest-poaui-dns-%ld", (long)getpid());
+    setenv("POA_TEST_NO_SIGNAL", "1", 1);
+    setenv("POA_SPLIT_DNS_FILE", tmp_sdns, 1);
+    setenv("POA_POAUI_CFG", tmp_sdns_cfg, 1);
+    pf = fopen(tmp_sdns_cfg, "w");
+    if (pf) {
+        fputs("config split_dns 'split_dns'\n"
+              "\toption enabled '1'\n"
+              "\toption rov_domain 'rov.poa-srv.eu'\n"
+              "\toption rov_dns '10.10.50.11'\n"
+              "\toption brato_domain 'brato.poa-srv.eu'\n"
+              "\toption brato_dns '10.12.50.11'\n"
+              "\toption ts_domain 'tail75a8b2.ts.net'\n"
+              "\toption ts_dns '100.100.100.100'\n", pf);
+        fclose(pf);
+    }
+    g_split_dns_inited = false;
+    g_state = sst;
+    CHECK(sync_split_dns(false) == true && g_state.split_dns_active == 1 && g_state.split_dns_rules == 3, "sync_split_dns activates 3 rules");
+    struct stat st1, st2;
+    CHECK(stat(tmp_sdns, &st1) == 0, "split-dns file created");
+    copy_str(g_state.mode, sizeof(g_state.mode), "krones_machine");
+    CHECK(sync_split_dns(false) == true && g_state.split_dns_active == 0 && strcmp(g_state.split_dns_reason, "ot_mode") == 0, "sync_split_dns clears on ot_mode");
+    CHECK(stat(tmp_sdns, &st2) == 0 && st1.st_ino == st2.st_ino, "split-dns writes in-place preserving inode");
+    (void)unlink(tmp_sdns);
+    (void)unlink(tmp_sdns_cfg);
+
     FILE *f = fopen(tmp_state, "r");
     CHECK(f != NULL, "state JSON readable");
     if (f) {
@@ -835,6 +1217,7 @@ static struct uloop_fd g_probe_ufd;
 static struct uloop_process g_btn_proc;
 static struct uloop_process g_detect_proc;
 static struct uloop_process g_ts_proc;
+static struct uloop_process g_dns_proc;
 
 static enum probe_stage g_probe_stage = PROBE_IDLE;
 static char g_probe_buf[1024];
@@ -848,6 +1231,7 @@ static bool g_btn_pending = false;
 static bool g_detect_proc_running = false;
 static bool g_detect_pending = false;
 static bool g_ts_proc_running = false;
+static bool g_dns_proc_running = false;
 
 static int g_ts_missing_streak = 0;
 static int64_t g_last_ts_restart = 0;
@@ -913,10 +1297,11 @@ static void probe_finish(int inet_ok, int captive) {
 
     int64_t now = monotonic_sec();
     sync_led(now);
+    bool dns_changed = sync_split_dns(false);
 
     if (prev_inet != g_state.internet_ok || prev_captive != g_state.captive_portal ||
         prev_ts != g_state.ts_state || prev_stopped != g_state.ts_user_stopped ||
-        prev_led != g_state.led_pat) {
+        prev_led != g_state.led_pat || dns_changed) {
         persist_state();
     }
 
@@ -1099,6 +1484,25 @@ static void on_ts_proc_exit(struct uloop_process *p, int ret) {
     g_ts_proc_running = false;
 }
 
+static void on_dns_proc_exit(struct uloop_process *p, int ret) {
+    (void)p;
+    (void)ret;
+    g_dns_proc_running = false;
+}
+
+static void spawn_dnsmasq_init(bool need_restart) {
+    if (g_dns_proc_running) return;
+    const char *init_bin = cfg_path("POA_DNSMASQ_INIT", DEFAULT_DNSMASQ_INIT);
+    const char *verb = need_restart ? "restart" : "reload";
+    char *argv[] = { (char *)init_bin, (char *)verb, NULL };
+    pid_t pid = spawn_cmd(init_bin, argv, NULL, NULL);
+    if (pid > 0) {
+        g_dns_proc.pid = pid;
+        g_dns_proc_running = true;
+        uloop_process_add(&g_dns_proc);
+    }
+}
+
 static void on_detect_proc_exit(struct uloop_process *p, int ret) {
     (void)p;
     (void)ret;
@@ -1235,10 +1639,11 @@ static void run_watchdog_and_led(void) {
     }
 
     sync_led(now);
+    bool dns_changed = sync_split_dns(false);
 
     if (prev_carrier != g_state.eth1_carrier || prev_wan != g_state.wan_up ||
         prev_ts != g_state.ts_state || prev_stopped != g_state.ts_user_stopped ||
-        prev_led != g_state.led_pat) {
+        prev_led != g_state.led_pat || dns_changed) {
         persist_state();
     }
 
@@ -1283,6 +1688,10 @@ static int handle_status(struct ubus_context *ctx, struct ubus_object *obj,
     blobmsg_add_u8(&g_bb, "captive_portal", (uint8_t)(g_state.captive_portal ? 1 : 0));
     blobmsg_add_u32(&g_bb, "ts_state", (uint32_t)g_state.ts_state);
     blobmsg_add_u8(&g_bb, "ts_user_stopped", (uint8_t)(g_state.ts_user_stopped ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "split_dns_enabled", (uint8_t)(g_state.split_dns_enabled ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "split_dns_active", (uint8_t)(g_state.split_dns_active ? 1 : 0));
+    blobmsg_add_u32(&g_bb, "split_dns_rules", (uint32_t)g_state.split_dns_rules);
+    blobmsg_add_string(&g_bb, "split_dns_reason", g_state.split_dns_reason);
     blobmsg_add_u64(&g_bb, "mem_avail_kb", (uint64_t)(g_state.mem_avail_kb > 0 ? g_state.mem_avail_kb : 0));
     blobmsg_add_string(&g_bb, "led_pattern", sp->name);
     blobmsg_add_string(&g_bb, "led_trigger", sp->trigger);
@@ -1363,6 +1772,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         g_state.transition_started_mono = now;
         copy_str(g_state.transition_target, sizeof(g_state.transition_target), mode);
         sync_led(now);
+        (void)sync_split_dns(false);
         persist_state();
     } else if (strcmp(phase, "commit") == 0) {
         g_state.transition_in_progress = 0;
@@ -1383,6 +1793,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         }
         g_state.epoch++;
         sync_led(now);
+        (void)sync_split_dns(false);
         persist_state();
         emit_state_changed("transition_commit");
         if (!is_ot_mode_str(g_state.mode)) start_probe();
@@ -1406,6 +1817,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         }
         g_state.epoch++;
         sync_led(now);
+        (void)sync_split_dns(false);
         persist_state();
         emit_state_changed("transition_abort");
     } else {
@@ -1642,6 +2054,27 @@ static int handle_set_override(struct ubus_context *ctx, struct ubus_object *obj
     return UBUS_STATUS_OK;
 }
 
+static int handle_sync_dns(struct ubus_context *ctx, struct ubus_object *obj,
+                           struct ubus_request_data *req, const char *method,
+                           struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    (void)msg;
+    g_state.ts_state = check_tailscale_iface();
+    g_state.ts_user_stopped = is_ts_user_stopped();
+    (void)sync_split_dns(false);
+    persist_state();
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u8(&g_bb, "split_dns_enabled", (uint8_t)(g_state.split_dns_enabled ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "split_dns_active", (uint8_t)(g_state.split_dns_active ? 1 : 0));
+    blobmsg_add_u32(&g_bb, "split_dns_rules", (uint32_t)g_state.split_dns_rules);
+    blobmsg_add_string(&g_bb, "split_dns_reason", g_state.split_dns_reason);
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
 static const struct ubus_method g_guard_methods[] = {
     UBUS_METHOD_NOARG("status",            handle_status),
     UBUS_METHOD("notify_transition",       handle_notify_transition, g_notify_policy),
@@ -1650,6 +2083,7 @@ static const struct ubus_method g_guard_methods[] = {
     UBUS_METHOD("request_detect",          handle_request_detect,    g_detect_policy),
     UBUS_METHOD_NOARG("probe_now",         handle_probe_now),
     UBUS_METHOD("set_override",            handle_set_override,      g_override_policy),
+    UBUS_METHOD_NOARG("sync_dns",          handle_sync_dns),
 };
 
 static struct ubus_object_type g_guard_obj_type =
@@ -1686,6 +2120,7 @@ static int run_daemon(void) {
 
     init_state();
     sync_led(g_state.uptime_monotonic);
+    (void)sync_split_dns(false);
     persist_state();
 
     uloop_init();
@@ -1699,6 +2134,7 @@ static int run_daemon(void) {
     g_btn_proc.cb = on_btn_proc_exit;
     g_detect_proc.cb = on_detect_proc_exit;
     g_ts_proc.cb = on_ts_proc_exit;
+    g_dns_proc.cb = on_dns_proc_exit;
 
     g_ubus.path = NULL;
     g_ubus.cb = on_ubus_connect;
@@ -1722,11 +2158,23 @@ static int run_daemon(void) {
 
     g_state.led_pat = LED_PAT_OFF;
     apply_led_pattern(LED_PAT_OFF);
+    (void)sync_split_dns(true);
     persist_state();
     return 0;
 }
 
 #else /* !AR300M_USE_UBUS */
+
+static void spawn_dnsmasq_init(bool need_restart) {
+    const char *init_bin = cfg_path("POA_DNSMASQ_INIT", DEFAULT_DNSMASQ_INIT);
+    const char *verb = need_restart ? "restart" : "reload";
+    char *argv[] = { (char *)init_bin, (char *)verb, NULL };
+    pid_t pid = spawn_cmd(init_bin, argv, NULL, NULL);
+    if (pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+}
 
 static int probe_tcp_blocking(const char *ip, uint16_t port, int timeout_ms) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1822,6 +2270,7 @@ static int run_daemon(void) {
     signal(SIGPIPE, SIG_IGN);
 
     init_state();
+    (void)sync_split_dns(false);
 
     int ts_missing_streak = 0;
     int64_t last_ts_restart = 0;
@@ -1879,6 +2328,7 @@ static int run_daemon(void) {
         }
 
         sync_led(now);
+        (void)sync_split_dns(false);
         g_state.updated_at = (int64_t)time(NULL);
         g_state.uptime_monotonic = now;
         (void)write_state_json_atomic(&g_state);
@@ -1890,6 +2340,7 @@ static int run_daemon(void) {
 
     g_state.led_pat = LED_PAT_OFF;
     apply_led_pattern(LED_PAT_OFF);
+    (void)sync_split_dns(true);
     g_state.updated_at = (int64_t)time(NULL);
     g_state.uptime_monotonic = monotonic_sec();
     (void)write_state_json_atomic(&g_state);

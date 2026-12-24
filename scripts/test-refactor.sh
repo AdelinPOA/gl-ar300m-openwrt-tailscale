@@ -168,6 +168,7 @@ fi
 # 2. Check executable bits on init/sbin/rpcd/button/script files
 for f in \
   files/etc/init.d/tailscale \
+  files/etc/init.d/poa-split-dns \
   files/etc/uci-defaults/99-ar300m-ultimate \
   package/ar300m-guard/files/ar300m-guard.init \
   luci-app-fieldmode/etc/rc.button/BTN_0 \
@@ -225,6 +226,7 @@ done
 # 6. BusyBox ash syntax + mocked functional security/regression tests in Alpine container
 SH_FILES=(
   files/etc/init.d/tailscale
+  files/etc/init.d/poa-split-dns
   files/etc/uci-defaults/99-ar300m-ultimate
   files/usr/lib/poa/control.sh
   package/ar300m-guard/files/ar300m-guard.init
@@ -588,6 +590,12 @@ EOF
   [ "$(uci get system.@system[0].zram_comp_algo)" = "lzo-rle" ] || { echo "FAIL: lz4 not migrated to lzo-rle"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.8.1" ] || { echo "FAIL: fresh LAN IP not set to 192.168.8.1"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "6" ] || { echo "FAIL: max_requests not raised to 6"; exit 1; }
+  [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/tmp/poa-dns/split.servers" ] || { echo "FAIL: split.servers not set"; exit 1; }
+  [ "$(uci get poaui.split_dns.enabled)" = "1" ] || { echo "FAIL: poaui.split_dns.enabled not initialized"; exit 1; }
+  [ "$(uci get poaui.split_dns.rov_dns)" = "10.10.50.11" ] || { echo "FAIL: poaui.split_dns.rov_dns not initialized"; exit 1; }
+  [ "$(uci get firewall.wireguard.mtu_fix)" = "1" ] || { echo "FAIL: firewall.wireguard.mtu_fix not set"; exit 1; }
+  [ "$(uci get firewall.wireguard.masq)" = "1" ] || { echo "FAIL: firewall.wireguard.masq not set"; exit 1; }
+  [ "$(uci get firewall.lan_to_wg.dest)" = "wireguard" ] || { echo "FAIL: firewall.lan_to_wg not set"; exit 1; }
   # Now simulate config-preserving sysupgrade with custom user overrides + WireGuard wg0
   printf "Krones-Field-07" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "192.168.50.1" > /tmp/mockdb/uci/network_lan_ipaddr
@@ -595,12 +603,18 @@ EOF
   printf "wireguard" > /tmp/mockdb/uci/network_wg0_proto
   printf "12" > /tmp/mockdb/uci/uhttpd_main_max_requests
   printf "0" > /tmp/mockdb/uci/uhttpd_main_redirect_https
+  printf "/etc/custom.servers" > /tmp/mockdb/uci/dhcp_@dnsmasq[0]_serversfile
+  printf "10.12.50.11" > /tmp/mockdb/uci/poaui_split_dns_brato_dns
+  printf "0" > /tmp/mockdb/uci/firewall_wireguard_masq
   sh /repo/files/etc/uci-defaults/99-ar300m-ultimate
   [ "$(uci get system.@system[0].hostname)" = "Krones-Field-07" ] || { echo "FAIL: custom hostname clobbered!"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.50.1" ] || { echo "FAIL: custom LAN IP clobbered!"; exit 1; }
   [ "$(uci get network.wg0.proto)" = "wireguard" ] || { echo "FAIL: WireGuard wg0 config clobbered!"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
   [ "$(uci get uhttpd.main.redirect_https)" = "0" ] || { echo "FAIL: custom redirect_https clobbered!"; exit 1; }
+  [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }
+  [ "$(uci get poaui.split_dns.brato_dns)" = "10.12.50.11" ] || { echo "FAIL: custom brato_dns clobbered!"; exit 1; }
+  [ "$(uci get firewall.wireguard.masq)" = "0" ] || { echo "FAIL: custom firewall.wireguard.masq clobbered!"; exit 1; }
   echo "[PASS] 99-ar300m-ultimate initializes stock defaults and preserves user sysupgrade overrides"
 ' sh "${SH_FILES[@]}"; then
   :
@@ -937,9 +951,17 @@ writefile('/tmp/ucmock/uci.json', sprintf('%J', {
 	},
 	poaui: {
 		smart: { '.type': 'smart', policy: 'auto', revert_unplug: '1' },
-		rf: { '.type': 'rf', turbo: '0' }
+		rf: { '.type': 'rf', turbo: '0' },
+		split_dns: { '.type': 'split_dns', enabled: '1', rov_domain: 'rov.poa-srv.eu', rov_dns: '10.10.50.11', brato_domain: 'brato.poa-srv.eu', brato_dns: '', ts_domain: 'tail75a8b2.ts.net', ts_dns: '100.100.100.100' }
+	},
+	firewall: {
+		wireguard: { '.type': 'zone', name: 'wireguard', mtu_fix: '1', masq: '1' }
+	},
+	network: {
+		wg0: { '.type': 'interface', proto: 'wireguard' }
 	}
 }));
+writefile('/tmp/ucmock/wg.dump', sprintf('wg0\tSUPER_SECRET_PRIVKEY\tPUBKEY_IFACE\t51820\toff\nwg0\tPUBKEY_PEER\tSUPER_SECRET_PSK\t79.118.113.18:13231\t10.0.0.0/24,10.10.10.0/24\t%d\t1024\t2048\t25\n', time() - 10));
 writefile('/tmp/ucmock/carrier', '0\n');
 writefile('/tmp/ucmock/calls.log', '');
 
@@ -1040,10 +1062,19 @@ const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
 assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
 assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
 
-// 6. luci.poaui tests
+// 6. luci.poaui tests (including zero-secret WireGuard dump parser & Split-DNS RPC)
 const poa = allPlugins['luci.poaui'];
 const ov = poa.overview.call({ args: {} });
 assert(ov.sta_ssid == 'Hotel "VIP" 2.4G' && ov.wifi_noise == '-94' && ov.led_pattern == 'ts_up', 'poaui.overview telemetry mismatch: ' + sprintf('%J', ov));
+assert(ov.wg_status && ov.wg_status.connected === true && ov.wg_status.mss_clamp === 1380 && ov.wg_status.zone_ready === true, 'wg_status mismatch: ' + sprintf('%J', ov.wg_status));
+const ovJson = sprintf('%J', ov);
+assert(index(ovJson, 'SUPER_SECRET_PRIVKEY') < 0 && index(ovJson, 'SUPER_SECRET_PSK') < 0, 'WireGuard secret leaked in overview JSON!');
+assert(index(ovJson, '79.118.113.18:13231') >= 0, 'WireGuard peer endpoint missing from overview JSON');
+assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu/1.2.3.4', rov_dns: '10.10.50.11' } }).rc == 1, 'split_dns_set accepted malicious domain');
+assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu', rov_dns: '999.1.1.1' } }).rc == 1, 'split_dns_set accepted invalid IP');
+const sdOk = poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu', rov_dns: '10.10.50.11', brato_domain: 'brato.poa-srv.eu', brato_dns: '10.12.50.11', ts_domain: 'tail75a8b2.ts.net', ts_dns: '100.100.100.100' } });
+assert(sdOk.rc == 0 && sdOk.split_dns.brato_dns == '10.12.50.11', 'split_dns_set failed on valid update');
+assert(poa.overview.call({ args: {} }).split_dns.brato_dns == '10.12.50.11', 'overview did not reflect updated brato_dns');
 assert(poa.ap_set.call({ args: { ssid: 'bad\x01name' } }).rc == 1, 'ap_set accepted control char SSID');
 assert(poa.ap_set.call({ args: { channel: '6' } }).rc == 0, 'ap_set partial channel update failed');
 assert(poa.smart_config.call({ args: { policy: 'suggest', revert_unplug: false } }).rc == 0, 'smart_config failed');
@@ -1083,6 +1114,7 @@ POA_TS_INIT=/uctest/mockbin/ts-init \
 POA_TS_SOCK=/tmp/ucmock/nonexistent.sock \
 POA_TS_STOP_FLAG=/tmp/ucmock/ts_user_stopped \
 POA_CONTROL_LOCK=/var/lock/poa-control.lock \
+POA_WG_DUMP_FILE=/tmp/ucmock/wg.dump \
   ucode /uctest/test-plugins.uc
 
 # Tier-1 flock contention test for ucode luci.fieldmode.save_profile
@@ -1390,6 +1422,9 @@ if ./scripts/stage-rootfs-files.sh "$STAGE_TMP" >/dev/null; then
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.fieldmode" ] && \
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.repeater" ] && \
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.tailscale" ] && \
+       [ -x "$STAGE_TMP/etc/init.d/poa-split-dns" ] && \
+       [ -f "$STAGE_TMP/usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft" ] && \
+       [ -f "$STAGE_TMP/usr/share/nftables.d/chain-post/mangle_postrouting/90-wireguard-mss.nft" ] && \
        [ -f "$STAGE_TMP/usr/lib/poa/control.sh" ] && \
        [ -f "$STAGE_TMP/lib/upgrade/keep.d/tailscale" ] && \
        [ -f "$STAGE_TMP/lib/upgrade/keep.d/poa-control" ]; then

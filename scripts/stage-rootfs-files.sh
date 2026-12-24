@@ -81,7 +81,7 @@ for d in etc/init.d etc/uci-defaults etc/rc.button usr/sbin usr/libexec/rpcd; do
 	fi
 done
 
-for d in usr/lib/poa usr/share/ucode usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
+for d in usr/lib/poa usr/share/ucode usr/share/nftables.d usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
 	if [ -d "${DEST}/${d}" ]; then
 		find "${DEST}/${d}" -type f -exec chmod 0644 {} +
 	fi
@@ -123,6 +123,17 @@ for ucmod in \
 	usr/share/rpcd/ucode/luci.tailscale; do
 	if [ ! -f "${DEST}/${ucmod}" ]; then
 		echo "ERROR: Missing required ucode module: ${ucmod}" >&2
+		exit 1
+	fi
+done
+
+# Verify Split-DNS boot init and WireGuard MSS nftables drop-ins exist
+for req in \
+	etc/init.d/poa-split-dns \
+	usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft \
+	usr/share/nftables.d/chain-post/mangle_postrouting/90-wireguard-mss.nft; do
+	if [ ! -f "${DEST}/${req}" ]; then
+		echo "ERROR: Missing required homelab integration file: ${req}" >&2
 		exit 1
 	fi
 done

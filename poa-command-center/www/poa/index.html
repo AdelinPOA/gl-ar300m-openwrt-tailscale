@@ -773,16 +773,42 @@
           <div class="card">
             <div class="card-head">
               <h3>Kernel WireGuard</h3>
-              <span class="badge blue">In-Kernel MIPS</span>
+              <span id="wg-badge" class="badge blue">Standby</span>
             </div>
-            <p class="muted sm" style="margin-bottom:12px;">Zero-copy kernel WireGuard (45–65 Mbps on QCA9533, &lt;1 MB RAM) for high-throughput tunnels to Site 1 MikroTik.</p>
+            <p class="muted sm" style="margin-bottom:12px;">Break-glass backup to MikroTik <code>WG-Mikrotik-Rov</code> (<code>10.0.0.x</code> · UDP <code>13231</code> · MTU <code>1420</code>). Keys live only on this router and persist via <code>keep.d</code>.</p>
             <div class="kv-list" style="margin-bottom:14px;">
-              <div><span class="muted">Kernel Module</span><span class="badge green">Loaded</span></div>
+              <div><span class="muted">Firewall Zone / MSS</span><code id="wg-zone">—</code></div>
               <div><span class="muted">Active Interfaces</span><code id="wg-list">none</code></div>
+              <div><span class="muted">Break-Glass Peer</span><span id="wg-peer" class="mono sm">—</span></div>
+              <div><span class="muted">Last Handshake / Traffic</span><span id="wg-hs" class="mono sm">—</span></div>
               <div><span class="muted">Tunnel Traffic (TS)</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
             </div>
             <a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Configure WireGuard in LuCI ↗</a>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Dynamic Split-DNS &amp; MagicDNS</h3>
+            <span id="sdns-badge" class="badge gray">—</span>
+          </div>
+          <div id="sdns-summary" class="mono sm muted" style="margin-bottom:10px;">—</div>
+          <label class="toggle-row" style="margin-bottom:12px;">
+            <input id="sdns-enabled" type="checkbox">
+            <span>Auto-forward Homelab &amp; MagicDNS when Tailscale is up (paused on OT / Captive Portal)</span>
+          </label>
+          <div class="form-grid">
+            <div class="field"><label>Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.poa-srv.eu"></div>
+            <div class="field"><label>Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.10.50.11"></div>
+            <div class="field"><label>Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.poa-srv.eu"></div>
+            <div class="field"><label>Site 2 DNS IP</label><input id="sdns-brato-dns" type="text" class="mono" placeholder="optional, e.g. 10.12.50.11"></div>
+            <div class="field"><label>MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="tail75a8b2.ts.net"></div>
+            <div class="field"><label>MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
+          </div>
+          <div class="btn-row" style="margin-top:12px;">
+            <button id="sdns-save-btn" class="btn primary">Save &amp; Sync DNS</button>
+          </div>
+          <div id="sdns-msg" class="action-banner hidden" aria-live="polite"></div>
         </div>
 
         <div class="card">

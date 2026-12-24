@@ -548,8 +548,66 @@ function renderOverviewMetrics(ov) {
   $('bar-flash').style.width = flPct + '%';
 
   $('ov-uptime').textContent = 'Uptime ' + fmtUptime(ov.uptime_sec || 0) + ' • Load ' + (ov.load || '—');
-  $('wg-list').textContent = (ov.wg_ifaces || '').trim() || 'none';
+  const wgs = ov.wg_status || {};
+  const wgIfs = wgs.interfaces || [];
+  const wgNames = (ov.wg_ifaces || '').trim() || wgIfs.map(i => i.name).join(' ') || 'none';
+  $('wg-list').textContent = wgNames;
+  $('wg-zone').textContent = wgs.zone_ready ? `Ready (MSS ${wgs.mss_clamp || 1380})` : 'Zone missing';
+  let firstPeer = null;
+  let totalWgRx = 0, totalWgTx = 0;
+  wgIfs.forEach(ifc => {
+    totalWgRx += Number(ifc.rx_bytes || 0);
+    totalWgTx += Number(ifc.tx_bytes || 0);
+    (ifc.peers || []).forEach(p => { if (!firstPeer || p.connected) firstPeer = p; });
+  });
+  if (wgs.connected) {
+    $('wg-badge').textContent = 'Connected';
+    $('wg-badge').className = 'badge green';
+  } else if ((wgs.configured_count || 0) > 0) {
+    $('wg-badge').textContent = 'Configured';
+    $('wg-badge').className = 'badge amber';
+  } else {
+    $('wg-badge').textContent = 'Standby';
+    $('wg-badge').className = 'badge blue';
+  }
+  $('wg-peer').textContent = firstPeer
+    ? `${firstPeer.endpoint || 'listening'} (${firstPeer.allowed_ips || '—'})`
+    : 'Not configured';
+  $('wg-hs').textContent = firstPeer
+    ? ((firstPeer.handshake_age_sec >= 0 ? `${firstPeer.handshake_age_sec}s ago` : 'No handshake') + ` • ↓${fmtBytes(totalWgRx)} ↑${fmtBytes(totalWgTx)}`)
+    : '—';
   $('vpn-ts-bytes').textContent = `↓ ${fmtBytes(ov.ts_rx_bytes)} / ↑ ${fmtBytes(ov.ts_tx_bytes)}`;
+
+  const sd = ov.split_dns;
+  if (sd) {
+    const sdActive = !!sd.active;
+    const sdBadge = $('sdns-badge');
+    if (sdActive) {
+      sdBadge.textContent = `Active (${sd.rules_count || 0} rules)`;
+      sdBadge.className = 'badge green';
+    } else if (!sd.enabled) {
+      sdBadge.textContent = 'Disabled';
+      sdBadge.className = 'badge gray';
+    } else {
+      sdBadge.textContent = 'Paused (' + (sd.reason || 'idle') + ')';
+      sdBadge.className = 'badge amber';
+    }
+    const activeSummary = [];
+    if (sd.rov_domain && sd.rov_dns) activeSummary.push(`${sd.rov_domain} -> ${sd.rov_dns}`);
+    if (sd.brato_domain && sd.brato_dns) activeSummary.push(`${sd.brato_domain} -> ${sd.brato_dns}`);
+    if (sd.ts_domain && sd.ts_dns) activeSummary.push(`${sd.ts_domain} -> ${sd.ts_dns}`);
+    $('sdns-summary').textContent = activeSummary.length ? activeSummary.join(' • ') : 'No forwarding rules configured';
+    if (!window._sdnsInit) {
+      $('sdns-enabled').checked = sd.enabled !== false;
+      $('sdns-rov-domain').value = sd.rov_domain || 'rov.poa-srv.eu';
+      $('sdns-rov-dns').value = sd.rov_dns || '';
+      $('sdns-brato-domain').value = sd.brato_domain || 'brato.poa-srv.eu';
+      $('sdns-brato-dns').value = sd.brato_dns || '';
+      $('sdns-ts-domain').value = sd.ts_domain || 'tail75a8b2.ts.net';
+      $('sdns-ts-dns').value = sd.ts_dns || '';
+      window._sdnsInit = true;
+    }
+  }
 
   // Update topbar Smart pill & Overview advisory banner from overview
   const sp = ov.smart_policy || 'auto';
@@ -1137,6 +1195,43 @@ async function applyTailscaleWithExit(nextExit) {
 
 // Actions
 $('refresh-btn').onclick = () => { refreshFast(); refreshSecondary(); toast('Telemetry refreshed', 'success', 2000); };
+$('sdns-save-btn').onclick = async () => {
+  const btn = $('sdns-save-btn');
+  const enabled = $('sdns-enabled').checked;
+  const rov_domain = $('sdns-rov-domain').value.trim();
+  const rov_dns = $('sdns-rov-dns').value.trim();
+  const brato_domain = $('sdns-brato-domain').value.trim();
+  const brato_dns = $('sdns-brato-dns').value.trim();
+  const ts_domain = $('sdns-ts-domain').value.trim();
+  const ts_dns = $('sdns-ts-dns').value.trim();
+  setBanner('sdns-msg', 'info', 'Saving and syncing Split-DNS...', true);
+  setBtnBusy(btn, true, 'Syncing...');
+  try {
+    const r = await ubus('luci.poaui', 'split_dns_set', {
+      enabled,
+      rov_domain,
+      rov_dns,
+      brato_domain,
+      brato_dns,
+      ts_domain,
+      ts_dns
+    });
+    if (r && r.rc === 0) {
+      window._sdnsInit = false;
+      setBanner('sdns-msg', 'success', r.output || 'Split-DNS saved and synced.');
+      toast('Split-DNS settings saved', 'success');
+      refreshFast();
+    } else {
+      setBanner('sdns-msg', 'error', (r && r.output) || 'Failed to save Split-DNS settings.');
+      toast((r && r.output) || 'Split-DNS save failed', 'error');
+    }
+  } catch (e) {
+    setBanner('sdns-msg', 'error', 'Split-DNS save error: ' + (e.message || e));
+    toast('Split-DNS save error', 'error');
+  } finally {
+    setBtnBusy(btn, false);
+  }
+};
 $('quick-exit-btn').onclick = () => {
   if (!CURRENT_EXIT && !PROX_EXIT_IP) {
     toast('No Tailscale exit node is currently advertised on your tailnet', 'warn');

@@ -108,7 +108,7 @@ function findProcs(names) {
 
 function parseIfaces() {
 	const dump = ubCall('network.interface', 'dump', {});
-	const out = { lan_ip: '192.168.8.1/24', eth1_ip: '', sta_ip: '', default_dev: 'none', default_gw: 'none' };
+	const out = { lan_ip: '192.168.8.1/24', eth1_ip: '', sta_ip: '', default_dev: 'none', default_gw: 'none', dump: dump };
 	if (!dump || !dump.interface) return out;
 	let bestMetric = 999999;
 	for (let ifc in dump.interface) {
@@ -133,6 +133,12 @@ function parseIfaces() {
 	return out;
 }
 
+function validDnsDomain(s) {
+	if (type(s) != 'string') return false;
+	if (length(s) < 3 || length(s) > 120) return false;
+	return !!match(s, /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/);
+}
+
 function getWireguardIfaces() {
 	const nets = lsdir('/sys/class/net') || [];
 	const wg = [];
@@ -140,6 +146,183 @@ function getWireguardIfaces() {
 		if (index(n, 'wg') == 0) push(wg, n);
 	}
 	return join(' ', wg);
+}
+
+// STRICT ZERO-SECRET parser for `wg show all dump`:
+// - 5-column iface line: ignore col 1 (private-key) and col 2 (public-key)
+// - 9-column peer line:  ignore col 1 (public-key) and col 2 (preshared-key)
+function parseWgDump(raw) {
+	const byIface = {};
+	const now = time();
+	for (let line in split(raw || '', '\n')) {
+		const trimmed = trim(line);
+		if (!trimmed) continue;
+		const cols = split(trimmed, '\t');
+		if (length(cols) == 5) {
+			const ifn = cols[0];
+			if (!ifn) continue;
+			if (!byIface[ifn]) byIface[ifn] = { listen_port: 0, peers: [], rx_bytes: 0, tx_bytes: 0 };
+			byIface[ifn].listen_port = int(cols[3] || 0);
+		} else if (length(cols) == 9) {
+			const ifn = cols[0];
+			if (!ifn) continue;
+			if (!byIface[ifn]) byIface[ifn] = { listen_port: 0, peers: [], rx_bytes: 0, tx_bytes: 0 };
+			const hs = int(cols[5] || 0);
+			const hsAge = hs > 0 && now >= hs ? (now - hs) : (hs > 0 ? 0 : -1);
+			const rx = int(cols[6] || 0);
+			const tx = int(cols[7] || 0);
+			const ep = cols[3] == '(none)' ? '' : cols[3];
+			const aips = cols[4] == '(none)' ? '' : cols[4];
+			const ka = cols[8] == 'off' ? 0 : int(cols[8] || 0);
+			byIface[ifn].rx_bytes += rx;
+			byIface[ifn].tx_bytes += tx;
+			push(byIface[ifn].peers, {
+				endpoint: ep,
+				allowed_ips: aips,
+				handshake_age_sec: hsAge,
+				connected: (hsAge >= 0 && hsAge <= 180),
+				rx_bytes: `${rx}`,
+				tx_bytes: `${tx}`,
+				keepalive: ka
+			});
+		}
+	}
+	return byIface;
+}
+
+let _wgCache = { ts: 0, data: {}, refreshing: false };
+function getWgDumpMap() {
+	const testFile = getenv('POA_WG_DUMP_FILE');
+	if (testFile) {
+		return parseWgDump(readfile(testFile) || '');
+	}
+	const liveIfs = getWireguardIfaces();
+	if (!liveIfs) return {};
+	if (getenv('POA_TEST_NO_SPAWN') == '1') return _wgCache.data;
+	const now = time();
+	if (!_wgCache.refreshing && (now - _wgCache.ts >= 10)) {
+		_wgCache.ts = now;
+		_wgCache.refreshing = true;
+		uloop.task(
+			function() {
+				const res = rpc.execTaskCmd([ 'wg', 'show', 'all', 'dump' ], 3000, null);
+				return res.out || '';
+			},
+			function(raw) {
+				_wgCache.refreshing = false;
+				if (type(raw) == 'string') _wgCache.data = parseWgDump(raw);
+			}
+		);
+	}
+	return _wgCache.data;
+}
+
+function getWireguardStatus(u, ifcDump) {
+	let zoneReady = false;
+	if (u) {
+		u.foreach('firewall', 'zone', function(s) {
+			if (s.name == 'wireguard' && (s.mtu_fix == '1' || s.mtu_fix == 'true')) {
+				zoneReady = true;
+			}
+		});
+	}
+
+	const dumpMap = getWgDumpMap();
+	const ifaceMeta = {};
+	const ifNames = [];
+	const seen = {};
+
+	if (u) {
+		u.foreach('network', 'interface', function(s) {
+			if (s.proto != 'wireguard') return;
+			const name = s['.name'];
+			if (!name || seen[name]) return;
+			seen[name] = true;
+			push(ifNames, name);
+			ifaceMeta[name] = { up: false, addresses: [], mtu: 0 };
+		});
+	}
+
+	for (let name in keys(dumpMap)) {
+		if (!seen[name]) {
+			seen[name] = true;
+			push(ifNames, name);
+			ifaceMeta[name] = { up: true, addresses: [], mtu: 0 };
+		}
+	}
+
+	for (let ifc in ((ifcDump && ifcDump.interface) || [])) {
+		const n = ifc.interface;
+		const l3 = ifc.l3_device || ifc.device || '';
+		const target = seen[n] ? n : (seen[l3] ? l3 : null);
+		if (!target) continue;
+		if (ifc.up) ifaceMeta[target].up = true;
+		for (let a in (ifc['ipv4-address'] || [])) {
+			if (a.address) {
+				const s = `${a.address}/${a.mask ?? 32}`;
+				if (!(s in ifaceMeta[target].addresses)) push(ifaceMeta[target].addresses, s);
+			}
+		}
+	}
+
+	let activeCount = 0;
+	let anyConnected = false;
+	const interfaces = [];
+	sort(ifNames);
+	for (let name in ifNames) {
+		const meta = ifaceMeta[name] || { up: false, addresses: [], mtu: 0 };
+		const dm = dumpMap[name];
+		const mtuStr = rf(`/sys/class/net/${name}/mtu`, '');
+		const mtu = mtuStr ? int(mtuStr) : 0;
+		const isUp = !!(meta.up || dm || access(`/sys/class/net/${name}`));
+		if (isUp) activeCount++;
+		const peers = dm ? dm.peers : [];
+		for (let p in peers) {
+			if (p.connected) anyConnected = true;
+		}
+		push(interfaces, {
+			name: name,
+			up: isUp,
+			mtu: mtu,
+			listen_port: dm ? dm.listen_port : 0,
+			addresses: meta.addresses,
+			rx_bytes: `${dm ? dm.rx_bytes : 0}`,
+			tx_bytes: `${dm ? dm.tx_bytes : 0}`,
+			peers: peers
+		});
+	}
+
+	return {
+		zone_ready: zoneReady,
+		mss_clamp: 1380,
+		configured_count: length(ifNames),
+		active_count: activeCount,
+		connected: anyConnected,
+		interfaces: interfaces
+	};
+}
+
+function readSplitDnsConfig(u, gSt) {
+	const enabledVal = u.get('poaui', 'split_dns', 'enabled');
+	const enabled = (enabledVal == null || enabledVal == '') ? true : (enabledVal == '1' || enabledVal == 'true');
+	const rovDomain = u.get('poaui', 'split_dns', 'rov_domain');
+	const rovDns = u.get('poaui', 'split_dns', 'rov_dns');
+	const bratoDomain = u.get('poaui', 'split_dns', 'brato_domain');
+	const bratoDns = u.get('poaui', 'split_dns', 'brato_dns');
+	const tsDomain = u.get('poaui', 'split_dns', 'ts_domain');
+	const tsDns = u.get('poaui', 'split_dns', 'ts_dns');
+	return {
+		enabled: enabled,
+		active: !!(gSt && gSt.split_dns_active),
+		rules_count: int((gSt && gSt.split_dns_rules) ?? 0),
+		reason: (gSt && gSt.split_dns_reason) ? gSt.split_dns_reason : (enabled ? 'ts_stopped' : 'disabled'),
+		rov_domain: rovDomain != null && rovDomain != '' ? rovDomain : 'rov.poa-srv.eu',
+		rov_dns: rovDns != null ? rovDns : '10.10.50.11',
+		brato_domain: bratoDomain != null && bratoDomain != '' ? bratoDomain : 'brato.poa-srv.eu',
+		brato_dns: bratoDns != null ? bratoDns : '',
+		ts_domain: tsDomain != null && tsDomain != '' ? tsDomain : 'tail75a8b2.ts.net',
+		ts_dns: tsDns != null ? tsDns : '100.100.100.100'
+	};
 }
 
 // Zero-fork native nl80211 telemetry for phy0-ap0 and phy0-sta0
@@ -344,11 +527,13 @@ const methods = {
 			const cm = match(statRaw, /^cpu\s+(\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+)/);
 			const cpuTicks = cm ? cm[1] : '0 0 0 1 0 0 0';
 
-			// UCI wireless & poaui & fieldmode (native libuci, zero forks)
+			// UCI wireless, poaui, fieldmode, firewall & network (native libuci, zero forks)
 			const u = cursor();
 			u.load('wireless');
 			u.load('poaui');
 			u.load('fieldmode');
+			u.load('firewall');
+			u.load('network');
 
 			const apSsid = u.get('wireless', 'default_radio0', 'ssid') || 'POA-WRT';
 			const apDis = u.get('wireless', 'default_radio0', 'disabled') == '1';
@@ -486,6 +671,8 @@ const methods = {
 				default_dev: ifc.default_dev,
 				default_gw: ifc.default_gw,
 				wg_ifaces: getWireguardIfaces(),
+				wg_status: getWireguardStatus(u, ifc.dump),
+				split_dns: readSplitDnsConfig(u, gSt),
 				rx_bytes: rxBytes,
 				tx_bytes: txBytes,
 				ts_rx_bytes: tsRx,
@@ -787,6 +974,71 @@ const methods = {
 				rpc.scheduleProcess(0, [ '/etc/init.d/poa-smartmode', 'restart' ], null);
 			}
 			return { rc: 0, policy: policy, revert_unplug: rev, output: `Smart Auto-Mode set to '${policy}'` };
+		}
+	},
+
+	split_dns_set: {
+		args: {
+			enabled: true,
+			rov_domain: '',
+			rov_dns: '',
+			brato_domain: '',
+			brato_dns: '',
+			ts_domain: '',
+			ts_dns: ''
+		},
+		call: function(req) {
+			const a = req.args || {};
+			const enabled = rpc.asBool(a.enabled, true);
+			const rovDomain = trim(`${a.rov_domain ?? ''}`);
+			const rovDns = trim(`${a.rov_dns ?? ''}`);
+			const bratoDomain = trim(`${a.brato_domain ?? ''}`);
+			const bratoDns = trim(`${a.brato_dns ?? ''}`);
+			const tsDomain = trim(`${a.ts_domain ?? ''}`);
+			const tsDns = trim(`${a.ts_dns ?? ''}`);
+
+			const domChecks = [
+				[ 'rov_domain', rovDomain ],
+				[ 'brato_domain', bratoDomain ],
+				[ 'ts_domain', tsDomain ]
+			];
+			for (let item in domChecks) {
+				if (item[1] && !validDnsDomain(item[1])) {
+					return { rc: 1, output: `Invalid ${item[0]} value` };
+				}
+			}
+
+			const ipChecks = [
+				[ 'rov_dns', rovDns ],
+				[ 'brato_dns', bratoDns ],
+				[ 'ts_dns', tsDns ]
+			];
+			for (let item in ipChecks) {
+				if (item[1] && !rpc.validIpv4(item[1])) {
+					return { rc: 1, output: `Invalid ${item[0]} IPv4 address` };
+				}
+			}
+
+			if (!access('/etc/config/poaui')) writefile('/etc/config/poaui', '');
+			const u = cursor();
+			u.load('poaui');
+			u.set('poaui', 'split_dns', 'split_dns');
+			u.set('poaui', 'split_dns', 'enabled', enabled ? '1' : '0');
+			u.set('poaui', 'split_dns', 'rov_domain', rovDomain || 'rov.poa-srv.eu');
+			u.set('poaui', 'split_dns', 'rov_dns', rovDns);
+			u.set('poaui', 'split_dns', 'brato_domain', bratoDomain || 'brato.poa-srv.eu');
+			u.set('poaui', 'split_dns', 'brato_dns', bratoDns);
+			u.set('poaui', 'split_dns', 'ts_domain', tsDomain || 'tail75a8b2.ts.net');
+			u.set('poaui', 'split_dns', 'ts_dns', tsDns);
+			u.commit('poaui');
+
+			ubCall('poa.guard', 'sync_dns', {});
+			const gs = readGuardState();
+			return {
+				rc: 0,
+				split_dns: readSplitDnsConfig(u, gs.state || {}),
+				output: 'Split-DNS settings saved and synced.'
+			};
 		}
 	},
 

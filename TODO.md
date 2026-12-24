@@ -136,3 +136,11 @@
 - [x] `[P0]` Port `luci.fieldmode`, `luci.repeater`, `luci.tailscale`, and `luci.poaui-diag` from legacy `usr/libexec/rpcd/*` shell/exec scripts to native `usr/share/rpcd/ucode/*` modules (preserving 1:1 method names, argument schemas, return shapes, and ACLs) and delete all legacy `usr/libexec/rpcd/` files.
 - [x] `[P0]` Eliminate all remaining `popen()`, `shellquote()`, and shell-string `system(...)` calls from `luci.poaui` and the 4 ported plugins; switch `getLanLinkSpeed`, `net_inspect`, `logs`, `scan`, `probe`, `apply`, `action`, `ot_scan`, `tool_test`, and `smart_detect` to non-blocking `uloop.task` + bounded `req.defer()` jobs with `job_status` polling in `app.js`.
 - [x] `[P1]` Update `scripts/stage-rootfs-files.sh`, `.github/workflows/ci.yml`, and `scripts/test-refactor.sh` with strict `ucode -c -S` syntax checks, zero-shell static invariants, cached Alpine `ucode` VM mock runtime tests (including hostile SSID injection and Tier-1 lock contention), and 1:1 ACL/frontend schema parity verification.
+
+---
+
+## Phase 8 — Homelab Split-DNS & Break-Glass WireGuard Readiness
+
+- [x] `[P1]` Add dynamic, `procd-ujail`-safe Split-DNS & MagicDNS forwarding (`files/etc/init.d/poa-split-dns`, `poaui.split_dns`, `dhcp.@dnsmasq[0].serversfile='/tmp/poa-dns/split.servers'`, `addnmount='/tmp/poa-dns'`, and in-place inode-preserving updates + `SIGHUP` reload in `ar300m-guard.c` with `poa.guard.sync_dns` and `luci.poaui.split_dns_set`). Auto-activates only when Tailscale is `Running` in Travel mode without a captive portal; auto-clears in Krones OT modes, captive portals, transitions, or manual stop.
+- [x] `[P1]` Add break-glass WireGuard (`WG-Mikrotik-Rov`, `10.0.0.x`, `UDP/13231`, `MTU 1420`) readiness: idempotent `firewall.wireguard` zone (`wg+`, `masq=1`, `mtu_fix=1`) + `lan_to_wg`/`wg_to_lan` forwardings in `99-ar300m-ultimate`, automatic `fw4` `1380` TCP MSS ceiling drop-ins under `files/usr/share/nftables.d/`, and zero-secret read-only `wg show all dump` telemetry + Split-DNS controls in POA Command Center.
+- [x] `[P1]` Expand `ar300m-guard --self-test`, `99-ar300m-ultimate` sysupgrade-preservation tests, `ucode` VM mock runtime tests (zero-secret WireGuard leak check + Split-DNS validation), `stage-rootfs-files.sh`, and `.github/workflows/ci.yml`.

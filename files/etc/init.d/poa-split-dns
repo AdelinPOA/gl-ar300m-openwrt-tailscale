@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# Ensure the runtime split-DNS servers-file exists before dnsmasq starts (procd-ujail bind-mount safety)
+# shellcheck disable=SC2034
+START=15
+
+boot() {
+	mkdir -p /tmp/poa-dns
+	chmod 755 /tmp/poa-dns
+	if [ ! -f /tmp/poa-dns/split.servers ]; then
+		: > /tmp/poa-dns/split.servers
+		chmod 644 /tmp/poa-dns/split.servers
+	fi
+}
+
+start() {
+	boot
+}

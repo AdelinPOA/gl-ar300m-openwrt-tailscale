@@ -4,3 +4,12 @@ config smart 'smart'
 
 config rf 'rf'
 	option turbo '0'
+
+config split_dns 'split_dns'
+	option enabled '1'
+	option rov_domain 'rov.poa-srv.eu'
+	option rov_dns '10.10.50.11'
+	option brato_domain 'brato.poa-srv.eu'
+	option brato_dns ''
+	option ts_domain 'tail75a8b2.ts.net'
+	option ts_dns '100.100.100.100'

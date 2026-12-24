@@ -1,0 +1,1 @@
+iifname "wg*" tcp flags syn / syn,fin,rst tcp option maxseg size 1381-65535 tcp option maxseg size set 1380 comment "!fw4: WireGuard ingress MSS 1380"

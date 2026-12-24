@@ -218,6 +218,7 @@ const methods = {
 						out = trim((out ? out + '\n' : '') + (upRes.out || ''));
 					}
 				}
+				rpc.ubCall('poa.guard', 'sync_dns', {});
 				return { rc: rc, output: out };
 			}, {
 				asyncOnly: asyncOnly,
@@ -247,6 +248,7 @@ const methods = {
 					if (access(stopPath)) unlink(stopPath);
 					ensureDaemonRunning();
 					const upRes = bringUpTailscale();
+					rpc.ubCall('poa.guard', 'sync_dns', {});
 					return { rc: upRes.rc == null ? 1 : int(upRes.rc), output: upRes.out || '' };
 				}
 				if (sub == 'down') {
@@ -259,6 +261,7 @@ const methods = {
 					ensureStopFlagDir(stopPath);
 					writefile(stopPath, '1\n');
 					const s = rpc.execTaskCmd([ tsInit(), 'stop' ], 10000, null);
+					rpc.ubCall('poa.guard', 'sync_dns', {});
 					return {
 						rc: s.rc == null ? 1 : int(s.rc),
 						output: trim((dOut ? dOut + '\n' : '') + (s.out || 'Tailscale stopped (manual stop flag set).'))
@@ -266,6 +269,7 @@ const methods = {
 				}
 				if (access(stopPath)) unlink(stopPath);
 				const r = rpc.execTaskCmd([ tsInit(), 'restart' ], 15000, null);
+				rpc.ubCall('poa.guard', 'sync_dns', {});
 				return { rc: r.rc == null ? 1 : int(r.rc), output: r.out || 'Tailscale restarted.' };
 			}, {
 				asyncOnly: asyncOnly,
