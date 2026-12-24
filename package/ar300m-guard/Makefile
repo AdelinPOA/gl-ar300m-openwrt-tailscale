@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ar300m-guard
-PKG_VERSION:=1.1.0
+PKG_VERSION:=2.0.0
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
@@ -10,7 +10,8 @@ include $(INCLUDE_DIR)/package.mk
 define Package/ar300m-guard
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=Native C LED telemetry, Tailscale watchdog and RAM guard for GL-AR300M
+  DEPENDS:=+libubus +libubox
+  TITLE:=Native C libubus control-plane guard, LED telemetry, and Tailscale watchdog for GL-AR300M
 endef
 
 define Build/Prepare
@@ -19,8 +20,9 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(TARGET_CC) $(TARGET_CFLAGS) -Os -flto -Wall -Wextra \
-		$(PKG_BUILD_DIR)/ar300m-guard.c -o $(PKG_BUILD_DIR)/ar300m-guard $(TARGET_LDFLAGS) -flto
+	$(TARGET_CC) $(TARGET_CFLAGS) -Os -flto -DAR300M_USE_UBUS=1 -Wall -Wextra -Werror \
+		$(PKG_BUILD_DIR)/ar300m-guard.c -o $(PKG_BUILD_DIR)/ar300m-guard \
+		$(TARGET_LDFLAGS) -flto -lubus -lubox
 endef
 
 define Package/ar300m-guard/install

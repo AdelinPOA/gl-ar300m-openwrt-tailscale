@@ -81,7 +81,7 @@ for d in etc/init.d etc/uci-defaults etc/rc.button usr/sbin usr/libexec/rpcd; do
 	fi
 done
 
-for d in usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
+for d in usr/lib/poa usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
 	if [ -d "${DEST}/${d}" ]; then
 		find "${DEST}/${d}" -type f -exec chmod 0644 {} +
 	fi

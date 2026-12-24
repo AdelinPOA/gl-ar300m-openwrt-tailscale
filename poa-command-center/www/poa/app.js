@@ -24,6 +24,7 @@ let CMDK_FILTERED = [];
 let LAST_AP = {};
 let LAST_SMART = { policy: 'auto', revert_unplug: true, daemon_running: false, state: {} };
 let LAST_SEC_TS = 0;
+let LAST_STATE_EPOCH = null;
 let LAST_STATE = { ov: {}, fm: {}, ts: {}, bw: { rx: 0, tx: 0 } };
 let PREV_CPU = null;
 let FAST_FAILS = 0;
@@ -328,6 +329,7 @@ function showApp() {
 
 function logout() {
   SID = '';
+  LAST_STATE_EPOCH = null;
   window._fmInit = false;
   window._tsPrefsInit = false;
   sessionStorage.removeItem('poa_sid');
@@ -380,6 +382,12 @@ async function refreshFast() {
     renderOverviewMetrics(ov);
     updateBwChart(ov);
     if (window.PoaTopo) PoaTopo.renderLiveTopology($('unifi-topo-wrap'), LAST_STATE);
+    if (ov.state_epoch != null) {
+      if (LAST_STATE_EPOCH !== null && ov.state_epoch !== LAST_STATE_EPOCH && !SEC_IN_FLIGHT) {
+        refreshSecondary();
+      }
+      LAST_STATE_EPOCH = ov.state_epoch;
+    }
   } catch (e) {
     setLinkHealth(false);
     console.warn('fast poll:', e.message);
@@ -452,10 +460,27 @@ function renderOverviewMetrics(ov) {
   $('topo-guard').textContent = ov.guard_running ? 'ar300m-guard' : 'guard off';
   $('topo-guard').className = 'badge ' + (ov.guard_running ? 'green' : 'gray');
 
-  const led = ov.led_mode || 'none:1';
-  const ledTxt = led.startsWith('none:1') ? 'LED: Solid Green' : (led.startsWith('timer') ? 'LED: Blinking' : 'LED: Off');
-  $('topo-led').textContent = ledTxt;
-  $('topo-led').className = 'badge ' + (led.startsWith('none:1') ? 'green' : 'amber');
+  const ledPat = ov.led_pattern || '';
+  const ledMap = {
+    ts_up:          ['LED: Solid Green (Tailscale UP)', 'green'],
+    inet_up:        ['LED: Pulse (Internet UP)', 'blue'],
+    no_inet:        ['LED: Slow Blink (No Internet)', 'amber'],
+    captive_portal: ['LED: 2Hz Blink (Captive Portal)', 'amber'],
+    ot_l3:          ['LED: Heartbeat (OT L3 Mode)', 'green'],
+    ot_l2:          ['LED: Long Pulse (OT L2 Bridge)', 'red'],
+    conflict:       ['LED: Alert 5Hz (Conflict / Error)', 'red'],
+    switching:      ['LED: Fast Strobe (Switching)', 'amber'],
+    off:            ['LED: Off', 'gray']
+  };
+  if (ledPat && ledMap[ledPat]) {
+    $('topo-led').textContent = ledMap[ledPat][0];
+    $('topo-led').className = 'badge ' + ledMap[ledPat][1];
+  } else {
+    const led = ov.led_mode || 'none:1';
+    const ledTxt = led.startsWith('none:1') ? 'LED: Solid Green' : (led.startsWith('timer') ? 'LED: Blinking' : 'LED: Off');
+    $('topo-led').textContent = ledTxt;
+    $('topo-led').className = 'badge ' + (led.startsWith('none:1') ? 'green' : 'amber');
+  }
 
   // Turbo global indicators
   const isTurbo = !!ov.wifi_turbo;

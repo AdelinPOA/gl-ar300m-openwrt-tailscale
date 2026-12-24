@@ -1,5 +1,7 @@
 #!/bin/sh
 . /usr/share/libubox/jshn.sh
+# shellcheck source=/usr/lib/poa/control.sh
+. "${POA_CONTROL_LIB:-/usr/lib/poa/control.sh}"
 
 valid_ipv4() {
 	printf '%s' "$1" | awk -F. '
@@ -61,6 +63,30 @@ has_ctrl() {
 	printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'
 }
 
+read_guard_fields() {
+	g_ovr=0
+	g_sw="unknown"
+	g_tip=0
+	g_led="no_inet"
+	_raw=""
+	if command -v ubus >/dev/null 2>&1; then
+		_raw="$(poa_run_nolock ubus -t 2 call poa.guard status 2>/dev/null || echo "")"
+	fi
+	if [ -n "$_raw" ]; then
+		g_ovr="$(_poa_read_field_bool "$_raw" "manual_override")"
+		g_tip="$(_poa_read_field_bool "$_raw" "transition_in_progress")"
+		if command -v jsonfilter >/dev/null 2>&1; then
+			g_sw="$(printf '%s' "$_raw" | jsonfilter -e '@.switch_pos' 2>/dev/null || echo "unknown")"
+			g_led="$(printf '%s' "$_raw" | jsonfilter -e '@.led_pattern' 2>/dev/null || echo "no_inet")"
+		fi
+	elif [ -s "$POA_STATE_FILE" ]; then
+		g_ovr="$(_poa_read_file_bool "$POA_STATE_FILE" "manual_override" "0")"
+		g_tip="$(_poa_read_file_bool "$POA_STATE_FILE" "transition_in_progress" "0")"
+		g_sw="$(_poa_read_file_str "$POA_STATE_FILE" "switch_pos" "unknown")"
+		g_led="$(_poa_read_file_str "$POA_STATE_FILE" "led_pattern" "no_inet")"
+	fi
+}
+
 case "$1" in
 list)
 	echo '{"status":{},"apply":{"mode":"string","ot_ip":"string","ot_netmask":"string","ot_gateway":"string","ot_routes":"string","arp_check":"boolean"},"probe":{"ot_ip":"string"},"save_profile":{"name":"string","mode":"string","ot_ip":"string","ot_netmask":"string","ot_gateway":"string","ot_routes":"string"},"delete_profile":{"id":"string"}}'
@@ -78,6 +104,7 @@ call)
 		eth1_ip=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
 		lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2; exit}')
 		dhcp_off=$(uci -q get dhcp.lan.ignore || echo "0")
+		read_guard_fields
 
 		json_init
 		json_add_string mode "$mode"
@@ -90,6 +117,10 @@ call)
 		json_add_string eth1_ip "${eth1_ip:-none}"
 		json_add_string lan_ip "${lan_ip:-none}"
 		json_add_boolean dhcp_off "$dhcp_off"
+		json_add_boolean manual_override "$g_ovr"
+		json_add_string switch_pos "$g_sw"
+		json_add_boolean transition_in_progress "$g_tip"
+		json_add_string led_pattern "$g_led"
 
 		json_add_array profiles
 		for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/=profile$/{print $2}'); do
@@ -117,7 +148,7 @@ call)
 		json_get_var arp_check arp_check 1
 
 		# shellcheck disable=SC2154
-		out=$(/usr/sbin/field-mode.sh apply "$mode" "$ot_ip" "$ot_netmask" "$ot_gateway" "$ot_routes" "$arp_check" 2>&1)
+		out=$(POA_SOURCE=ui "${POA_FIELDMODE_BIN:-/usr/sbin/field-mode.sh}" apply "$mode" "$ot_ip" "$ot_netmask" "$ot_gateway" "$ot_routes" "$arp_check" 2>&1)
 		rc=$?
 		json_init
 		json_add_int rc "$rc"
@@ -204,6 +235,12 @@ call)
 			fi
 		fi
 
+		if ! poa_lock_acquire "${POA_LOCK_TIMEOUT:-10}"; then
+			echo '{"rc":1,"output":"Control plane busy — try again"}'
+			exit 0
+		fi
+		trap poa_lock_release EXIT
+
 		id="p_$(date +%s)"
 		uci set "fieldmode.${id}=profile"
 		uci set "fieldmode.${id}.name=${name}"
@@ -224,6 +261,11 @@ call)
 		json_load "$input"
 		json_get_var id id ""
 		if [ -n "$id" ] && [ "$id" != "global" ] && printf '%s' "$id" | grep -qE '^[a-zA-Z0-9_]+$'; then
+			if ! poa_lock_acquire "${POA_LOCK_TIMEOUT:-10}"; then
+				echo '{"rc":1,"output":"Control plane busy — try again"}'
+				exit 0
+			fi
+			trap poa_lock_release EXIT
 			if [ "$(uci -q get "fieldmode.${id}")" = "profile" ]; then
 				uci -q delete "fieldmode.${id}" && uci commit fieldmode
 			fi

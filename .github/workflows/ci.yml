@@ -27,6 +27,7 @@ jobs:
           shellcheck -s sh \
             files/etc/init.d/tailscale \
             files/etc/uci-defaults/99-ar300m-ultimate \
+            files/usr/lib/poa/control.sh \
             package/ar300m-guard/files/ar300m-guard.init \
             luci-app-fieldmode/etc/rc.button/BTN_0 \
             luci-app-fieldmode/etc/rc.button/BTN_1 \

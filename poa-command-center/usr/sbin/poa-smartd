@@ -1,10 +1,12 @@
 #!/usr/bin/ucode
 // POA-WRT Zero-CPU Ethernet Cable Watcher Daemon (poa-smartd)
 // Reads /sys/class/net/eth1/carrier once every 3s via native C syscall (0.00% CPU).
+// Dispatches detection natively to poa.guard via libubus (falls back to smart-mode.sh).
 'use strict';
 
 import { readfile } from 'fs';
 import { cursor } from 'uci';
+import { connect } from 'ubus';
 import * as uloop from 'uloop';
 
 function getCarrier() {
@@ -16,6 +18,26 @@ function getPolicy() {
 	const u = cursor();
 	u.load('poaui');
 	return u.get('poaui', 'smart', 'policy') || 'auto';
+}
+
+function triggerDetect(reason, carrier) {
+	if (getPolicy() == 'off') return;
+	const c = connect();
+	if (c) {
+		let res = null;
+		try {
+			res = c.call('poa.guard', 'request_detect', {
+				mode: 'policy',
+				reason: reason,
+				carrier: carrier
+			});
+		} catch (e) {
+			res = null;
+		}
+		c.disconnect();
+		if (res != null) return;
+	}
+	system('/usr/sbin/smart-mode.sh detect >/dev/null 2>&1 &');
 }
 
 uloop.init();
@@ -30,17 +52,15 @@ function scheduleDetect(targetCarrier, delayMs) {
 	debounceTimer = uloop.timer(delayMs, function() {
 		debounceTimer = null;
 		const cur = getCarrier();
-		if (cur == targetCarrier && getPolicy() != 'off') {
-			system('/usr/sbin/smart-mode.sh detect >/dev/null 2>&1 &');
+		if (cur == targetCarrier) {
+			triggerDetect(cur == 1 ? 'link_up' : 'link_down', cur);
 		}
 	});
 }
 
 // Run one non-disruptive initial detect 5s after daemon boot
 uloop.timer(5000, function() {
-	if (getPolicy() != 'off') {
-		system('/usr/sbin/smart-mode.sh detect >/dev/null 2>&1 &');
-	}
+	triggerDetect('boot', getCarrier());
 });
 
 let pollTimer = null;

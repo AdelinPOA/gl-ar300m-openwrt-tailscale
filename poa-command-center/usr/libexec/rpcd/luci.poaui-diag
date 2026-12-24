@@ -5,6 +5,7 @@
 
 import { stdin, readfile, popen } from 'fs';
 import { cursor } from 'uci';
+import { connect } from 'ubus';
 
 function rf(path, fallback) {
 	const s = readfile(path);
@@ -45,6 +46,24 @@ function readArgs() {
 }
 
 function readSmartState() {
+	const c = connect();
+	if (c) {
+		let live = null;
+		try {
+			live = c.call('poa.guard', 'status', {});
+		} catch (e) {
+			live = null;
+		}
+		c.disconnect();
+		if (live && type(live.smart) == 'object') return live.smart;
+	}
+	const runRaw = readfile('/tmp/run/poa-state.json');
+	if (runRaw) {
+		try {
+			const parsed = json(runRaw);
+			if (type(parsed) == 'object' && type(parsed.smart) == 'object') return parsed.smart;
+		} catch (e) {}
+	}
 	const raw = readfile('/tmp/poa_smart_state.json');
 	if (raw) {
 		try {
@@ -156,6 +175,6 @@ if (method == 'ot_scan') {
 	const a = readArgs();
 	const doApply = (a.apply === true || a.apply === 1 || a.apply === '1' || a.apply === 'true');
 	const flag = doApply ? '--apply' : '--suggest';
-	system(`/usr/sbin/smart-mode.sh detect ${flag} >/dev/null 2>&1 || true`);
+	system(`/usr/sbin/smart-mode.sh detect ${flag} --wait >/dev/null 2>&1 || true`);
 	print(sprintf('%J\n', { rc: 0, state: readSmartState() }));
 }

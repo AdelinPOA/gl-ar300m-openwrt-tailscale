@@ -1,10 +1,12 @@
 /*
- * ar300m-guard: Ultra-lightweight native C daemon for GL-AR300M (QCA9533 MIPS 24Kc)
- * - Hardware LED status (green:status) via kernel timer trigger (zero CPU blink)
- * - Non-blocking TCP internet probe (skipped during Krones OT modes)
- * - Tailscale interface & CGNAT (100.64.0.0/10) tunnel detection + watchdog
- *   (respects manual /etc/tailscale/user_stopped flag and OT modes)
- * - Monotonic timers (immune to NTP clock jumps on RTC-less hardware)
+ * ar300m-guard v2.0.0: Native C control-plane authority for GL-AR300M (QCA9533 MIPS 24Kc)
+ * - Exposes native `poa.guard` ubus object via libubus + uloop (when AR300M_USE_UBUS=1)
+ * - Single atomic runtime state JSON (/tmp/run/poa-state.json) protected by flock + rename
+ * - Sole owner of deterministic green:status LED patterns (kernel timer trigger = 0% CPU)
+ * - Debounced slide-switch button reconciliation (BTN_0 / BTN_1) with rapid-reversal safety
+ * - Non-blocking async TCP internet + HTTP captive-portal probes (skipped on Krones OT modes)
+ * - Tailscale CGNAT watchdog (respects user_stopped, captive portals, transitions, and OT modes)
+ * - CLOCK_MONOTONIC timers (immune to NTP jumps on RTC-less hardware)
  * - Low-RAM warning only (no drop_caches thrashing of 1 MiB SquashFS blocks)
  */
 #define _GNU_SOURCE
@@ -16,27 +18,167 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
+#include <strings.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-#define LED_BASE "/sys/class/leds/green:status"
-#define FIELDMODE_CFG "/etc/config/fieldmode"
-#define TS_STOP_FLAG "/etc/tailscale/user_stopped"
-#define CHECK_INTERVAL_SEC 5
-#define LOW_MEM_KB 12288
+#ifndef AR300M_USE_UBUS
+#  if defined(__has_include)
+#    if __has_include(<libubus.h>) && __has_include(<libubox/uloop.h>) && __has_include(<libubox/blobmsg.h>)
+#      define AR300M_USE_UBUS 1
+#    else
+#      define AR300M_USE_UBUS 0
+#    endif
+#  else
+#    define AR300M_USE_UBUS 0
+#  endif
+#endif
 
+#if AR300M_USE_UBUS
+#  include <libubox/blobmsg.h>
+#  include <libubox/uloop.h>
+#  include <libubox/utils.h>
+#  include <libubus.h>
+#endif
+
+#define DEFAULT_LED_BASE       "/sys/class/leds/green:status"
+#define DEFAULT_FIELDMODE_CFG  "/etc/config/fieldmode"
+#define DEFAULT_POAUI_CFG      "/etc/config/poaui"
+#define DEFAULT_TS_STOP_FLAG   "/etc/tailscale/user_stopped"
+#define DEFAULT_STATE_FILE     "/tmp/run/poa-state.json"
+#define DEFAULT_STATE_LOCK     "/var/lock/poa-state.lock"
+#define DEFAULT_CONTROL_LOCK   "/var/lock/poa-control.lock"
+#define DEFAULT_FIELDMODE_BIN  "/usr/sbin/field-mode.sh"
+#define DEFAULT_SMARTMODE_BIN  "/usr/sbin/smart-mode.sh"
+#define DEFAULT_CARRIER_FILE   "/sys/class/net/eth1/carrier"
+#define DEFAULT_ROUTE_FILE     "/proc/net/route"
+
+#define CHECK_INTERVAL_SEC      5
+#define LOW_MEM_KB              12288
+#define TRANSITION_TIMEOUT_SEC  30
+#define CONFLICT_HOLD_SEC       8
+#define BTN_DEBOUNCE_MS         400
+#define PROBE_TIMEOUT_MS        1500
+#define SMART_HIST_MAX          8
+
+enum led_pattern {
+    LED_PAT_OFF = 0,
+    LED_PAT_SWITCHING,
+    LED_PAT_CONFLICT,
+    LED_PAT_OT_L2,
+    LED_PAT_OT_L3,
+    LED_PAT_CAPTIVE,
+    LED_PAT_NO_INET,
+    LED_PAT_TS_UP,
+    LED_PAT_INET_UP,
+    LED_PAT_COUNT
+};
+
+struct led_pattern_spec {
+    const char *name;
+    const char *trigger;
+    int brightness;
+    int delay_on;
+    int delay_off;
+};
+
+static const struct led_pattern_spec g_led_specs[LED_PAT_COUNT] = {
+    [LED_PAT_OFF]       = { "off",            "none",  0,    0,    0 },
+    [LED_PAT_SWITCHING] = { "switching",      "timer", 0,   80,   80 },
+    [LED_PAT_CONFLICT]  = { "conflict",       "timer", 0,  100,  100 },
+    [LED_PAT_OT_L2]     = { "ot_l2",          "timer", 0,  800,  200 },
+    [LED_PAT_OT_L3]     = { "ot_l3",          "timer", 0,  150,  850 },
+    [LED_PAT_CAPTIVE]   = { "captive_portal", "timer", 0,  250,  250 },
+    [LED_PAT_NO_INET]   = { "no_inet",        "timer", 0, 1000, 1000 },
+    [LED_PAT_TS_UP]     = { "ts_up",          "none",  1,    0,    0 },
+    [LED_PAT_INET_UP]   = { "inet_up",        "timer", 0,  500, 1500 },
+};
+
+enum btn_desired {
+    BTN_DESIRED_NONE = 0,
+    BTN_DESIRED_TRAVEL = 1,
+    BTN_DESIRED_KRONES = 2,
+};
+
+struct smart_history_entry {
+    int64_t ts;
+    char type[32];
+    char recommended[32];
+    char action[128];
+    char evidence[256];
+};
+
+struct smart_state {
+    int64_t timestamp;
+    int eth1_carrier;
+    char current_mode[32];
+    char detected_type[32];
+    char recommended_mode[32];
+    char matched_profile[64];
+    char confidence[16];
+    char evidence[256];
+    char action_taken[128];
+    char suggested_ip[32];
+    char suggested_mask[32];
+    char suggested_gw[32];
+    char suggested_routes[160];
+    int history_count;
+    struct smart_history_entry history[SMART_HIST_MAX];
+};
+
+struct poa_state {
+    uint32_t epoch;
+    int64_t updated_at;
+    int64_t uptime_monotonic;
+    char mode[32];
+    char last_krones_mode[32];
+    char source[16];
+    int manual_override;
+    char switch_pos[16];
+    int transition_in_progress;
+    char transition_target[32];
+    int64_t transition_started_mono;
+    int64_t error_until_mono;
+    char last_error[160];
+    int eth1_carrier;
+    int wan_up;
+    int internet_ok;
+    int captive_portal;
+    int ts_state;
+    int ts_user_stopped;
+    long mem_avail_kb;
+    enum led_pattern led_pat;
+    struct smart_state smart;
+};
+
+static struct poa_state g_state;
+static enum led_pattern g_last_applied_led = LED_PAT_COUNT;
 static volatile sig_atomic_t g_running = 1;
 
-static void handle_sig(int sig) {
-    (void)sig;
-    g_running = 0;
+static const char *cfg_path(const char *env_name, const char *def_val) {
+    const char *v = getenv(env_name);
+    return (v && v[0] != '\0') ? v : def_val;
+}
+
+static void copy_str(char *dst, size_t dst_sz, const char *src) {
+    if (dst_sz == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dst_sz) len = dst_sz - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
 }
 
 static int64_t monotonic_sec(void) {
@@ -45,52 +187,101 @@ static int64_t monotonic_sec(void) {
     return (int64_t)ts.tv_sec;
 }
 
+static bool is_valid_mode(const char *m) {
+    if (!m) return false;
+    return strcmp(m, "travel") == 0 ||
+           strcmp(m, "krones_machine") == 0 ||
+           strcmp(m, "krones_line") == 0 ||
+           strcmp(m, "krones_l2") == 0;
+}
+
+static bool is_ot_mode_str(const char *m) {
+    if (!m) return false;
+    return strcmp(m, "krones_machine") == 0 ||
+           strcmp(m, "krones_line") == 0 ||
+           strcmp(m, "krones_l2") == 0;
+}
+
+static enum led_pattern compute_led_pattern(const struct poa_state *st, int64_t now_mono) {
+    if (st->transition_in_progress) return LED_PAT_SWITCHING;
+    if (st->error_until_mono > 0 && now_mono < st->error_until_mono) return LED_PAT_CONFLICT;
+    if (strcmp(st->mode, "krones_l2") == 0) return LED_PAT_OT_L2;
+    if (is_ot_mode_str(st->mode)) return LED_PAT_OT_L3;
+    if (st->captive_portal) return LED_PAT_CAPTIVE;
+    if (!st->internet_ok) return LED_PAT_NO_INET;
+    if (st->ts_state == 2) return LED_PAT_TS_UP;
+    return LED_PAT_INET_UP;
+}
+
 static int write_sysfs(const char *path, const char *val) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return -1;
-    ssize_t n = write(fd, val, strlen(val));
+    size_t len = strlen(val);
+    ssize_t n = write(fd, val, len);
     close(fd);
-    return (n < 0) ? -1 : 0;
+    return (n == (ssize_t)len) ? 0 : -1;
 }
 
-static void set_led_state(int state) {
-    static int last_state = -1;
-    if (state == last_state) return;
-    last_state = state;
+static void apply_led_pattern(enum led_pattern pat) {
+    if (pat < 0 || pat >= LED_PAT_COUNT) pat = LED_PAT_OFF;
+    if (pat == g_last_applied_led) return;
+    g_last_applied_led = pat;
 
-    if (state == 2) {
-        /* Solid ON: Internet + Tailscale tunnel UP */
-        write_sysfs(LED_BASE "/trigger", "none");
-        write_sysfs(LED_BASE "/brightness", "1");
-    } else if (state == 1) {
-        /* Fast heartbeat: Internet UP (or OT mode), Tailscale not active */
-        write_sysfs(LED_BASE "/trigger", "timer");
-        write_sysfs(LED_BASE "/delay_on", "150");
-        write_sysfs(LED_BASE "/delay_off", "850");
-    } else if (state == 0) {
-        /* Slow blink: No Internet */
-        write_sysfs(LED_BASE "/trigger", "timer");
-        write_sysfs(LED_BASE "/delay_on", "1000");
-        write_sysfs(LED_BASE "/delay_off", "1000");
+    const char *base = cfg_path("POA_LED_BASE", DEFAULT_LED_BASE);
+    const struct led_pattern_spec *sp = &g_led_specs[pat];
+    char path[256];
+    char num[32];
+
+    if ((size_t)snprintf(path, sizeof(path), "%s/trigger", base) < sizeof(path)) {
+        write_sysfs(path, sp->trigger);
+    }
+
+    if (strcmp(sp->trigger, "timer") == 0) {
+        if ((size_t)snprintf(path, sizeof(path), "%s/delay_on", base) < sizeof(path)) {
+            snprintf(num, sizeof(num), "%d", sp->delay_on);
+            write_sysfs(path, num);
+        }
+        if ((size_t)snprintf(path, sizeof(path), "%s/delay_off", base) < sizeof(path)) {
+            snprintf(num, sizeof(num), "%d", sp->delay_off);
+            write_sysfs(path, num);
+        }
     } else {
-        /* OFF: Clean shutdown */
-        write_sysfs(LED_BASE "/trigger", "none");
-        write_sysfs(LED_BASE "/brightness", "0");
+        if ((size_t)snprintf(path, sizeof(path), "%s/brightness", base) < sizeof(path)) {
+            snprintf(num, sizeof(num), "%d", sp->brightness);
+            write_sysfs(path, num);
+        }
     }
 }
 
-static int is_ts_user_stopped(void) {
-    return access(TS_STOP_FLAG, F_OK) == 0;
+static void sync_led(int64_t now_mono) {
+    g_state.led_pat = compute_led_pattern(&g_state, now_mono);
+    apply_led_pattern(g_state.led_pat);
 }
 
-/* Parse /etc/config/fieldmode without forking; return 1 for any Krones OT mode. */
-static int is_ot_mode(void) {
-    FILE *f = fopen(FIELDMODE_CFG, "r");
-    if (!f) return 0;
+static void strip_uci_value(char *dst, size_t dst_sz, const char *raw) {
+    while (*raw && isspace((unsigned char)*raw)) raw++;
+    char quote = '\0';
+    if (*raw == '\'' || *raw == '"') {
+        quote = *raw++;
+    }
+    size_t i = 0;
+    while (*raw && i + 1 < dst_sz) {
+        if (quote) {
+            if (*raw == quote) break;
+        } else if (isspace((unsigned char)*raw) || *raw == '#') {
+            break;
+        }
+        dst[i++] = *raw++;
+    }
+    dst[i] = '\0';
+}
+
+static void read_fieldmode_cfg(char *mode_out, size_t mode_sz, char *lastk_out, size_t lastk_sz) {
+    FILE *f = fopen(cfg_path("POA_FIELDMODE_CFG", DEFAULT_FIELDMODE_CFG), "r");
+    if (!f) return;
 
     char line[256];
     int in_global = 0;
-    int ot = 0;
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p && isspace((unsigned char)*p)) p++;
@@ -102,81 +293,94 @@ static int is_ot_mode(void) {
             in_global = (strncmp(t, "global", 6) == 0 && (t[6] == '\0' || isspace((unsigned char)t[6])));
             continue;
         }
-        if (!in_global) continue;
-        if (strncmp(p, "option ", 7) != 0) continue;
+        if (!in_global || strncmp(p, "option ", 7) != 0) continue;
 
         const char *k = p + 7;
         while (*k && isspace((unsigned char)*k)) k++;
-        if (strncmp(k, "mode", 4) != 0 || !isspace((unsigned char)k[4])) continue;
-        const char *v = k + 4;
-        if (strstr(v, "krones_machine") || strstr(v, "krones_line") || strstr(v, "krones_l2")) {
-            ot = 1;
+        if (strncmp(k, "mode", 4) == 0 && isspace((unsigned char)k[4])) {
+            char val[64];
+            strip_uci_value(val, sizeof(val), k + 4);
+            if (is_valid_mode(val)) copy_str(mode_out, mode_sz, val);
+        } else if (strncmp(k, "last_krones_mode", 16) == 0 && isspace((unsigned char)k[16])) {
+            char val[64];
+            strip_uci_value(val, sizeof(val), k + 16);
+            if (is_ot_mode_str(val)) copy_str(lastk_out, lastk_sz, val);
         }
-        break;
     }
     fclose(f);
-    return ot;
 }
 
-static void restart_tailscale(void) {
-    pid_t pid = fork();
-    if (pid < 0) return;
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > STDERR_FILENO) close(devnull);
+static bool read_smart_policy_off(void) {
+    FILE *f = fopen(cfg_path("POA_POAUI_CFG", DEFAULT_POAUI_CFG), "r");
+    if (!f) return false;
+
+    char line[256];
+    int in_smart = 0;
+    bool is_off = false;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p == '\0' || *p == '#') continue;
+
+        if (strncmp(p, "config ", 7) == 0) {
+            const char *t = p + 7;
+            while (*t && isspace((unsigned char)*t)) t++;
+            in_smart = (strncmp(t, "smart", 5) == 0 && (t[5] == '\0' || isspace((unsigned char)t[5])));
+            continue;
         }
-        execl("/etc/init.d/tailscale", "tailscale", "restart", (char *)NULL);
-        _exit(127);
-    }
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-}
+        if (!in_smart || strncmp(p, "option ", 7) != 0) continue;
 
-static int probe_tcp(const char *ip, uint16_t port, int timeout_ms) {
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
-
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(port);
-    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
-        close(fd);
-        return 0;
-    }
-
-    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
-    if (rc == 0) {
-        close(fd);
-        return 1;
-    }
-    if (errno != EINPROGRESS) {
-        close(fd);
-        return 0;
-    }
-
-    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
-    rc = poll(&pfd, 1, timeout_ms);
-    int ok = 0;
-    if (rc > 0 && (pfd.revents & POLLOUT)) {
-        int err = 0;
-        socklen_t len = sizeof(err);
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
-            ok = 1;
+        const char *k = p + 7;
+        while (*k && isspace((unsigned char)*k)) k++;
+        if (strncmp(k, "policy", 6) == 0 && isspace((unsigned char)k[6])) {
+            char val[32];
+            strip_uci_value(val, sizeof(val), k + 6);
+            is_off = (strcmp(val, "off") == 0);
+            break;
         }
     }
-    close(fd);
-    return ok;
+    fclose(f);
+    return is_off;
 }
 
-static int check_internet(void) {
-    if (probe_tcp("1.1.1.1", 443, 1500)) return 1;
-    if (probe_tcp("8.8.8.8", 53, 1500)) return 1;
-    return 0;
+static int is_ts_user_stopped(void) {
+    return access(cfg_path("POA_TS_STOP_FLAG", DEFAULT_TS_STOP_FLAG), F_OK) == 0 ? 1 : 0;
+}
+
+static int read_eth1_carrier(void) {
+    FILE *f = fopen(cfg_path("POA_CARRIER_FILE", DEFAULT_CARRIER_FILE), "r");
+    if (!f) return 0;
+    char buf[16];
+    int c = 0;
+    if (fgets(buf, sizeof(buf), f) && buf[0] == '1') c = 1;
+    fclose(f);
+    return c;
+}
+
+static int check_wan_default_route(void) {
+    FILE *f = fopen(cfg_path("POA_ROUTE_FILE", DEFAULT_ROUTE_FILE), "r");
+    if (!f) return 0;
+    char line[256];
+    int first = 1;
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (first) {
+            first = 0;
+            continue;
+        }
+        char iface[64];
+        unsigned long dest = 1, gw = 0, flags = 0, mask = 1;
+        if (sscanf(line, "%63s %lx %lx %lx %*s %*s %*s %lx", iface, &dest, &gw, &flags, &mask) == 5) {
+            (void)gw;
+            if (strcmp(iface, "lo") == 0 || strcmp(iface, "br-lan") == 0) continue;
+            if (dest == 0 && mask == 0 && (flags & 0x1UL)) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return found;
 }
 
 /* Returns: 0 = tailscale0 missing, 1 = tailscale0 up (no CGNAT IP), 2 = tailscale0 up with 100.64.0.0/10 IP */
@@ -186,8 +390,7 @@ static int check_tailscale_iface(void) {
 
     int status = 0;
     for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_name || strcmp(ifa->ifa_name, "tailscale0") != 0)
-            continue;
+        if (!ifa->ifa_name || strcmp(ifa->ifa_name, "tailscale0") != 0) continue;
         if (status < 1) status = 1;
         if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET) {
             struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
@@ -216,60 +419,1493 @@ static long get_mem_available_kb(void) {
     return val;
 }
 
-int main(void) {
+/*
+ * Classify an HTTP response to GET http://1.1.1.1/ for captive-portal detection.
+ * Returns 1 if captive portal detected, 0 otherwise (204 or normal Cloudflare HTTPS redirect).
+ */
+static int is_captive_http_response(const char *resp) {
+    if (!resp || resp[0] == '\0') return 0;
+    if (strncmp(resp, "HTTP/", 5) != 0) return 0;
+
+    const char *sp = strchr(resp, ' ');
+    if (!sp) return 0;
+    while (*sp == ' ') sp++;
+    int code = atoi(sp);
+
+    if (code == 204) return 0;
+    if (code == 200 || code == 302 || code == 303 || code == 307 || code == 308) return 1;
+    if (code == 301) {
+        const char *p = strchr(resp, '\n');
+        while (p && *p) {
+            p++;
+            if (*p == '\r' || *p == '\n') break;
+            if (strncasecmp(p, "location:", 9) == 0) {
+                const char *loc = p + 9;
+                while (*loc == ' ' || *loc == '\t') loc++;
+                if (strncasecmp(loc, "https://1.1.1.1", 15) == 0 ||
+                    strncasecmp(loc, "https://one.one.one.one", 23) == 0) {
+                    return 0;
+                }
+                return 1;
+            }
+            p = strchr(p, '\n');
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void smart_record_history(struct smart_state *sm, int64_t ts, const char *type,
+                                 const char *recommended, const char *action, const char *evidence) {
+    if (sm->history_count > 0) {
+        const struct smart_history_entry *top = &sm->history[0];
+        if (strcmp(top->type, type) == 0 &&
+            strcmp(top->action, action) == 0 &&
+            (ts - top->ts) <= 60) {
+            return;
+        }
+    }
+    int move = (sm->history_count < SMART_HIST_MAX) ? sm->history_count : (SMART_HIST_MAX - 1);
+    for (int i = move; i > 0; i--) {
+        sm->history[i] = sm->history[i - 1];
+    }
+    sm->history[0].ts = ts;
+    copy_str(sm->history[0].type, sizeof(sm->history[0].type), type);
+    copy_str(sm->history[0].recommended, sizeof(sm->history[0].recommended), recommended);
+    copy_str(sm->history[0].action, sizeof(sm->history[0].action), action);
+    copy_str(sm->history[0].evidence, sizeof(sm->history[0].evidence), evidence);
+    if (sm->history_count < SMART_HIST_MAX) sm->history_count++;
+}
+
+static void ensure_parent_dir(const char *path) {
+    char dir[256];
+    copy_str(dir, sizeof(dir), path);
+    char *slash = strrchr(dir, '/');
+    if (!slash || slash == dir) return;
+    *slash = '\0';
+
+    for (char *p = dir + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            (void)mkdir(dir, 0755);
+            *p = '/';
+        }
+    }
+    (void)mkdir(dir, 0755);
+}
+
+static void json_write_str(FILE *f, const char *s) {
+    fputc('"', f);
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            switch (*p) {
+                case '"':  fputs("\\\"", f); break;
+                case '\\': fputs("\\\\", f); break;
+                case '\b': fputs("\\b", f); break;
+                case '\f': fputs("\\f", f); break;
+                case '\n': fputs("\\n", f); break;
+                case '\r': fputs("\\r", f); break;
+                case '\t': fputs("\\t", f); break;
+                default:
+                    if (*p < 0x20) {
+                        fprintf(f, "\\u%04x", *p);
+                    } else {
+                        fputc(*p, f);
+                    }
+                    break;
+            }
+        }
+    }
+    fputc('"', f);
+}
+
+static int write_state_json_atomic(const struct poa_state *st) {
+    const char *state_path = cfg_path("POA_STATE_FILE", DEFAULT_STATE_FILE);
+    const char *lock_path = cfg_path("POA_STATE_LOCK", DEFAULT_STATE_LOCK);
+
+    ensure_parent_dir(state_path);
+    ensure_parent_dir(lock_path);
+
+    int lfd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (lfd >= 0) {
+        while (flock(lfd, LOCK_EX) < 0 && errno == EINTR) {}
+    }
+
+    char tmp_path[320];
+    if ((size_t)snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", state_path, (long)getpid()) >= sizeof(tmp_path)) {
+        if (lfd >= 0) { flock(lfd, LOCK_UN); close(lfd); }
+        return -1;
+    }
+
+    FILE *f = fopen(tmp_path, "w");
+    if (!f) {
+        if (lfd >= 0) { flock(lfd, LOCK_UN); close(lfd); }
+        return -1;
+    }
+
+    enum led_pattern pat = st->led_pat;
+    if (pat < 0 || pat >= LED_PAT_COUNT) pat = LED_PAT_OFF;
+    const struct led_pattern_spec *sp = &g_led_specs[pat];
+
+    fputs("{\n", f);
+    fprintf(f, "  \"schema_version\": 1,\n");
+    fprintf(f, "  \"epoch\": %u,\n", st->epoch);
+    fprintf(f, "  \"updated_at\": %lld,\n", (long long)st->updated_at);
+    fprintf(f, "  \"uptime_monotonic\": %lld,\n", (long long)st->uptime_monotonic);
+    fputs("  \"mode\": ", f); json_write_str(f, st->mode); fputs(",\n", f);
+    fputs("  \"last_krones_mode\": ", f); json_write_str(f, st->last_krones_mode); fputs(",\n", f);
+    fputs("  \"source\": ", f); json_write_str(f, st->source); fputs(",\n", f);
+    fprintf(f, "  \"manual_override\": %s,\n", st->manual_override ? "true" : "false");
+    fputs("  \"switch_pos\": ", f); json_write_str(f, st->switch_pos); fputs(",\n", f);
+    fprintf(f, "  \"transition_in_progress\": %s,\n", st->transition_in_progress ? "true" : "false");
+    fputs("  \"transition_target\": ", f); json_write_str(f, st->transition_target); fputs(",\n", f);
+    fputs("  \"last_error\": ", f); json_write_str(f, st->last_error); fputs(",\n", f);
+    fprintf(f, "  \"eth1_carrier\": %d,\n", st->eth1_carrier);
+    fprintf(f, "  \"wan_up\": %s,\n", st->wan_up ? "true" : "false");
+    fprintf(f, "  \"internet_ok\": %s,\n", st->internet_ok ? "true" : "false");
+    fprintf(f, "  \"captive_portal\": %s,\n", st->captive_portal ? "true" : "false");
+    fprintf(f, "  \"ts_state\": %d,\n", st->ts_state);
+    fprintf(f, "  \"ts_user_stopped\": %s,\n", st->ts_user_stopped ? "true" : "false");
+    fprintf(f, "  \"mem_avail_kb\": %ld,\n", st->mem_avail_kb);
+    fputs("  \"led_pattern\": ", f); json_write_str(f, sp->name); fputs(",\n", f);
+    fputs("  \"led_trigger\": ", f); json_write_str(f, sp->trigger); fputs(",\n", f);
+    fprintf(f, "  \"led_brightness\": %d,\n", sp->brightness);
+    fprintf(f, "  \"led_delay_on\": %d,\n", sp->delay_on);
+    fprintf(f, "  \"led_delay_off\": %d,\n", sp->delay_off);
+
+    const struct smart_state *sm = &st->smart;
+    fputs("  \"smart\": {\n", f);
+    fprintf(f, "    \"timestamp\": %lld,\n", (long long)sm->timestamp);
+    fprintf(f, "    \"eth1_carrier\": %d,\n", sm->eth1_carrier);
+    fputs("    \"current_mode\": ", f); json_write_str(f, sm->current_mode); fputs(",\n", f);
+    fputs("    \"detected_type\": ", f); json_write_str(f, sm->detected_type); fputs(",\n", f);
+    fputs("    \"recommended_mode\": ", f); json_write_str(f, sm->recommended_mode); fputs(",\n", f);
+    fputs("    \"matched_profile\": ", f); json_write_str(f, sm->matched_profile); fputs(",\n", f);
+    fputs("    \"confidence\": ", f); json_write_str(f, sm->confidence); fputs(",\n", f);
+    fputs("    \"evidence\": ", f); json_write_str(f, sm->evidence); fputs(",\n", f);
+    fputs("    \"action_taken\": ", f); json_write_str(f, sm->action_taken); fputs(",\n", f);
+    fputs("    \"suggested_ip\": ", f); json_write_str(f, sm->suggested_ip); fputs(",\n", f);
+    fputs("    \"suggested_mask\": ", f); json_write_str(f, sm->suggested_mask); fputs(",\n", f);
+    fputs("    \"suggested_gw\": ", f); json_write_str(f, sm->suggested_gw); fputs(",\n", f);
+    fputs("    \"suggested_routes\": ", f); json_write_str(f, sm->suggested_routes); fputs(",\n", f);
+    fputs("    \"history\": [", f);
+    for (int i = 0; i < sm->history_count; i++) {
+        const struct smart_history_entry *e = &sm->history[i];
+        fputs(i == 0 ? "\n      {" : ",\n      {", f);
+        fprintf(f, "\"ts\": %lld, \"type\": ", (long long)e->ts);
+        json_write_str(f, e->type);
+        fputs(", \"recommended\": ", f);
+        json_write_str(f, e->recommended);
+        fputs(", \"action\": ", f);
+        json_write_str(f, e->action);
+        fputs(", \"evidence\": ", f);
+        json_write_str(f, e->evidence);
+        fputc('}', f);
+    }
+    if (sm->history_count > 0) fputs("\n    ", f);
+    fputs("]\n  }\n}\n", f);
+
+    int rc = 0;
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) rc = -1;
+    if (fclose(f) != 0) rc = -1;
+    if (rc == 0) {
+        (void)chmod(tmp_path, 0644);
+        if (rename(tmp_path, state_path) != 0) rc = -1;
+    }
+    if (rc != 0) (void)unlink(tmp_path);
+
+    if (lfd >= 0) {
+        flock(lfd, LOCK_UN);
+        close(lfd);
+    }
+    return rc;
+}
+
+static void init_state(void) {
+    memset(&g_state, 0, sizeof(g_state));
+    copy_str(g_state.mode, sizeof(g_state.mode), "travel");
+    copy_str(g_state.last_krones_mode, sizeof(g_state.last_krones_mode), "krones_machine");
+    copy_str(g_state.source, sizeof(g_state.source), "init");
+    copy_str(g_state.switch_pos, sizeof(g_state.switch_pos), "unknown");
+    copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), "travel");
+    copy_str(g_state.smart.detected_type, sizeof(g_state.smart.detected_type), "idle");
+    copy_str(g_state.smart.confidence, sizeof(g_state.smart.confidence), "none");
+    copy_str(g_state.smart.evidence, sizeof(g_state.smart.evidence),
+             "Not yet scanned. Plug a cable into eth1 or click Detect Now.");
+    copy_str(g_state.smart.action_taken, sizeof(g_state.smart.action_taken), "none");
+
+    read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
+                       g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+    copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), g_state.mode);
+    g_state.eth1_carrier = read_eth1_carrier();
+    g_state.smart.eth1_carrier = g_state.eth1_carrier;
+    g_state.wan_up = check_wan_default_route();
+    g_state.ts_state = check_tailscale_iface();
+    g_state.ts_user_stopped = is_ts_user_stopped();
+    g_state.mem_avail_kb = get_mem_available_kb();
+    g_state.updated_at = (int64_t)time(NULL);
+    g_state.uptime_monotonic = monotonic_sec();
+    g_state.led_pat = compute_led_pattern(&g_state, g_state.uptime_monotonic);
+}
+
+static void btn_apply_press(struct poa_state *st, enum btn_desired *desired, const char *button) {
+    if (!button) return;
+    if (strcmp(button, "BTN_0") == 0) {
+        copy_str(st->switch_pos, sizeof(st->switch_pos), "right");
+        st->manual_override = 1;
+        *desired = BTN_DESIRED_KRONES;
+        st->epoch++;
+    } else if (strcmp(button, "BTN_1") == 0) {
+        copy_str(st->switch_pos, sizeof(st->switch_pos), "left");
+        st->manual_override = 0;
+        *desired = BTN_DESIRED_TRAVEL;
+        st->epoch++;
+    }
+}
+
+static void close_inherited_fds(void) {
+    long maxfd = sysconf(_SC_OPEN_MAX);
+    if (maxfd < 64 || maxfd > 256) maxfd = 256;
+    for (int fd = 3; fd < (int)maxfd; fd++) {
+        close(fd);
+    }
+}
+
+static void redirect_std_devnull(void) {
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+        dup2(devnull, STDIN_FILENO);
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+        if (devnull > STDERR_FILENO) close(devnull);
+    }
+}
+
+static pid_t spawn_cmd(const char *path, char *const argv[], const char *extra_env1, const char *extra_env2) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        redirect_std_devnull();
+        close_inherited_fds();
+        if (extra_env1) {
+            char buf[64];
+            copy_str(buf, sizeof(buf), extra_env1);
+            char *eq = strchr(buf, '=');
+            if (eq) { *eq = '\0'; setenv(buf, eq + 1, 1); }
+        }
+        if (extra_env2) {
+            char buf[64];
+            copy_str(buf, sizeof(buf), extra_env2);
+            char *eq = strchr(buf, '=');
+            if (eq) { *eq = '\0'; setenv(buf, eq + 1, 1); }
+        }
+        unsetenv("POA_CONTROL_LOCK_OWNER");
+        execv(path, argv);
+        _exit(127);
+    }
+    return pid;
+}
+
+static int run_self_test(void) {
+    struct poa_state st;
+    int64_t now = 1000;
+    int fails = 0;
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { fprintf(stderr, "SELF-TEST FAIL: %s\n", msg); fails++; } \
+} while (0)
+
+    memset(&st, 0, sizeof(st));
+    copy_str(st.mode, sizeof(st.mode), "travel");
+    st.internet_ok = 1;
+    st.ts_state = 2;
+
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_TS_UP, "travel+inet+ts -> ts_up");
+    st.ts_state = 1;
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_INET_UP, "travel+inet+no_ts -> inet_up");
+    st.internet_ok = 0;
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_NO_INET, "travel+no_inet -> no_inet");
+    st.captive_portal = 1;
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_CAPTIVE, "captive overrides no_inet");
+    copy_str(st.mode, sizeof(st.mode), "krones_machine");
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_OT_L3, "ot_l3 overrides captive");
+    copy_str(st.mode, sizeof(st.mode), "krones_line");
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_OT_L3, "krones_line -> ot_l3");
+    copy_str(st.mode, sizeof(st.mode), "krones_l2");
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_OT_L2, "krones_l2 -> ot_l2");
+    st.error_until_mono = now + 5;
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_CONFLICT, "conflict overrides ot_l2");
+    CHECK(compute_led_pattern(&st, now + 5) == LED_PAT_OT_L2, "expired conflict falls back to ot_l2");
+    st.transition_in_progress = 1;
+    CHECK(compute_led_pattern(&st, now) == LED_PAT_SWITCHING, "switching has highest priority");
+
+    /* Captive portal parser */
+    CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\n\r\n") == 0, "301 to https://1.1.1.1 not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one/\r\n\r\n") == 0, "301 to one.one.one.one not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: http://hotel.local/login\r\n\r\n") == 1, "301 to hotel portal is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/portal\r\n\r\n") == 1, "302 is captive");
+    CHECK(is_captive_http_response("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>login</html>") == 1, "200 HTML is captive");
+
+    /* Button rapid reversal convergence */
+    enum btn_desired desired = BTN_DESIRED_NONE;
+    btn_apply_press(&st, &desired, "BTN_0");
+    CHECK(desired == BTN_DESIRED_KRONES && st.manual_override == 1 && strcmp(st.switch_pos, "right") == 0, "BTN_0 sets krones+override");
+    btn_apply_press(&st, &desired, "BTN_1");
+    CHECK(desired == BTN_DESIRED_TRAVEL && st.manual_override == 0 && strcmp(st.switch_pos, "left") == 0, "BTN_1 reverses to travel+auto");
+
+    /* Atomic JSON write + escaping + smart history dedup */
+    char tmp_state[128], tmp_lock[128];
+    snprintf(tmp_state, sizeof(tmp_state), "/tmp/poa-selftest-%ld.json", (long)getpid());
+    snprintf(tmp_lock, sizeof(tmp_lock), "/tmp/poa-selftest-%ld.lock", (long)getpid());
+    setenv("POA_STATE_FILE", tmp_state, 1);
+    setenv("POA_STATE_LOCK", tmp_lock, 1);
+
+    copy_str(st.last_error, sizeof(st.last_error), "bad \"quote\" \\ slash\nline2");
+    st.transition_in_progress = 0;
+    st.error_until_mono = 0;
+    st.led_pat = compute_led_pattern(&st, now);
+    smart_record_history(&st.smart, 100, "wan_dhcp", "travel", "kept", "ev1");
+    smart_record_history(&st.smart, 110, "wan_dhcp", "travel", "kept", "ev1-dup");
+    CHECK(st.smart.history_count == 1, "smart history deduplicates within 60s");
+    smart_record_history(&st.smart, 200, "krones_machine", "krones_machine", "switched", "PLC .2");
+    CHECK(st.smart.history_count == 2 && strcmp(st.smart.history[0].type, "krones_machine") == 0, "smart history prepends new entry");
+    CHECK(write_state_json_atomic(&st) == 0, "atomic JSON write succeeds");
+
+    /* Smart policy UCI parser */
+    char tmp_poaui[128];
+    snprintf(tmp_poaui, sizeof(tmp_poaui), "/tmp/poa-selftest-poaui-%ld", (long)getpid());
+    setenv("POA_POAUI_CFG", tmp_poaui, 1);
+    FILE *pf = fopen(tmp_poaui, "w");
+    CHECK(pf != NULL, "poaui temp config writable");
+    if (pf) {
+        fputs("config smart 'smart'\n\toption policy 'off'\n", pf);
+        fclose(pf);
+    }
+    CHECK(read_smart_policy_off() == true, "policy 'off' detected");
+    pf = fopen(tmp_poaui, "w");
+    if (pf) {
+        fputs("config smart 'smart'\n\toption policy 'auto'\n", pf);
+        fclose(pf);
+    }
+    CHECK(read_smart_policy_off() == false, "policy 'auto' not off");
+    (void)unlink(tmp_poaui);
+
+    FILE *f = fopen(tmp_state, "r");
+    CHECK(f != NULL, "state JSON readable");
+    if (f) {
+        char buf[4096];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        buf[n] = '\0';
+        fclose(f);
+        CHECK(strstr(buf, "\"bad \\\"quote\\\" \\\\ slash\\nline2\"") != NULL, "JSON escapes quotes/backslashes/newlines");
+        CHECK(strstr(buf, "\"led_pattern\": \"ot_l2\"") != NULL, "JSON records led_pattern");
+        CHECK(strstr(buf, "\"manual_override\": false") != NULL, "JSON records manual_override");
+    }
+    (void)unlink(tmp_state);
+    (void)unlink(tmp_lock);
+
+#undef CHECK
+    if (fails > 0) return 1;
+    puts("ar300m-guard self-test: PASS");
+    return 0;
+}
+
+#if AR300M_USE_UBUS
+
+enum probe_stage {
+    PROBE_IDLE = 0,
+    PROBE_PRIMARY_443,
+    PROBE_FALLBACK_53,
+    PROBE_CAPTIVE_CONN_80,
+    PROBE_CAPTIVE_SEND_80,
+    PROBE_CAPTIVE_RECV_80,
+};
+
+static struct ubus_auto_conn g_ubus;
+static struct ubus_event_handler g_net_ev;
+static struct blob_buf g_bb;
+static bool g_ubus_ready = false;
+
+static struct uloop_timeout g_tick_timer;
+static struct uloop_timeout g_probe_timer;
+static struct uloop_timeout g_btn_debounce_timer;
+static struct uloop_timeout g_err_timer;
+static struct uloop_fd g_probe_ufd;
+static struct uloop_process g_btn_proc;
+static struct uloop_process g_detect_proc;
+static struct uloop_process g_ts_proc;
+
+static enum probe_stage g_probe_stage = PROBE_IDLE;
+static char g_probe_buf[1024];
+static size_t g_probe_buf_len = 0;
+
+static enum btn_desired g_btn_desired = BTN_DESIRED_NONE;
+static enum btn_desired g_btn_last_dispatched = BTN_DESIRED_NONE;
+static bool g_btn_proc_running = false;
+static bool g_btn_pending = false;
+
+static bool g_detect_proc_running = false;
+static bool g_detect_pending = false;
+static bool g_ts_proc_running = false;
+
+static int g_ts_missing_streak = 0;
+static int64_t g_last_ts_restart = 0;
+static int64_t g_last_mem_warn = 0;
+
+static void start_probe(void);
+static void dispatch_btn_if_ready(void);
+static void dispatch_detect(const char *flag_arg);
+static void run_watchdog_and_led(void);
+
+static int64_t blob_get_i64_def(struct blob_attr *attr, int64_t def) {
+    if (!attr) return def;
+    int t = blobmsg_type(attr);
+    if (t == BLOBMSG_TYPE_INT64 || t == BLOBMSG_TYPE_INT32 ||
+        t == BLOBMSG_TYPE_INT16 || t == BLOBMSG_TYPE_INT8) {
+        return blobmsg_cast_s64(attr);
+    }
+    return def;
+}
+
+static void emit_state_changed(const char *reason) {
+    if (!g_ubus_ready) return;
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "epoch", g_state.epoch);
+    blobmsg_add_string(&g_bb, "mode", g_state.mode);
+    blobmsg_add_u8(&g_bb, "manual_override", (uint8_t)(g_state.manual_override ? 1 : 0));
+    blobmsg_add_string(&g_bb, "switch_pos", g_state.switch_pos);
+    blobmsg_add_string(&g_bb, "led_pattern", g_led_specs[g_state.led_pat].name);
+    blobmsg_add_string(&g_bb, "reason", reason ? reason : "update");
+    ubus_send_event(&g_ubus.ctx, "poa.state_changed", g_bb.head);
+}
+
+static void persist_state(void) {
+    g_state.updated_at = (int64_t)time(NULL);
+    g_state.uptime_monotonic = monotonic_sec();
+    (void)write_state_json_atomic(&g_state);
+}
+
+static void probe_cancel(void) {
+    uloop_timeout_cancel(&g_probe_timer);
+    if (g_probe_stage != PROBE_IDLE && g_probe_ufd.fd >= 0) {
+        uloop_fd_delete(&g_probe_ufd);
+        close(g_probe_ufd.fd);
+        g_probe_ufd.fd = -1;
+    }
+    g_probe_stage = PROBE_IDLE;
+    g_probe_buf_len = 0;
+}
+
+static void probe_finish(int inet_ok, int captive) {
+    int prev_inet = g_state.internet_ok;
+    int prev_captive = g_state.captive_portal;
+    int prev_ts = g_state.ts_state;
+    int prev_stopped = g_state.ts_user_stopped;
+    enum led_pattern prev_led = g_state.led_pat;
+
+    probe_cancel();
+
+    g_state.internet_ok = inet_ok;
+    g_state.captive_portal = captive;
+    g_state.ts_state = check_tailscale_iface();
+    g_state.ts_user_stopped = is_ts_user_stopped();
+
+    int64_t now = monotonic_sec();
+    sync_led(now);
+
+    if (prev_inet != g_state.internet_ok || prev_captive != g_state.captive_portal ||
+        prev_ts != g_state.ts_state || prev_stopped != g_state.ts_user_stopped ||
+        prev_led != g_state.led_pat) {
+        persist_state();
+    }
+
+    /* Tailscale watchdog: only restart when internet is verified UP, no captive portal,
+     * not in OT mode, not transitioning, and not manually stopped. */
+    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode) &&
+        g_state.internet_ok && !g_state.captive_portal &&
+        g_state.ts_state == 0 && !g_state.ts_user_stopped && !g_ts_proc_running) {
+        g_ts_missing_streak++;
+        if (g_ts_missing_streak >= 3 && (g_last_ts_restart == 0 || (now - g_last_ts_restart) >= 60)) {
+            g_last_ts_restart = now;
+            g_ts_missing_streak = 0;
+            char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
+            pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
+            if (pid > 0) {
+                g_ts_proc.pid = pid;
+                g_ts_proc_running = true;
+                uloop_process_add(&g_ts_proc);
+            }
+        }
+    } else {
+        g_ts_missing_streak = 0;
+    }
+}
+
+static int start_tcp_connect(const char *ip, uint16_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
+        close(fd);
+        return -1;
+    }
+
+    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void probe_advance_after_fail(void) {
+    enum probe_stage failed = g_probe_stage;
+    if (g_probe_ufd.fd >= 0) {
+        uloop_fd_delete(&g_probe_ufd);
+        close(g_probe_ufd.fd);
+        g_probe_ufd.fd = -1;
+    }
+    uloop_timeout_cancel(&g_probe_timer);
+
+    if (failed == PROBE_PRIMARY_443) {
+        int fd = start_tcp_connect("8.8.8.8", 53);
+        if (fd >= 0) {
+            g_probe_stage = PROBE_FALLBACK_53;
+            g_probe_ufd.fd = fd;
+            uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
+            uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
+            return;
+        }
+        failed = PROBE_FALLBACK_53;
+    }
+
+    if (failed == PROBE_FALLBACK_53 && !is_ot_mode_str(g_state.mode) && g_state.wan_up) {
+        int fd = start_tcp_connect("1.1.1.1", 80);
+        if (fd >= 0) {
+            g_probe_stage = PROBE_CAPTIVE_CONN_80;
+            g_probe_buf_len = 0;
+            g_probe_ufd.fd = fd;
+            uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
+            uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
+            return;
+        }
+    }
+
+    probe_finish(0, 0);
+}
+
+static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
+    (void)events;
+    if (g_probe_stage == PROBE_IDLE) return;
+
+    if (g_probe_stage == PROBE_PRIMARY_443 || g_probe_stage == PROBE_FALLBACK_53) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+            probe_finish(1, 0);
+        } else {
+            probe_advance_after_fail();
+        }
+        return;
+    }
+
+    if (g_probe_stage == PROBE_CAPTIVE_CONN_80) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
+            probe_finish(0, 0);
+            return;
+        }
+        g_probe_stage = PROBE_CAPTIVE_SEND_80;
+        /* fall through to send request immediately */
+    }
+
+    if (g_probe_stage == PROBE_CAPTIVE_SEND_80) {
+        static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+        ssize_t n = send(u->fd, req, sizeof(req) - 1, MSG_NOSIGNAL);
+        if (n <= 0) {
+            probe_finish(0, 0);
+            return;
+        }
+        g_probe_stage = PROBE_CAPTIVE_RECV_80;
+        g_probe_buf_len = 0;
+        uloop_fd_delete(u);
+        uloop_fd_add(u, ULOOP_READ);
+        uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
+        return;
+    }
+
+    if (g_probe_stage == PROBE_CAPTIVE_RECV_80) {
+        size_t avail = sizeof(g_probe_buf) - 1 - g_probe_buf_len;
+        if (avail > 0) {
+            ssize_t n = recv(u->fd, g_probe_buf + g_probe_buf_len, avail, 0);
+            if (n > 0) {
+                g_probe_buf_len += (size_t)n;
+                g_probe_buf[g_probe_buf_len] = '\0';
+                if (strstr(g_probe_buf, "\r\n\r\n") == NULL && g_probe_buf_len < sizeof(g_probe_buf) - 1) {
+                    return;
+                }
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                return;
+            }
+        }
+        g_probe_buf[g_probe_buf_len] = '\0';
+        probe_finish(0, is_captive_http_response(g_probe_buf));
+    }
+}
+
+static void on_probe_timeout(struct uloop_timeout *t) {
+    (void)t;
+    if (g_probe_stage == PROBE_CAPTIVE_CONN_80 ||
+        g_probe_stage == PROBE_CAPTIVE_SEND_80 ||
+        g_probe_stage == PROBE_CAPTIVE_RECV_80) {
+        probe_finish(0, g_probe_buf_len > 0 ? is_captive_http_response(g_probe_buf) : 0);
+        return;
+    }
+    probe_advance_after_fail();
+}
+
+static void start_probe(void) {
+    if (g_probe_stage != PROBE_IDLE) return;
+    if (g_state.transition_in_progress || is_ot_mode_str(g_state.mode)) {
+        probe_finish(0, 0);
+        return;
+    }
+    g_state.wan_up = check_wan_default_route();
+    if (!g_state.wan_up) {
+        probe_finish(0, 0);
+        return;
+    }
+    int fd = start_tcp_connect("1.1.1.1", 443);
+    if (fd < 0) {
+        g_probe_stage = PROBE_PRIMARY_443;
+        probe_advance_after_fail();
+        return;
+    }
+    g_probe_stage = PROBE_PRIMARY_443;
+    g_probe_ufd.fd = fd;
+    uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
+    uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
+}
+
+static void on_ts_proc_exit(struct uloop_process *p, int ret) {
+    (void)p;
+    (void)ret;
+    g_ts_proc_running = false;
+}
+
+static void on_detect_proc_exit(struct uloop_process *p, int ret) {
+    (void)p;
+    (void)ret;
+    g_detect_proc_running = false;
+    if (g_detect_pending && !g_state.transition_in_progress && !g_btn_proc_running) {
+        g_detect_pending = false;
+        dispatch_detect(NULL);
+    }
+}
+
+static void dispatch_detect(const char *flag_arg) {
+    if (read_smart_policy_off()) return;
+    if (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running) {
+        g_detect_pending = true;
+        return;
+    }
+    const char *bin = cfg_path("POA_SMARTMODE_BIN", DEFAULT_SMARTMODE_BIN);
+    char *argv[4];
+    argv[0] = (char *)bin;
+    argv[1] = (char *)"detect";
+    if (flag_arg && flag_arg[0] != '\0') {
+        argv[2] = (char *)flag_arg;
+        argv[3] = NULL;
+    } else {
+        argv[2] = NULL;
+    }
+    pid_t pid = spawn_cmd(bin, argv, NULL, NULL);
+    if (pid > 0) {
+        g_detect_proc.pid = pid;
+        g_detect_proc_running = true;
+        uloop_process_add(&g_detect_proc);
+    }
+}
+
+static void on_btn_proc_exit(struct uloop_process *p, int ret) {
+    (void)p;
+    (void)ret;
+    g_btn_proc_running = false;
+    if (g_btn_pending && g_btn_desired != BTN_DESIRED_NONE && g_btn_desired != g_btn_last_dispatched) {
+        g_btn_pending = false;
+        dispatch_btn_if_ready();
+        return;
+    }
+    g_btn_pending = false;
+    if (g_detect_pending && !g_state.transition_in_progress) {
+        g_detect_pending = false;
+        dispatch_detect(NULL);
+    }
+}
+
+static void dispatch_btn_if_ready(void) {
+    if (g_btn_desired == BTN_DESIRED_NONE) return;
+    if (g_btn_proc_running) {
+        g_btn_pending = true;
+        return;
+    }
+    const char *bin = cfg_path("POA_FIELDMODE_BIN", DEFAULT_FIELDMODE_BIN);
+    const char *action = (g_btn_desired == BTN_DESIRED_KRONES) ? "switch_krones" : "switch_travel";
+    const char *ovr_env = (g_btn_desired == BTN_DESIRED_KRONES) ? "POA_MANUAL_OVERRIDE=1" : "POA_MANUAL_OVERRIDE=0";
+    char *argv[] = { (char *)bin, (char *)action, NULL };
+    pid_t pid = spawn_cmd(bin, argv, "POA_SOURCE=button", ovr_env);
+    if (pid > 0) {
+        g_btn_last_dispatched = g_btn_desired;
+        g_btn_proc.pid = pid;
+        g_btn_proc_running = true;
+        uloop_process_add(&g_btn_proc);
+    }
+}
+
+static void on_btn_debounce(struct uloop_timeout *t) {
+    (void)t;
+    dispatch_btn_if_ready();
+}
+
+static void on_err_timer(struct uloop_timeout *t) {
+    (void)t;
+    sync_led(monotonic_sec());
+    persist_state();
+}
+
+static void on_net_event(struct ubus_context *ctx, struct ubus_event_handler *ev,
+                         const char *type, struct blob_attr *msg) {
+    (void)ctx;
+    (void)ev;
+    (void)type;
+    (void)msg;
+    if (!g_state.transition_in_progress) {
+        uloop_timeout_set(&g_tick_timer, 500);
+    }
+}
+
+static void run_watchdog_and_led(void) {
+    int64_t now = monotonic_sec();
+
+    /* Safety watchdog: clear stuck transition_in_progress only if Tier-1 lock is NOT held */
+    if (g_state.transition_in_progress && (now - g_state.transition_started_mono) >= TRANSITION_TIMEOUT_SEC) {
+        const char *ctrl_lock = cfg_path("POA_CONTROL_LOCK", DEFAULT_CONTROL_LOCK);
+        int cfd = open(ctrl_lock, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+        if (cfd >= 0) {
+            if (flock(cfd, LOCK_EX | LOCK_NB) == 0) {
+                flock(cfd, LOCK_UN);
+                g_state.transition_in_progress = 0;
+                g_state.transition_target[0] = '\0';
+                copy_str(g_state.last_error, sizeof(g_state.last_error), "Cleared stale transition lock timeout");
+                read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
+                                   g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+                g_state.epoch++;
+                sync_led(now);
+                persist_state();
+                emit_state_changed("watchdog_recover");
+            }
+            close(cfd);
+        }
+    }
+
+    int prev_carrier = g_state.eth1_carrier;
+    int prev_wan = g_state.wan_up;
+    int prev_ts = g_state.ts_state;
+    int prev_stopped = g_state.ts_user_stopped;
+    enum led_pattern prev_led = g_state.led_pat;
+
+    g_state.eth1_carrier = read_eth1_carrier();
+    g_state.wan_up = check_wan_default_route();
+    g_state.ts_state = check_tailscale_iface();
+    g_state.ts_user_stopped = is_ts_user_stopped();
+    g_state.mem_avail_kb = get_mem_available_kb();
+
+    if (g_state.mem_avail_kb > 0 && g_state.mem_avail_kb < LOW_MEM_KB &&
+        (g_last_mem_warn == 0 || (now - g_last_mem_warn) >= 300)) {
+        g_last_mem_warn = now;
+        fprintf(stderr, "ar300m-guard: low MemAvailable=%ld kB (skipping drop_caches to avoid SquashFS thrashing)\n",
+                g_state.mem_avail_kb);
+        fflush(stderr);
+    }
+
+    sync_led(now);
+
+    if (prev_carrier != g_state.eth1_carrier || prev_wan != g_state.wan_up ||
+        prev_ts != g_state.ts_state || prev_stopped != g_state.ts_user_stopped ||
+        prev_led != g_state.led_pat) {
+        persist_state();
+    }
+
+    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode)) {
+        start_probe();
+    }
+}
+
+static void on_tick_timer(struct uloop_timeout *t) {
+    run_watchdog_and_led();
+    uloop_timeout_set(t, CHECK_INTERVAL_SEC * 1000);
+}
+
+/* ---- ubus object `poa.guard` methods ---- */
+
+static int handle_status(struct ubus_context *ctx, struct ubus_object *obj,
+                         struct ubus_request_data *req, const char *method,
+                         struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    (void)msg;
+
+    g_state.uptime_monotonic = monotonic_sec();
+    const struct led_pattern_spec *sp = &g_led_specs[g_state.led_pat];
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "schema_version", 1);
+    blobmsg_add_u32(&g_bb, "epoch", g_state.epoch);
+    blobmsg_add_u64(&g_bb, "updated_at", (uint64_t)(g_state.updated_at > 0 ? g_state.updated_at : 0));
+    blobmsg_add_u64(&g_bb, "uptime_monotonic", (uint64_t)(g_state.uptime_monotonic > 0 ? g_state.uptime_monotonic : 0));
+    blobmsg_add_string(&g_bb, "mode", g_state.mode);
+    blobmsg_add_string(&g_bb, "last_krones_mode", g_state.last_krones_mode);
+    blobmsg_add_string(&g_bb, "source", g_state.source);
+    blobmsg_add_u8(&g_bb, "manual_override", (uint8_t)(g_state.manual_override ? 1 : 0));
+    blobmsg_add_string(&g_bb, "switch_pos", g_state.switch_pos);
+    blobmsg_add_u8(&g_bb, "transition_in_progress", (uint8_t)(g_state.transition_in_progress ? 1 : 0));
+    blobmsg_add_string(&g_bb, "transition_target", g_state.transition_target);
+    blobmsg_add_string(&g_bb, "last_error", g_state.last_error);
+    blobmsg_add_u32(&g_bb, "eth1_carrier", (uint32_t)g_state.eth1_carrier);
+    blobmsg_add_u8(&g_bb, "wan_up", (uint8_t)(g_state.wan_up ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "internet_ok", (uint8_t)(g_state.internet_ok ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "captive_portal", (uint8_t)(g_state.captive_portal ? 1 : 0));
+    blobmsg_add_u32(&g_bb, "ts_state", (uint32_t)g_state.ts_state);
+    blobmsg_add_u8(&g_bb, "ts_user_stopped", (uint8_t)(g_state.ts_user_stopped ? 1 : 0));
+    blobmsg_add_u64(&g_bb, "mem_avail_kb", (uint64_t)(g_state.mem_avail_kb > 0 ? g_state.mem_avail_kb : 0));
+    blobmsg_add_string(&g_bb, "led_pattern", sp->name);
+    blobmsg_add_string(&g_bb, "led_trigger", sp->trigger);
+    blobmsg_add_u32(&g_bb, "led_brightness", (uint32_t)sp->brightness);
+    blobmsg_add_u32(&g_bb, "led_delay_on", (uint32_t)sp->delay_on);
+    blobmsg_add_u32(&g_bb, "led_delay_off", (uint32_t)sp->delay_off);
+
+    void *sm_tbl = blobmsg_open_table(&g_bb, "smart");
+    const struct smart_state *sm = &g_state.smart;
+    blobmsg_add_u64(&g_bb, "timestamp", (uint64_t)(sm->timestamp > 0 ? sm->timestamp : 0));
+    blobmsg_add_u32(&g_bb, "eth1_carrier", (uint32_t)sm->eth1_carrier);
+    blobmsg_add_string(&g_bb, "current_mode", sm->current_mode);
+    blobmsg_add_string(&g_bb, "detected_type", sm->detected_type);
+    blobmsg_add_string(&g_bb, "recommended_mode", sm->recommended_mode);
+    blobmsg_add_string(&g_bb, "matched_profile", sm->matched_profile);
+    blobmsg_add_string(&g_bb, "confidence", sm->confidence);
+    blobmsg_add_string(&g_bb, "evidence", sm->evidence);
+    blobmsg_add_string(&g_bb, "action_taken", sm->action_taken);
+    blobmsg_add_string(&g_bb, "suggested_ip", sm->suggested_ip);
+    blobmsg_add_string(&g_bb, "suggested_mask", sm->suggested_mask);
+    blobmsg_add_string(&g_bb, "suggested_gw", sm->suggested_gw);
+    blobmsg_add_string(&g_bb, "suggested_routes", sm->suggested_routes);
+    void *hist_arr = blobmsg_open_array(&g_bb, "history");
+    for (int i = 0; i < sm->history_count; i++) {
+        void *entry = blobmsg_open_table(&g_bb, NULL);
+        blobmsg_add_u64(&g_bb, "ts", (uint64_t)(sm->history[i].ts > 0 ? sm->history[i].ts : 0));
+        blobmsg_add_string(&g_bb, "type", sm->history[i].type);
+        blobmsg_add_string(&g_bb, "recommended", sm->history[i].recommended);
+        blobmsg_add_string(&g_bb, "action", sm->history[i].action);
+        blobmsg_add_string(&g_bb, "evidence", sm->history[i].evidence);
+        blobmsg_close_table(&g_bb, entry);
+    }
+    blobmsg_close_array(&g_bb, hist_arr);
+    blobmsg_close_table(&g_bb, sm_tbl);
+
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+enum {
+    NT_PHASE,
+    NT_MODE,
+    NT_SOURCE,
+    NT_MANUAL_OVR,
+    NT_LAST_KRONES,
+    NT_ERROR,
+    __NT_MAX
+};
+
+static const struct blobmsg_policy g_notify_policy[__NT_MAX] = {
+    [NT_PHASE]       = { .name = "phase",            .type = BLOBMSG_TYPE_STRING },
+    [NT_MODE]        = { .name = "mode",             .type = BLOBMSG_TYPE_STRING },
+    [NT_SOURCE]      = { .name = "source",           .type = BLOBMSG_TYPE_STRING },
+    [NT_MANUAL_OVR]  = { .name = "manual_override",  .type = BLOBMSG_TYPE_UNSPEC },
+    [NT_LAST_KRONES] = { .name = "last_krones_mode", .type = BLOBMSG_TYPE_STRING },
+    [NT_ERROR]       = { .name = "error",            .type = BLOBMSG_TYPE_STRING },
+};
+
+static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object *obj,
+                                    struct ubus_request_data *req, const char *method,
+                                    struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    struct blob_attr *tb[__NT_MAX];
+    blobmsg_parse(g_notify_policy, __NT_MAX, tb, blob_data(msg), blob_len(msg));
+
+    const char *phase = tb[NT_PHASE] ? blobmsg_get_string(tb[NT_PHASE]) : "";
+    const char *mode = tb[NT_MODE] ? blobmsg_get_string(tb[NT_MODE]) : "";
+    const char *source = tb[NT_SOURCE] ? blobmsg_get_string(tb[NT_SOURCE]) : "";
+    const char *lastk = tb[NT_LAST_KRONES] ? blobmsg_get_string(tb[NT_LAST_KRONES]) : "";
+    const char *err = tb[NT_ERROR] ? blobmsg_get_string(tb[NT_ERROR]) : "";
+    int64_t ovr = blob_get_i64_def(tb[NT_MANUAL_OVR], -1);
+    int64_t now = monotonic_sec();
+
+    if (strcmp(phase, "begin") == 0) {
+        probe_cancel();
+        g_state.transition_in_progress = 1;
+        g_state.transition_started_mono = now;
+        copy_str(g_state.transition_target, sizeof(g_state.transition_target), mode);
+        sync_led(now);
+        persist_state();
+    } else if (strcmp(phase, "commit") == 0) {
+        g_state.transition_in_progress = 0;
+        g_state.transition_target[0] = '\0';
+        g_state.error_until_mono = 0;
+        g_state.last_error[0] = '\0';
+        if (is_valid_mode(mode)) {
+            copy_str(g_state.mode, sizeof(g_state.mode), mode);
+            copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), mode);
+        }
+        if (is_ot_mode_str(lastk)) copy_str(g_state.last_krones_mode, sizeof(g_state.last_krones_mode), lastk);
+        if (source[0] != '\0') copy_str(g_state.source, sizeof(g_state.source), source);
+        if (ovr == 0 || ovr == 1) g_state.manual_override = (int)ovr;
+        if (is_ot_mode_str(g_state.mode)) {
+            probe_cancel();
+            g_state.internet_ok = 0;
+            g_state.captive_portal = 0;
+        }
+        g_state.epoch++;
+        sync_led(now);
+        persist_state();
+        emit_state_changed("transition_commit");
+        if (!is_ot_mode_str(g_state.mode)) start_probe();
+        if (g_detect_pending && !g_btn_proc_running) {
+            g_detect_pending = false;
+            dispatch_detect(NULL);
+        }
+    } else if (strcmp(phase, "abort") == 0) {
+        g_state.transition_in_progress = 0;
+        g_state.transition_target[0] = '\0';
+        if (is_valid_mode(mode)) {
+            copy_str(g_state.mode, sizeof(g_state.mode), mode);
+        } else {
+            read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
+                               g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+        }
+        if (err[0] != '\0') {
+            copy_str(g_state.last_error, sizeof(g_state.last_error), err);
+            g_state.error_until_mono = now + CONFLICT_HOLD_SEC;
+            uloop_timeout_set(&g_err_timer, (CONFLICT_HOLD_SEC + 1) * 1000);
+        }
+        g_state.epoch++;
+        sync_led(now);
+        persist_state();
+        emit_state_changed("transition_abort");
+    } else {
+        blob_buf_init(&g_bb, 0);
+        blobmsg_add_u32(&g_bb, "rc", 1);
+        blobmsg_add_string(&g_bb, "error", "Invalid phase");
+        ubus_send_reply(ctx, req, g_bb.head);
+        return UBUS_STATUS_OK;
+    }
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u32(&g_bb, "epoch", g_state.epoch);
+    blobmsg_add_string(&g_bb, "led_pattern", g_led_specs[g_state.led_pat].name);
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+enum {
+    BTN_NAME,
+    BTN_ACTION,
+    __BTN_MAX
+};
+
+static const struct blobmsg_policy g_button_policy[__BTN_MAX] = {
+    [BTN_NAME]   = { .name = "button", .type = BLOBMSG_TYPE_STRING },
+    [BTN_ACTION] = { .name = "action", .type = BLOBMSG_TYPE_STRING },
+};
+
+static int handle_button_event(struct ubus_context *ctx, struct ubus_object *obj,
+                               struct ubus_request_data *req, const char *method,
+                               struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    struct blob_attr *tb[__BTN_MAX];
+    blobmsg_parse(g_button_policy, __BTN_MAX, tb, blob_data(msg), blob_len(msg));
+
+    const char *button = tb[BTN_NAME] ? blobmsg_get_string(tb[BTN_NAME]) : "";
+    const char *action = tb[BTN_ACTION] ? blobmsg_get_string(tb[BTN_ACTION]) : "";
+
+    if (strcmp(action, "pressed") != 0 ||
+        (strcmp(button, "BTN_0") != 0 && strcmp(button, "BTN_1") != 0)) {
+        blob_buf_init(&g_bb, 0);
+        blobmsg_add_u32(&g_bb, "rc", 0);
+        blobmsg_add_u8(&g_bb, "accepted", 0);
+        ubus_send_reply(ctx, req, g_bb.head);
+        return UBUS_STATUS_OK;
+    }
+
+    btn_apply_press(&g_state, &g_btn_desired, button);
+    uloop_timeout_set(&g_btn_debounce_timer, BTN_DEBOUNCE_MS);
+    persist_state();
+    emit_state_changed("button_event");
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u8(&g_bb, "accepted", 1);
+    blobmsg_add_string(&g_bb, "switch_pos", g_state.switch_pos);
+    blobmsg_add_u8(&g_bb, "manual_override", (uint8_t)(g_state.manual_override ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "queued", 1);
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+enum {
+    RS_TS,
+    RS_CARRIER,
+    RS_CURMODE,
+    RS_TYPE,
+    RS_REC,
+    RS_PROF,
+    RS_CONF,
+    RS_EVID,
+    RS_ACT,
+    RS_IP,
+    RS_MASK,
+    RS_GW,
+    RS_ROUTES,
+    __RS_MAX
+};
+
+static const struct blobmsg_policy g_report_smart_policy[__RS_MAX] = {
+    [RS_TS]      = { .name = "timestamp",        .type = BLOBMSG_TYPE_UNSPEC },
+    [RS_CARRIER] = { .name = "eth1_carrier",     .type = BLOBMSG_TYPE_UNSPEC },
+    [RS_CURMODE] = { .name = "current_mode",     .type = BLOBMSG_TYPE_STRING },
+    [RS_TYPE]    = { .name = "detected_type",    .type = BLOBMSG_TYPE_STRING },
+    [RS_REC]     = { .name = "recommended_mode", .type = BLOBMSG_TYPE_STRING },
+    [RS_PROF]    = { .name = "matched_profile",  .type = BLOBMSG_TYPE_STRING },
+    [RS_CONF]    = { .name = "confidence",       .type = BLOBMSG_TYPE_STRING },
+    [RS_EVID]    = { .name = "evidence",         .type = BLOBMSG_TYPE_STRING },
+    [RS_ACT]     = { .name = "action_taken",     .type = BLOBMSG_TYPE_STRING },
+    [RS_IP]      = { .name = "suggested_ip",     .type = BLOBMSG_TYPE_STRING },
+    [RS_MASK]    = { .name = "suggested_mask",   .type = BLOBMSG_TYPE_STRING },
+    [RS_GW]      = { .name = "suggested_gw",     .type = BLOBMSG_TYPE_STRING },
+    [RS_ROUTES]  = { .name = "suggested_routes", .type = BLOBMSG_TYPE_STRING },
+};
+
+static int handle_report_smart(struct ubus_context *ctx, struct ubus_object *obj,
+                               struct ubus_request_data *req, const char *method,
+                               struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    struct blob_attr *tb[__RS_MAX];
+    blobmsg_parse(g_report_smart_policy, __RS_MAX, tb, blob_data(msg), blob_len(msg));
+
+    struct smart_state *sm = &g_state.smart;
+    int64_t ts = blob_get_i64_def(tb[RS_TS], (int64_t)time(NULL));
+    sm->timestamp = ts;
+    sm->eth1_carrier = (int)blob_get_i64_def(tb[RS_CARRIER], g_state.eth1_carrier);
+    g_state.eth1_carrier = sm->eth1_carrier;
+
+    copy_str(sm->current_mode, sizeof(sm->current_mode), tb[RS_CURMODE] ? blobmsg_get_string(tb[RS_CURMODE]) : g_state.mode);
+    copy_str(sm->detected_type, sizeof(sm->detected_type), tb[RS_TYPE] ? blobmsg_get_string(tb[RS_TYPE]) : "");
+    copy_str(sm->recommended_mode, sizeof(sm->recommended_mode), tb[RS_REC] ? blobmsg_get_string(tb[RS_REC]) : "");
+    copy_str(sm->matched_profile, sizeof(sm->matched_profile), tb[RS_PROF] ? blobmsg_get_string(tb[RS_PROF]) : "");
+    copy_str(sm->confidence, sizeof(sm->confidence), tb[RS_CONF] ? blobmsg_get_string(tb[RS_CONF]) : "none");
+    copy_str(sm->evidence, sizeof(sm->evidence), tb[RS_EVID] ? blobmsg_get_string(tb[RS_EVID]) : "");
+    copy_str(sm->action_taken, sizeof(sm->action_taken), tb[RS_ACT] ? blobmsg_get_string(tb[RS_ACT]) : "");
+    copy_str(sm->suggested_ip, sizeof(sm->suggested_ip), tb[RS_IP] ? blobmsg_get_string(tb[RS_IP]) : "");
+    copy_str(sm->suggested_mask, sizeof(sm->suggested_mask), tb[RS_MASK] ? blobmsg_get_string(tb[RS_MASK]) : "");
+    copy_str(sm->suggested_gw, sizeof(sm->suggested_gw), tb[RS_GW] ? blobmsg_get_string(tb[RS_GW]) : "");
+    copy_str(sm->suggested_routes, sizeof(sm->suggested_routes), tb[RS_ROUTES] ? blobmsg_get_string(tb[RS_ROUTES]) : "");
+
+    smart_record_history(sm, ts, sm->detected_type, sm->recommended_mode, sm->action_taken, sm->evidence);
+    persist_state();
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+enum {
+    RD_MODE,
+    RD_REASON,
+    RD_CARRIER,
+    __RD_MAX
+};
+
+static const struct blobmsg_policy g_detect_policy[__RD_MAX] = {
+    [RD_MODE]    = { .name = "mode",    .type = BLOBMSG_TYPE_STRING },
+    [RD_REASON]  = { .name = "reason",  .type = BLOBMSG_TYPE_STRING },
+    [RD_CARRIER] = { .name = "carrier", .type = BLOBMSG_TYPE_UNSPEC },
+};
+
+static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *obj,
+                                 struct ubus_request_data *req, const char *method,
+                                 struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    struct blob_attr *tb[__RD_MAX];
+    blobmsg_parse(g_detect_policy, __RD_MAX, tb, blob_data(msg), blob_len(msg));
+
+    if (tb[RD_CARRIER]) {
+        g_state.eth1_carrier = (int)blob_get_i64_def(tb[RD_CARRIER], g_state.eth1_carrier) ? 1 : 0;
+    }
+    const char *mode = tb[RD_MODE] ? blobmsg_get_string(tb[RD_MODE]) : "policy";
+    const char *flag = NULL;
+    if (strcmp(mode, "apply") == 0) flag = "--apply";
+    else if (strcmp(mode, "suggest") == 0) flag = "--suggest";
+
+    if (read_smart_policy_off() && !flag) {
+        blob_buf_init(&g_bb, 0);
+        blobmsg_add_u32(&g_bb, "rc", 0);
+        blobmsg_add_u8(&g_bb, "queued", 0);
+        blobmsg_add_string(&g_bb, "skipped", "policy_off");
+        ubus_send_reply(ctx, req, g_bb.head);
+        return UBUS_STATUS_OK;
+    }
+
+    bool busy = (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running);
+    dispatch_detect(flag);
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u8(&g_bb, "queued", (uint8_t)(busy ? 1 : 0));
+    blobmsg_add_u8(&g_bb, "started", (uint8_t)(!busy ? 1 : 0));
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+static int handle_probe_now(struct ubus_context *ctx, struct ubus_object *obj,
+                            struct ubus_request_data *req, const char *method,
+                            struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    (void)msg;
+    bool triggered = false;
+    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode)) {
+        start_probe();
+        triggered = true;
+    }
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u8(&g_bb, "triggered", (uint8_t)(triggered ? 1 : 0));
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+enum {
+    SO_OVR,
+    __SO_MAX
+};
+
+static const struct blobmsg_policy g_override_policy[__SO_MAX] = {
+    [SO_OVR] = { .name = "manual_override", .type = BLOBMSG_TYPE_BOOL },
+};
+
+static int handle_set_override(struct ubus_context *ctx, struct ubus_object *obj,
+                               struct ubus_request_data *req, const char *method,
+                               struct blob_attr *msg) {
+    (void)obj;
+    (void)method;
+    struct blob_attr *tb[__SO_MAX];
+    blobmsg_parse(g_override_policy, __SO_MAX, tb, blob_data(msg), blob_len(msg));
+
+    if (!tb[SO_OVR]) {
+        blob_buf_init(&g_bb, 0);
+        blobmsg_add_u32(&g_bb, "rc", 1);
+        blobmsg_add_string(&g_bb, "error", "manual_override boolean required");
+        ubus_send_reply(ctx, req, g_bb.head);
+        return UBUS_STATUS_OK;
+    }
+    g_state.manual_override = blobmsg_get_bool(tb[SO_OVR]) ? 1 : 0;
+    g_state.epoch++;
+    persist_state();
+    emit_state_changed("set_override");
+
+    blob_buf_init(&g_bb, 0);
+    blobmsg_add_u32(&g_bb, "rc", 0);
+    blobmsg_add_u8(&g_bb, "manual_override", (uint8_t)(g_state.manual_override ? 1 : 0));
+    blobmsg_add_u32(&g_bb, "epoch", g_state.epoch);
+    ubus_send_reply(ctx, req, g_bb.head);
+    return UBUS_STATUS_OK;
+}
+
+static const struct ubus_method g_guard_methods[] = {
+    UBUS_METHOD_NOARG("status",            handle_status),
+    UBUS_METHOD("notify_transition",       handle_notify_transition, g_notify_policy),
+    UBUS_METHOD("button_event",            handle_button_event,      g_button_policy),
+    UBUS_METHOD("report_smart",            handle_report_smart,      g_report_smart_policy),
+    UBUS_METHOD("request_detect",          handle_request_detect,    g_detect_policy),
+    UBUS_METHOD_NOARG("probe_now",         handle_probe_now),
+    UBUS_METHOD("set_override",            handle_set_override,      g_override_policy),
+};
+
+static struct ubus_object_type g_guard_obj_type =
+    UBUS_OBJECT_TYPE("poa.guard", g_guard_methods);
+
+static struct ubus_object g_guard_obj = {
+    .name = "poa.guard",
+    .type = &g_guard_obj_type,
+    .methods = g_guard_methods,
+    .n_methods = ARRAY_SIZE(g_guard_methods),
+};
+
+static void on_ubus_connect(struct ubus_context *ctx) {
+    int rc = ubus_add_object(ctx, &g_guard_obj);
+    if (rc != 0) {
+        fprintf(stderr, "ar300m-guard: ubus_add_object(poa.guard) failed: %s\n", ubus_strerror(rc));
+        return;
+    }
+    g_net_ev.cb = on_net_event;
+    (void)ubus_register_event_handler(ctx, &g_net_ev, "network.interface");
+    g_ubus_ready = true;
+}
+
+static void handle_sig(int sig) {
+    (void)sig;
+    g_running = 0;
+    uloop_end();
+}
+
+static int run_daemon(void) {
     signal(SIGTERM, handle_sig);
     signal(SIGINT, handle_sig);
+    signal(SIGPIPE, SIG_IGN);
+
+    init_state();
+    sync_led(g_state.uptime_monotonic);
+    persist_state();
+
+    uloop_init();
+
+    g_probe_ufd.fd = -1;
+    g_probe_ufd.cb = on_probe_fd;
+    g_probe_timer.cb = on_probe_timeout;
+    g_tick_timer.cb = on_tick_timer;
+    g_btn_debounce_timer.cb = on_btn_debounce;
+    g_err_timer.cb = on_err_timer;
+    g_btn_proc.cb = on_btn_proc_exit;
+    g_detect_proc.cb = on_detect_proc_exit;
+    g_ts_proc.cb = on_ts_proc_exit;
+
+    g_ubus.path = NULL;
+    g_ubus.cb = on_ubus_connect;
+    ubus_auto_connect(&g_ubus);
+
+    uloop_timeout_set(&g_tick_timer, 500);
+    uloop_run();
+
+    probe_cancel();
+    uloop_timeout_cancel(&g_tick_timer);
+    uloop_timeout_cancel(&g_btn_debounce_timer);
+    uloop_timeout_cancel(&g_err_timer);
+    if (g_ubus_ready) {
+        (void)ubus_unregister_event_handler(&g_ubus.ctx, &g_net_ev);
+        (void)ubus_remove_object(&g_ubus.ctx, &g_guard_obj);
+        g_ubus_ready = false;
+    }
+    ubus_auto_shutdown(&g_ubus);
+    blob_buf_free(&g_bb);
+    uloop_done();
+
+    g_state.led_pat = LED_PAT_OFF;
+    apply_led_pattern(LED_PAT_OFF);
+    persist_state();
+    return 0;
+}
+
+#else /* !AR300M_USE_UBUS */
+
+static int probe_tcp_blocking(const char *ip, uint16_t port, int timeout_ms) {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
+        close(fd);
+        return 0;
+    }
+
+    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc == 0) {
+        close(fd);
+        return 1;
+    }
+    if (errno != EINPROGRESS) {
+        close(fd);
+        return 0;
+    }
+
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+    rc = poll(&pfd, 1, timeout_ms);
+    int ok = 0;
+    if (rc > 0 && (pfd.revents & POLLOUT)) {
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) ok = 1;
+    }
+    close(fd);
+    return ok;
+}
+
+static int probe_captive_blocking(int timeout_ms) {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(80);
+    if (inet_pton(AF_INET, "1.1.1.1", &sa.sin_addr) != 1) {
+        close(fd);
+        return 0;
+    }
+    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return 0;
+    }
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+    if (poll(&pfd, 1, timeout_ms) <= 0) {
+        close(fd);
+        return 0;
+    }
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
+        close(fd);
+        return 0;
+    }
+    static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+    if (send(fd, req, sizeof(req) - 1, MSG_NOSIGNAL) <= 0) {
+        close(fd);
+        return 0;
+    }
+    char buf[1024];
+    size_t got = 0;
+    pfd.events = POLLIN;
+    while (got < sizeof(buf) - 1 && poll(&pfd, 1, timeout_ms) > 0) {
+        ssize_t n = recv(fd, buf + got, sizeof(buf) - 1 - got, 0);
+        if (n <= 0) break;
+        got += (size_t)n;
+        buf[got] = '\0';
+        if (strstr(buf, "\r\n\r\n") != NULL) break;
+    }
+    close(fd);
+    buf[got] = '\0';
+    return got > 0 ? is_captive_http_response(buf) : 0;
+}
+
+static void handle_sig(int sig) {
+    (void)sig;
+    g_running = 0;
+}
+
+static int run_daemon(void) {
+    signal(SIGTERM, handle_sig);
+    signal(SIGINT, handle_sig);
+    signal(SIGPIPE, SIG_IGN);
+
+    init_state();
 
     int ts_missing_streak = 0;
     int64_t last_ts_restart = 0;
     int64_t last_mem_warn = 0;
 
     while (g_running) {
-        int ot_mode = is_ot_mode();
-        int ts_stopped = is_ts_user_stopped();
         int64_t now = monotonic_sec();
+        read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
+                           g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+        g_state.eth1_carrier = read_eth1_carrier();
+        g_state.wan_up = check_wan_default_route();
+        g_state.ts_state = check_tailscale_iface();
+        g_state.ts_user_stopped = is_ts_user_stopped();
+        g_state.mem_avail_kb = get_mem_available_kb();
 
-        if (ot_mode) {
-            /* Never leak external TCP SYNs onto Krones OT networks */
+        if (is_ot_mode_str(g_state.mode)) {
+            g_state.internet_ok = 0;
+            g_state.captive_portal = 0;
             ts_missing_streak = 0;
-            set_led_state(1);
-        } else {
-            int inet_ok = check_internet();
-            int ts_state = check_tailscale_iface();
-
-            if (!inet_ok) {
-                set_led_state(0);
-                ts_missing_streak = 0;
-            } else if (ts_state == 2) {
-                set_led_state(2);
-                ts_missing_streak = 0;
-            } else {
-                set_led_state(1);
-                if (ts_state == 0 && !ts_stopped) {
-                    ts_missing_streak++;
-                    if (ts_missing_streak >= 3 && (last_ts_restart == 0 || (now - last_ts_restart) >= 60)) {
-                        last_ts_restart = now;
-                        ts_missing_streak = 0;
-                        restart_tailscale();
-                    }
-                } else {
+        } else if (!g_state.wan_up) {
+            g_state.internet_ok = 0;
+            g_state.captive_portal = 0;
+            ts_missing_streak = 0;
+        } else if (probe_tcp_blocking("1.1.1.1", 443, PROBE_TIMEOUT_MS) ||
+                   probe_tcp_blocking("8.8.8.8", 53, PROBE_TIMEOUT_MS)) {
+            g_state.internet_ok = 1;
+            g_state.captive_portal = 0;
+            if (g_state.ts_state == 0 && !g_state.ts_user_stopped) {
+                ts_missing_streak++;
+                if (ts_missing_streak >= 3 && (last_ts_restart == 0 || (now - last_ts_restart) >= 60)) {
+                    last_ts_restart = now;
                     ts_missing_streak = 0;
+                    char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
+                    pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
+                    if (pid > 0) {
+                        int st = 0;
+                        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+                    }
                 }
+            } else {
+                ts_missing_streak = 0;
             }
+        } else {
+            g_state.internet_ok = 0;
+            g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
+            ts_missing_streak = 0;
         }
 
-        long avail_kb = get_mem_available_kb();
-        if (avail_kb > 0 && avail_kb < LOW_MEM_KB && (last_mem_warn == 0 || (now - last_mem_warn) >= 300)) {
+        if (g_state.mem_avail_kb > 0 && g_state.mem_avail_kb < LOW_MEM_KB &&
+            (last_mem_warn == 0 || (now - last_mem_warn) >= 300)) {
             last_mem_warn = now;
-            fprintf(stderr, "ar300m-guard: low MemAvailable=%ld kB (skipping drop_caches to avoid SquashFS thrashing)\n", avail_kb);
+            fprintf(stderr, "ar300m-guard: low MemAvailable=%ld kB (skipping drop_caches to avoid SquashFS thrashing)\n",
+                    g_state.mem_avail_kb);
             fflush(stderr);
         }
+
+        sync_led(now);
+        g_state.updated_at = (int64_t)time(NULL);
+        g_state.uptime_monotonic = now;
+        (void)write_state_json_atomic(&g_state);
 
         for (int i = 0; i < CHECK_INTERVAL_SEC && g_running; i++) {
             sleep(1);
         }
     }
 
-    set_led_state(-1);
+    g_state.led_pat = LED_PAT_OFF;
+    apply_led_pattern(LED_PAT_OFF);
+    g_state.updated_at = (int64_t)time(NULL);
+    g_state.uptime_monotonic = monotonic_sec();
+    (void)write_state_json_atomic(&g_state);
     return 0;
+}
+
+#endif /* AR300M_USE_UBUS */
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--self-test") == 0) {
+        return run_self_test();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--once") == 0) {
+        init_state();
+        sync_led(g_state.uptime_monotonic);
+        return write_state_json_atomic(&g_state) == 0 ? 0 : 1;
+    }
+    return run_daemon();
 }

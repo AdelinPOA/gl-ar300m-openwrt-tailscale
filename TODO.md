@@ -116,3 +116,14 @@
 - [x] `[P1]` Verify Classic LuCI (`/cgi-bin/luci/`) and POA Command Center (`/poa/`) under concurrent polling and active diagnostics (`traceroute`, `ot_scan`, `smart_detect`). *(Verified live: HTTP→HTTPS redirect `307`, `https://192.168.8.1/poa/` `200`, `https://192.168.8.1/cgi-bin/luci/` Bootstrap login form `403`, 5 concurrent `overview` calls succeeded during background `tool_test` ping, leading-dash `-c1` and `/16` overlap rejected with `rc: 1`.)*
 
 **Exit Gate:** All automated software/runtime checks passed on `GL-AR300M16` with the final `luci.tailscale` fix baked into SquashFS ROM. Remaining manual items: rotate `root` password directly (`ssh root@192.168.8.1 passwd`) and run the 3 physical-cable/hand checks above.
+
+---
+
+## Phase 6 — Control-Plane Hardening (Zero Split-Brain & Native `poa.guard` ubus)
+
+- [x] `[P0]` Unify control-plane locking & atomic runtime state via `files/usr/lib/poa/control.sh` (two-tier deadlock-free lock hierarchy `/var/lock/poa-control.lock` FD 9 + `/var/lock/poa-state.lock` FD 7, verified lock inheritance for `smart-mode.sh` → `field-mode.sh`, `poa_run_nolock` preventing FD 9 leaks to daemons/probes, single atomic `/tmp/run/poa-state.json`).
+- [x] `[P0]` Upgrade `package/ar300m-guard/src/ar300m-guard.c` (`v2.0.0`) and `Makefile` to expose native `poa.guard` ubus object via `libubus` + `uloop` (`status`, `notify_transition`, `button_event`, `report_smart`, `request_detect`, `probe_now`, `set_override`), emit `poa.state_changed`, subscribe to `network.interface`, and run non-blocking async TCP + HTTP captive-portal probes (skipped on OT modes).
+- [x] `[P1]` Enforce deterministic `green:status` LED priority table (solely owned by `ar300m-guard`) and debounced 400 ms `BTN_0`/`BTN_1` slide-switch reconciliation with rapid-reversal convergence + fallback worker.
+- [x] `[P1]` Wire `poa-smartd`, `luci.poaui`, `luci.poaui-diag`, `luci.fieldmode`, `luci-app-poaui.json`, and `app.js` to consume `poa.guard` natively (with `/tmp/run/poa-state.json` fallback and `state_epoch`-triggered UI refresh).
+- [x] `[P1]` Add non-duplicating `files/lib/upgrade/keep.d/poa-control` (`/etc/config/fieldmode`, `/etc/config/poaui`, `/etc/wireguard/`, `/etc/ethers`, `/etc/iproute2/rt_tables`) and harden `files/etc/uci-defaults/99-ar300m-ultimate` to preserve custom user/WireGuard/network overrides across sysupgrade.
+- [x] `[P1]` Expand `scripts/test-refactor.sh` and `.github/workflows/ci.yml` with `ar300m-guard --self-test`, `AR300M_USE_UBUS=1` stub + OpenWrt MIPS cross-compile checks, concurrency/lock-contention/inheritance/FD-9-leak/manual-override/button-reversal/sysupgrade-preservation tests, and `keep.d` deduplication checks.

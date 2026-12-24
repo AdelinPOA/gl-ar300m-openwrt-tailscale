@@ -1,52 +1,28 @@
 #!/bin/sh
-# GL-AR300M Field Mode Engine v3 (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
-# Hardened: mutual-exclusion locking, strict IPv4/CIDR/overlap math,
-# safe L2 DHCPv4/v6/RA teardown order, zero default-route leak on OT.
+# GL-AR300M Field Mode Engine v4 (Travel / Krones Line / Krones Machine PROFINET / L2 Bridge)
+# Hardened: unified Tier-1 control-plane lock (control.sh), atomic poa.guard transitions,
+# strict IPv4/CIDR/overlap math, safe L2 DHCPv4/v6/RA teardown order, zero default-route leak.
 set -e
 
-ACTION="$1"
-LOCK_FILE="/var/lock/fieldmode.lock"
-LOCK_DIR="/tmp/fieldmode.lock"
-USE_LOCKDIR=0
+# shellcheck source=/usr/lib/poa/control.sh
+. "${POA_CONTROL_LIB:-/usr/lib/poa/control.sh}"
 
+ACTION="$1"
+SOURCE="${POA_SOURCE:-cli}"
+TRANSITION_OPEN=0
+TRANSITION_PREV_MODE=""
+TRANSITION_ERR=""
+
+# shellcheck disable=SC2329
 cleanup() {
-	[ "$USE_LOCKDIR" = "1" ] && rm -rf "$LOCK_DIR" || true
+	_rc=$?
+	if [ "$TRANSITION_OPEN" = "1" ]; then
+		TRANSITION_OPEN=0
+		poa_guard_notify_transition "abort" "$TRANSITION_PREV_MODE" "$SOURCE" "-1" "" "${TRANSITION_ERR:-Field mode switch aborted (rc=$_rc)}" || true
+	fi
+	poa_lock_release || true
 }
 trap cleanup EXIT
-
-acquire_lock() {
-	if command -v flock >/dev/null 2>&1; then
-		mkdir -p /var/lock
-		exec 8>"$LOCK_FILE"
-		tries=0
-		# BusyBox flock supports [-sxun] only (no -w timeout flag)
-		while ! flock -n 8; do
-			tries=$((tries + 1))
-			if [ "$tries" -ge 15 ]; then
-				echo "ERROR: Field Mode switch already in progress"
-				exit 1
-			fi
-			sleep 1
-		done
-	else
-		USE_LOCKDIR=1
-		tries=0
-		while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")"
-			if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
-				rm -rf "$LOCK_DIR"
-				continue
-			fi
-			tries=$((tries + 1))
-			if [ "$tries" -ge 15 ]; then
-				echo "ERROR: Field Mode switch already in progress"
-				exit 1
-			fi
-			sleep 1
-		done
-		printf '%s\n' "$$" > "$LOCK_DIR/pid"
-	fi
-}
 
 valid_ipv4() {
 	printf '%s' "$1" | awk -F. '
@@ -215,7 +191,7 @@ check_arp_conflict() {
 
 	if command -v arping >/dev/null 2>&1; then
 		local out
-		out=$(arping -D -I eth1 -c 2 -w 2 -- "$ip" 2>&1 || true)
+		out=$(poa_run_nolock arping -D -I eth1 -c 2 -w 2 -- "$ip" 2>&1 || true)
 		if printf '%s' "$out" | grep -qiE "Unicast reply|Received [1-9]"; then
 			echo "CONFLICT: IP $ip is already in use on eth1! Aborted to protect line."
 			return 1
@@ -226,7 +202,7 @@ check_arp_conflict() {
 
 reload_odhcpd() {
 	if [ -x /etc/init.d/odhcpd ]; then
-		/etc/init.d/odhcpd "$1" >/dev/null 2>&1 || true
+		poa_run_nolock /etc/init.d/odhcpd "$1" >/dev/null 2>&1 || true
 	fi
 }
 
@@ -238,18 +214,30 @@ apply_mode() {
 	local ot_routes="$5"
 	local arp_chk="${6:-1}"
 
+	case "$mode" in
+		travel|krones_machine|krones_line|krones_l2) ;;
+		*)
+			echo "ERROR: Unknown mode '$mode'"
+			return 1
+			;;
+	esac
+
 	case "$arp_chk" in
 		1|true) arp_chk="1" ;;
 		0|false) arp_chk="0" ;;
 		*) arp_chk="1" ;;
 	esac
 
-	ensure_fieldmode_config
-	ensure_ot_firewall
+	local manual_ovr="0"
+	if [ "${POA_MANUAL_OVERRIDE:-}" = "0" ] || [ "${POA_MANUAL_OVERRIDE:-}" = "1" ]; then
+		manual_ovr="$POA_MANUAL_OVERRIDE"
+	elif [ "$SOURCE" = "smart" ] || [ "$mode" = "travel" ]; then
+		manual_ovr="0"
+	else
+		manual_ovr="1"
+	fi
 
-	local prev_mode
-	prev_mode=$(uci -q get fieldmode.global.mode || echo "travel")
-
+	# Validate all user/profile parameters BEFORE announcing transition or touching UCI
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
 		if ! valid_ipv4 "$ot_ip"; then
 			echo "ERROR: Invalid OT IPv4 address '$ot_ip'"
@@ -284,14 +272,35 @@ apply_mode() {
 			done
 			set +f
 		fi
-		if [ "$arp_chk" = "1" ]; then
-			check_arp_conflict "$ot_ip" || return 1
+	fi
+
+	ensure_fieldmode_config
+	ensure_ot_firewall
+
+	local prev_mode
+	prev_mode=$(uci -q get fieldmode.global.mode || echo "travel")
+
+	TRANSITION_PREV_MODE="$prev_mode"
+	TRANSITION_ERR=""
+	TRANSITION_OPEN=1
+	poa_guard_notify_transition "begin" "$mode" "$SOURCE" "$manual_ovr" || true
+
+	if { [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; } && [ "$arp_chk" = "1" ]; then
+		if ! check_arp_conflict "$ot_ip"; then
+			TRANSITION_ERR="CONFLICT: IP $ot_ip is already in use on eth1"
+			TRANSITION_OPEN=0
+			poa_guard_notify_transition "abort" "$prev_mode" "$SOURCE" "-1" "" "$TRANSITION_ERR" || true
+			return 1
 		fi
 	fi
 
 	# Persist global state; preserve saved OT settings when switching to travel or krones_l2
 	uci set fieldmode.global.mode="$mode"
-	[ "$mode" != "travel" ] && uci set fieldmode.global.last_krones_mode="$mode"
+	local last_krones_val=""
+	if [ "$mode" != "travel" ]; then
+		uci set fieldmode.global.last_krones_mode="$mode"
+		last_krones_val="$mode"
+	fi
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
 		uci set fieldmode.global.ot_ip="$ot_ip"
 		uci set fieldmode.global.ot_netmask="$ot_mask"
@@ -393,43 +402,44 @@ apply_mode() {
 		uci set dhcp.lan.ra='disabled'
 		uci -q delete dhcp.ot || true
 		;;
-
-	*)
-		echo "ERROR: Unknown mode '$mode'"
-		return 1
-		;;
 	esac
 
 	# Safe sequencing to prevent ANY rogue DHCPv4 / DHCPv6 / RA window on eth1:
+	# External service daemons MUST run via poa_run_nolock so they never inherit lock FD 9.
 	if [ "$mode" = "krones_l2" ]; then
 		# Entering L2 Bridge: stop DHCPv4 + DHCPv6/RA FIRST, THEN bridge eth1!
 		uci commit dhcp
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		poa_run_nolock /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 		reload_odhcpd stop
 		uci commit network
-		/etc/init.d/network reload
-		/etc/init.d/firewall reload
+		poa_run_nolock /etc/init.d/network reload
+		poa_run_nolock /etc/init.d/firewall reload
 	elif [ "$prev_mode" = "krones_l2" ]; then
 		# Leaving L2 Bridge: unbridge eth1 FIRST, THEN re-enable DHCPv4 + DHCPv6/RA!
 		uci commit network
-		/etc/init.d/network reload
+		poa_run_nolock /etc/init.d/network reload
 		uci commit dhcp
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		poa_run_nolock /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 		reload_odhcpd restart
-		/etc/init.d/firewall reload
+		poa_run_nolock /etc/init.d/firewall reload
 	else
 		uci commit network
 		uci commit dhcp
-		/etc/init.d/network reload
-		/etc/init.d/firewall reload
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		poa_run_nolock /etc/init.d/network reload
+		poa_run_nolock /etc/init.d/firewall reload
+		poa_run_nolock /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 		reload_odhcpd reload
 	fi
 
+	TRANSITION_OPEN=0
+	poa_guard_notify_transition "commit" "$mode" "$SOURCE" "$manual_ovr" "$last_krones_val" || true
 	echo "OK: Active mode is now '$mode'"
 }
 
-acquire_lock
+if ! poa_lock_acquire; then
+	echo "ERROR: Field Mode switch already in progress"
+	exit 1
+fi
 
 case "$ACTION" in
 apply)

@@ -137,7 +137,23 @@ function findProcs(names) {
 	return found;
 }
 
-function readSmartState() {
+function readGuardState() {
+	const live = ubCall('poa.guard', 'status', {});
+	if (live && type(live) == 'object') {
+		return { live: true, state: live };
+	}
+	const raw = readfile('/tmp/run/poa-state.json');
+	if (raw) {
+		try {
+			const parsed = json(raw);
+			if (type(parsed) == 'object') return { live: false, state: parsed };
+		} catch (e) {}
+	}
+	return { live: false, state: null };
+}
+
+function readSmartState(guardState) {
+	if (guardState && type(guardState.smart) == 'object') return guardState.smart;
 	const raw = readfile('/tmp/poa_smart_state.json');
 	if (raw) {
 		try {
@@ -439,9 +455,17 @@ const methods = {
 			const wCh = wLive.channel ?? (u.get('wireless', 'radio0', 'channel') || 'auto');
 			const wHt = wLive.htmode || wHtUci;
 
-			// Guard daemon check (zero-fork /proc scan)
-			const procs = findProcs(['ar300m-guard', 'opal-guard']);
-			const guardRunning = !!(procs['ar300m-guard'] || procs['opal-guard']);
+			// Native poa.guard state (falls back to /tmp/run/poa-state.json + /proc scan)
+			const gs = readGuardState();
+			const gSt = gs.state || {};
+			let guardRunning = gs.live;
+			if (!guardRunning) {
+				const procs = findProcs(['ar300m-guard', 'opal-guard']);
+				guardRunning = !!(procs['ar300m-guard'] || procs['opal-guard']);
+			}
+			const ledMode = (gSt.led_trigger != null && gSt.led_brightness != null)
+				? `${gSt.led_trigger}:${gSt.led_brightness}`
+				: `${tm ? tm[1] : 'none'}:${ledBright}`;
 
 			// Merge live Wi-Fi stations + rtnl br-lan neighbors + /tmp/dhcp.leases
 			const staMap = wLive.stations;
@@ -484,7 +508,7 @@ const methods = {
 				});
 			}
 
-			const sm = readSmartState();
+			const sm = readSmartState(gSt);
 			const smartNeeds = !!(sm.recommended_mode && sm.recommended_mode != curMode && sm.confidence != 'none');
 
 			return {
@@ -502,7 +526,13 @@ const methods = {
 				uptime_sec: int(si.uptime || 0),
 				load: loadStr,
 				guard_running: guardRunning,
-				led_mode: `${tm ? tm[1] : 'none'}:${ledBright}`,
+				led_mode: ledMode,
+				led_pattern: gSt.led_pattern || '',
+				switch_pos: gSt.switch_pos || 'unknown',
+				manual_override: !!gSt.manual_override,
+				captive_portal: !!gSt.captive_portal,
+				transition_in_progress: !!gSt.transition_in_progress,
+				state_epoch: int(gSt.epoch ?? 0),
 				tcp_cc: bbr,
 				eth1_link: eth1Link,
 				eth1_ip: ifc.eth1_ip,
@@ -792,11 +822,15 @@ const methods = {
 					if (index(cl, 'poa-smartd') >= 0) { running = true; break; }
 				}
 			}
+			const gs = readGuardState();
+			const gSt = gs.state || {};
 			return {
 				policy: policy,
 				revert_unplug: rev,
 				daemon_running: running,
-				state: readSmartState()
+				manual_override: !!gSt.manual_override,
+				switch_pos: gSt.switch_pos || 'unknown',
+				state: readSmartState(gSt)
 			};
 		}
 	},

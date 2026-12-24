@@ -1,29 +1,53 @@
 #!/bin/sh
 
-# System & zram (lzo-rle matches CONFIG_KERNEL_ZRAM_BACKEND_FORCE_LZO=y)
-uci set system.@system[0].hostname='GL-AR300M'
-uci set system.@system[0].zonename='Europe/Bucharest'
-uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
-uci set system.@system[0].log_size='64'
-uci set system.@system[0].zram_comp_algo='lzo-rle'
+# System & zram (preserve custom sysupgrade values; fix empty/stock/lz4 defaults)
+cur_host="$(uci -q get system.@system[0].hostname || echo "")"
+if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
+  uci set system.@system[0].hostname='GL-AR300M'
+fi
+
+cur_zone="$(uci -q get system.@system[0].zonename || echo "")"
+if [ -z "$cur_zone" ] || [ "$cur_zone" = "UTC" ]; then
+  uci set system.@system[0].zonename='Europe/Bucharest'
+  uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
+fi
+
+[ -n "$(uci -q get system.@system[0].log_size || echo "")" ] || uci set system.@system[0].log_size='64'
+
+cur_zram="$(uci -q get system.@system[0].zram_comp_algo || echo "")"
+if [ -z "$cur_zram" ] || [ "$cur_zram" = "lz4" ]; then
+  # lzo-rle matches CONFIG_KERNEL_ZRAM_BACKEND_FORCE_LZO=y
+  uci set system.@system[0].zram_comp_algo='lzo-rle'
+fi
 uci commit system
 
-# Network: 192.168.8.1/24, single-core packet_steering=0, WAN metric 10, trm_wwan metric 20, tailscale0
-uci set network.globals.packet_steering='0'
-uci set network.lan.ipaddr='192.168.8.1'
-uci set network.lan.netmask='255.255.255.0'
-uci set network.wan.metric='10'
+# Network: preserve custom LAN/WireGuard/interface overrides across sysupgrade
+[ -n "$(uci -q get network.globals.packet_steering || echo "")" ] || uci set network.globals.packet_steering='0'
 
-uci -q delete network.trm_wwan || true
-uci set network.trm_wwan=interface
-uci set network.trm_wwan.proto='dhcp'
-uci set network.trm_wwan.metric='20'
-uci set network.trm_wwan.peerdns='1'
+cur_lan_ip="$(uci -q get network.lan.ipaddr || echo "")"
+if [ -z "$cur_lan_ip" ] || [ "$cur_lan_ip" = "192.168.1.1" ]; then
+  uci set network.lan.ipaddr='192.168.8.1'
+  uci set network.lan.netmask='255.255.255.0'
+elif [ -z "$(uci -q get network.lan.netmask || echo "")" ]; then
+  uci set network.lan.netmask='255.255.255.0'
+fi
 
-uci -q delete network.tailscale || true
-uci set network.tailscale=interface
-uci set network.tailscale.proto='none'
-uci set network.tailscale.device='tailscale0'
+if uci -q get network.wan >/dev/null 2>&1; then
+  [ -n "$(uci -q get network.wan.metric || echo "")" ] || uci set network.wan.metric='10'
+fi
+
+if ! uci -q get network.trm_wwan >/dev/null 2>&1; then
+  uci set network.trm_wwan=interface
+  uci set network.trm_wwan.proto='dhcp'
+  uci set network.trm_wwan.metric='20'
+  uci set network.trm_wwan.peerdns='1'
+fi
+
+if ! uci -q get network.tailscale >/dev/null 2>&1; then
+  uci set network.tailscale=interface
+  uci set network.tailscale.proto='none'
+  uci set network.tailscale.device='tailscale0'
+fi
 uci commit network
 
 # Firewall: disable flow_offloading so fq_codel + Tailscale/WireGuard nftables stay accurate
@@ -38,35 +62,39 @@ if [ -n "$wan_zone" ]; then
   fi
 fi
 
-uci -q delete firewall.tailscale || true
-uci set firewall.tailscale=zone
-uci set firewall.tailscale.name='tailscale'
-uci set firewall.tailscale.input='ACCEPT'
-uci set firewall.tailscale.output='ACCEPT'
-uci set firewall.tailscale.forward='ACCEPT'
-uci set firewall.tailscale.masq='1'
-uci set firewall.tailscale.mtu_fix='1'
-uci add_list firewall.tailscale.network='tailscale'
+if ! uci -q get firewall.tailscale >/dev/null 2>&1; then
+  uci set firewall.tailscale=zone
+  uci set firewall.tailscale.name='tailscale'
+  uci set firewall.tailscale.input='ACCEPT'
+  uci set firewall.tailscale.output='ACCEPT'
+  uci set firewall.tailscale.forward='ACCEPT'
+  uci set firewall.tailscale.masq='1'
+  uci set firewall.tailscale.mtu_fix='1'
+  uci add_list firewall.tailscale.network='tailscale'
+fi
 
-uci -q delete firewall.lan_to_ts || true
-uci set firewall.lan_to_ts=forwarding
-uci set firewall.lan_to_ts.src='lan'
-uci set firewall.lan_to_ts.dest='tailscale'
+if ! uci -q get firewall.lan_to_ts >/dev/null 2>&1; then
+  uci set firewall.lan_to_ts=forwarding
+  uci set firewall.lan_to_ts.src='lan'
+  uci set firewall.lan_to_ts.dest='tailscale'
+fi
 
-uci -q delete firewall.ts_to_lan || true
-uci set firewall.ts_to_lan=forwarding
-uci set firewall.ts_to_lan.src='tailscale'
-uci set firewall.ts_to_lan.dest='lan'
+if ! uci -q get firewall.ts_to_lan >/dev/null 2>&1; then
+  uci set firewall.ts_to_lan=forwarding
+  uci set firewall.ts_to_lan.src='tailscale'
+  uci set firewall.ts_to_lan.dest='lan'
+fi
 
-uci -q delete firewall.ts_to_wan || true
-uci set firewall.ts_to_wan=forwarding
-uci set firewall.ts_to_wan.src='tailscale'
-uci set firewall.ts_to_wan.dest='wan'
+if ! uci -q get firewall.ts_to_wan >/dev/null 2>&1; then
+  uci set firewall.ts_to_wan=forwarding
+  uci set firewall.ts_to_wan.src='tailscale'
+  uci set firewall.ts_to_wan.dest='wan'
+fi
 uci commit firewall
 
-# DNS: balanced cache + rebind allow for Tailscale MagicDNS & poa-srv.eu
-uci set dhcp.@dnsmasq[0].cachesize='1500'
-uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
+# DNS: balanced cache defaults + idempotent rebind allow for Tailscale MagicDNS & poa-srv.eu
+[ -n "$(uci -q get dhcp.@dnsmasq[0].cachesize || echo "")" ] || uci set dhcp.@dnsmasq[0].cachesize='1500'
+[ -n "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl || echo "")" ] || uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
@@ -74,13 +102,20 @@ uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
 uci commit dhcp
 
 # LuCI Bootstrap theme (tracked in config/diffconfig; no untracked Argon overlay)
-uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+cur_theme="$(uci -q get luci.main.mediaurlbase || echo "")"
+if [ -z "$cur_theme" ] || [ "$cur_theme" = "/luci-static/argon" ]; then
+  uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+fi
 uci -q delete luci.themes.Argon || true
 uci commit luci
 
-# uhttpd: raise concurrent request limit above 3 and enforce HTTPS redirect
-uci set uhttpd.main.max_requests='6'
-uci set uhttpd.main.redirect_https='1'
+# uhttpd: raise concurrent request limit to at least 6 and default HTTPS redirect
+cur_mr="$(uci -q get uhttpd.main.max_requests || echo "")"
+case "$cur_mr" in
+  ''|*[!0-9]*) uci set uhttpd.main.max_requests='6' ;;
+  *) [ "$cur_mr" -lt 6 ] && uci set uhttpd.main.max_requests='6' || true ;;
+esac
+[ -n "$(uci -q get uhttpd.main.redirect_https || echo "")" ] || uci set uhttpd.main.redirect_https='1'
 uci commit uhttpd
 
 # Enable tailscale, ar300m-guard, and poa-smartmode on boot
