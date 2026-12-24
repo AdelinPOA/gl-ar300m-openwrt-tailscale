@@ -159,6 +159,24 @@ async function ubus(obj, method, params = {}) {
   return r[1] || {};
 }
 
+async function ubusPollJob(obj, method, params = {}, onPending = null) {
+  let r = await ubus(obj, method, params);
+  if (!r || !r.pending || !r.job_id) return r;
+  const jobId = r.job_id;
+  if (onPending) onPending(r);
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    await new Promise(res => setTimeout(res, 1000));
+    const st = await ubus(obj, 'job_status', { job_id: jobId });
+    if (!st || st.status === 'not_found') break;
+    if (st.status === 'done' && st.result) return st.result;
+    if (st.status === 'error') {
+      return { rc: 1, output: st.error || 'Background job failed', error: st.error || 'Background job failed' };
+    }
+  }
+  return r;
+}
+
 // Theme
 document.documentElement.setAttribute('data-theme', localStorage.getItem('poa_theme') || 'dark');
 function toggleTheme() {
@@ -1168,7 +1186,7 @@ async function runWifiScan() {
   $('rep-scan-results').innerHTML = '<p class="muted sm">Scanning 2.4 GHz spectrum...</p>';
   $('spec-ap-count').textContent = 'Scanning...';
   try {
-    const r = await ubus('luci.repeater', 'scan');
+    const r = await ubusPollJob('luci.repeater', 'scan');
     const raw = (r.results || []).filter(x => x.ssid);
     LAST_SCAN_APS = raw;
     $('spec-ap-count').textContent = raw.length + ' APs detected';
@@ -1589,7 +1607,7 @@ $('smart-detect-btn').onclick = async () => {
   btn.disabled = true;
   btn.textContent = 'Scanning eth1...';
   try {
-    const r = await ubus('luci.poaui-diag', 'smart_detect', { apply: false });
+    const r = await ubusPollJob('luci.poaui-diag', 'smart_detect', { apply: false });
     if (r.state) {
       LAST_SMART.state = r.state;
       renderSmartMode(LAST_SMART);
@@ -1645,7 +1663,7 @@ $('fm-apply-btn').onclick = async () => {
   await withBusy($('fm-apply-btn'), 'Applying...', async () => {
     setBanner('fm-status-msg', `Applying ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE} (ARP conflict check)...`, 'info');
     try {
-      const r = await ubus('luci.fieldmode', 'apply', {
+      const r = await ubusPollJob('luci.fieldmode', 'apply', {
         mode: SELECTED_MODE, ot_ip: $('fm-ip').value.trim(), ot_netmask: $('fm-mask').value.trim(),
         ot_gateway: $('fm-gw').value.trim(), ot_routes: $('fm-routes').value.trim(), arp_check: $('fm-arp').checked
       });
@@ -1664,7 +1682,7 @@ $('fm-probe-btn').onclick = async () => {
   out.classList.remove('hidden');
   out.innerHTML = '<div class="muted sm">Probing PLC (.2) &amp; HMI VNC (.250)...</div>';
   await withBusy($('fm-probe-btn'), 'Probing...', async () => {
-    const r = await ubus('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
+    const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
     if (r.error) { out.textContent = r.error; return; }
     const pill = (ok, t) => `<span class="badge ${ok ? 'green' : 'gray'}">${t} ${ok ? 'OK' : '—'}</span>`;
     out.innerHTML = `
@@ -1693,7 +1711,7 @@ $('fm-scan-btn').onclick = async () => {
   await withBusy($('fm-scan-btn'), 'Scanning...', async () => {
     const ip = $('fm-ip').value.trim() || '192.168.0.240';
     const sub = ip.split('.').slice(0, 3).join('.');
-    const r = await ubus('luci.poaui-diag', 'ot_scan', { subnet: sub });
+    const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub });
     const freeList = r.suggested_free || [];
     const free = freeList.map((x, idx) =>
       `<button class="chip" style="color:var(--green);border-color:rgba(16,185,129,0.4);" data-free-ip="${idx}">${esc(x)}</button>`
@@ -1840,7 +1858,7 @@ $('tool-run-btn').onclick = async () => {
   out.textContent = `Running ${ACTIVE_DIAG_MODE.toUpperCase()} diagnostic...`;
   await withBusy($('tool-run-btn'), 'Running...', async () => {
     try {
-      const r = await ubus('luci.poaui-diag', 'tool_test', {
+      const r = await ubusPollJob('luci.poaui-diag', 'tool_test', {
         host: $('tool-host').value.trim(),
         port: ACTIVE_DIAG_MODE === 'tcp' ? $('tool-port').value.trim() : '',
         mode: ACTIVE_DIAG_MODE

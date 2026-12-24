@@ -1,0 +1,288 @@
+// Tailscale — Native OpenWrt 25.12 rpcd-mod-ucode Plugin
+// Uses native ucode-mod-socket LocalAPI (zero curl, zero shell) + async jobs via req.defer().
+// Preserves AdvertiseRoutes/Hostname via `tailscale set` (never `up --reset` or `up --timeout`).
+'use strict';
+
+import { access, lsdir, readfile, writefile, unlink, mkdir, dirname } from 'fs';
+import * as rpc from 'poa.rpc';
+
+const jobs = rpc.createJobManager('ts');
+
+function tsSock() { return getenv('POA_TS_SOCK') || '/var/run/tailscale/tailscaled.sock'; }
+function tsStopFlag() { return getenv('POA_TS_STOP_FLAG') || '/etc/tailscale/user_stopped'; }
+function tsBin() { return getenv('POA_TS_BIN') || '/usr/sbin/tailscale'; }
+function tsInit() { return getenv('POA_TS_INIT') || '/etc/init.d/tailscale'; }
+
+// Zero-fork /proc scanner avoids pgrep -f self-matching its own command line
+function isRunning() {
+	for (let e in (lsdir('/proc') || [])) {
+		if (!match(e, /^[0-9]+$/)) continue;
+		const cl = readfile(`/proc/${e}/cmdline`) || '';
+		if (index(cl, '/usr/sbin/tailscaled') >= 0) return true;
+	}
+	return false;
+}
+
+function localApiReq(method, path, bodyObj) {
+	let sockMod = null;
+	try {
+		sockMod = require('socket');
+	} catch (e) {
+		return null;
+	}
+	if (!sockMod) return null;
+
+	const sockPath = tsSock();
+	let s = null;
+	try {
+		s = sockMod.create(sockMod.AF_UNIX, sockMod.SOCK_STREAM, 0);
+		if (!s) return null;
+		if (!s.connect(sockPath)) {
+			s.close();
+			return null;
+		}
+
+		let req = '';
+		if (bodyObj != null) {
+			const body = sprintf('%J', bodyObj);
+			req = `${method} ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nContent-Type: application/json\r\nContent-Length: ${length(body)}\r\nConnection: close\r\n\r\n${body}`;
+		} else {
+			req = `${method} ${path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n`;
+		}
+		if (s.send(req) == null) {
+			s.close();
+			return null;
+		}
+
+		let raw = '';
+		const deadline = time() + 3;
+		while (time() <= deadline) {
+			if (type(sockMod.poll) == 'function') {
+				const ev = sockMod.poll(2000, [ s, sockMod.POLLIN ?? 1 ]);
+				const rev = (ev && ev[0]) ? int(ev[0][1] ?? 0) : 0;
+				const readyMask = (sockMod.POLLIN ?? 1) | (sockMod.POLLHUP ?? 16);
+				if (!(rev & readyMask)) break;
+			}
+			const chunk = s.recv(4096);
+			if (chunk == null || length(chunk) == 0) break;
+			raw += chunk;
+			if (length(raw) > 1048576) break;
+		}
+		s.close();
+		s = null;
+
+		const sep = index(raw, '\r\n\r\n');
+		if (sep < 0) return null;
+		const statusEnd = index(raw, '\r\n');
+		if (statusEnd < 0) return null;
+		const sm = match(substr(raw, 0, statusEnd), /^HTTP\/1\.[01]\s+([0-9]{3})\b/);
+		if (!sm) return { ok: false, status: 0, error: 'Malformed HTTP response' };
+		const code = int(sm[1]);
+		const body = substr(raw, sep + 4);
+		if (code == 204) return { ok: true, status: 204, data: {} };
+		if (code == 200) {
+			if (!trim(body)) return { ok: true, status: 200, data: {} };
+			try {
+				const parsed = json(body);
+				return { ok: true, status: 200, data: (type(parsed) == 'object' ? parsed : {}) };
+			} catch (e) {
+				return { ok: false, status: 200, error: 'Invalid JSON response' };
+			}
+		}
+		return { ok: false, status: code, error: trim(body) };
+	} catch (e) {
+		try { if (s) s.close(); } catch (e2) {}
+		return null;
+	}
+}
+
+function localApiGet(path) {
+	const r = localApiReq('GET', path, null);
+	return (r && r.ok) ? r.data : {};
+}
+
+function waitForSocket(maxSec) {
+	const sockPath = tsSock();
+	const loops = maxSec * 4;
+	for (let i = 0; i < loops; i++) {
+		if (access(sockPath)) return true;
+		sleep(250);
+	}
+	return !!access(sockPath);
+}
+
+function ensureDaemonRunning() {
+	if (isRunning() && access(tsSock())) return true;
+	system([ tsInit(), 'start' ], 10000);
+	return waitForSocket(3);
+}
+
+function bringUpTailscale() {
+	const st = localApiGet('/localapi/v0/status');
+	const bs = st.BackendState || 'Stopped';
+	if (bs == 'Running') {
+		return { rc: 0, out: 'Tailscale is already running.' };
+	}
+	const wr = localApiReq('PATCH', '/localapi/v0/prefs', { WantRunning: true, WantRunningSet: true });
+	if (wr && wr.ok) {
+		if (bs == 'NeedsLogin' || bs == 'NoState') {
+			localApiReq('POST', '/localapi/v0/login-interactive', null);
+			return { rc: 0, out: 'Tailscale login initiated. Check status for Auth URL.' };
+		}
+		return { rc: 0, out: 'Tailscale connected (existing routes/settings preserved).' };
+	}
+	// Bare `tailscale up` (never --timeout) preserves simpleUp when socket is unavailable
+	return rpc.execTaskCmd([ tsBin(), 'up' ], 15000, null);
+}
+
+function ensureStopFlagDir(flagPath) {
+	const dir = dirname(flagPath);
+	if (dir && !access(dir)) {
+		try { mkdir(dir, 0755); } catch (e) {}
+	}
+}
+
+const methods = {
+	status: {
+		args: {},
+		call: function() {
+			const running = isRunning() ? 1 : 0;
+			let data = {};
+			let prefs = {};
+			if (running && access(tsSock())) {
+				data = localApiGet('/localapi/v0/status');
+				prefs = localApiGet('/localapi/v0/prefs');
+			}
+			return {
+				running: running,
+				version: data.Version || '',
+				user_stopped: !!access(tsStopFlag()),
+				data: data,
+				prefs: prefs,
+				job: jobs.latestSummary()
+			};
+		}
+	},
+
+	apply: {
+		args: {
+			exit_node: '',
+			accept_routes: true,
+			ssh: true,
+			advertise_exit: false,
+			accept_dns: false,
+			async: false
+		},
+		call: function(req) {
+			const a = req.args || {};
+			const exitNode = trim(`${a.exit_node ?? ''}`);
+			const acceptRoutes = rpc.asBool(a.accept_routes, true);
+			const runSsh = rpc.asBool(a.ssh, true);
+			const advExit = rpc.asBool(a.advertise_exit, false);
+			const acceptDns = rpc.asBool(a.accept_dns, false);
+			const asyncOnly = rpc.asBool(a.async, false);
+
+			if (exitNode && !match(exitNode, /^[0-9a-zA-Z][0-9a-zA-Z.:_-]*$/)) {
+				return { rc: 1, output: 'Invalid exit_node value' };
+			}
+
+			return jobs.run(req, 'apply', function() {
+				const stopPath = tsStopFlag();
+				if (access(stopPath)) unlink(stopPath);
+				ensureDaemonRunning();
+
+				const argv = [
+					tsBin(), 'set',
+					acceptRoutes ? '--accept-routes=true' : '--accept-routes=false',
+					runSsh ? '--ssh=true' : '--ssh=false',
+					advExit ? '--advertise-exit-node=true' : '--advertise-exit-node=false',
+					acceptDns ? '--accept-dns=true' : '--accept-dns=false'
+				];
+				if (exitNode) {
+					push(argv, `--exit-node=${exitNode}`);
+					push(argv, '--exit-node-allow-lan-access=true');
+				} else {
+					push(argv, '--exit-node=');
+				}
+
+				const res = rpc.execTaskCmd(argv, 15000, null);
+				let rc = res.rc == null ? 1 : int(res.rc);
+				let out = res.out || '';
+
+				if (rc == 0) {
+					const st = localApiGet('/localapi/v0/status');
+					const bs = st.BackendState || 'Stopped';
+					if (bs == 'Stopped' || bs == 'NeedsLogin' || bs == 'NoState') {
+						const upRes = bringUpTailscale();
+						rc = upRes.rc == null ? 1 : int(upRes.rc);
+						out = trim((out ? out + '\n' : '') + (upRes.out || ''));
+					}
+				}
+				return { rc: rc, output: out };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 10000,
+				dedupKey: 'tailscale_apply',
+				pendingPayload: function() {
+					return { rc: 0, output: 'Applying Tailscale settings in background...' };
+				}
+			});
+		}
+	},
+
+	action: {
+		args: { cmd: '', async: false },
+		call: function(req) {
+			const a = req.args || {};
+			const sub = `${a.cmd ?? ''}`;
+			const asyncOnly = rpc.asBool(a.async, false);
+
+			if (!(sub in [ 'up', 'down', 'restart' ])) {
+				return { rc: 1, output: 'Unknown command' };
+			}
+
+			return jobs.run(req, `action_${sub}`, function() {
+				const stopPath = tsStopFlag();
+				if (sub == 'up') {
+					if (access(stopPath)) unlink(stopPath);
+					ensureDaemonRunning();
+					const upRes = bringUpTailscale();
+					return { rc: upRes.rc == null ? 1 : int(upRes.rc), output: upRes.out || '' };
+				}
+				if (sub == 'down') {
+					const wr = localApiReq('PATCH', '/localapi/v0/prefs', { WantRunning: false, WantRunningSet: true });
+					let dOut = '';
+					if (!wr || !wr.ok) {
+						const d = rpc.execTaskCmd([ tsBin(), 'down' ], 10000, null);
+						dOut = d.out || '';
+					}
+					ensureStopFlagDir(stopPath);
+					writefile(stopPath, '1\n');
+					const s = rpc.execTaskCmd([ tsInit(), 'stop' ], 10000, null);
+					return {
+						rc: s.rc == null ? 1 : int(s.rc),
+						output: trim((dOut ? dOut + '\n' : '') + (s.out || 'Tailscale stopped (manual stop flag set).'))
+					};
+				}
+				if (access(stopPath)) unlink(stopPath);
+				const r = rpc.execTaskCmd([ tsInit(), 'restart' ], 15000, null);
+				return { rc: r.rc == null ? 1 : int(r.rc), output: r.out || 'Tailscale restarted.' };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 10000,
+				pendingPayload: function() {
+					return { rc: 0, output: `Running tailscale '${sub}' in background...` };
+				}
+			});
+		}
+	},
+
+	job_status: {
+		args: { job_id: '' },
+		call: function(req) {
+			return jobs.status(`${req.args?.job_id ?? ''}`);
+		}
+	}
+};
+
+return { 'luci.tailscale': methods };

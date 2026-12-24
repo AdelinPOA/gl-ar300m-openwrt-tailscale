@@ -3,7 +3,7 @@
 		"description": "Grant access to simple Wi-Fi Repeater GUI",
 		"read": {
 			"ubus": {
-				"luci.repeater": [ "status", "scan" ]
+				"luci.repeater": [ "status", "scan", "job_status" ]
 			}
 		},
 		"write": {

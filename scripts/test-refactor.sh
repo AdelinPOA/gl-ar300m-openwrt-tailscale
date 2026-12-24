@@ -18,7 +18,8 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 TMP_BIN="$(mktemp /tmp/ar300m-guard-test.XXXXXX)"
 STUB_DIR="$(mktemp -d /tmp/ar300m-ubus-stubs.XXXXXX)"
 MIPS_BIN="$(mktemp /tmp/ar300m-guard-mips.XXXXXX)"
-trap 'rm -rf "$TMP_BIN" "$STUB_DIR" "$MIPS_BIN"' EXIT
+UCTEST_DIR="$(mktemp -d /tmp/ar300m-ucode-test.XXXXXX)"
+trap 'rm -rf "$TMP_BIN" "$STUB_DIR" "$MIPS_BIN" "$UCTEST_DIR"' EXIT
 if gcc -O2 -Wall -Wextra -Werror package/ar300m-guard/src/ar300m-guard.c -o "$TMP_BIN"; then
   pass "ar300m-guard.c compiles cleanly with -Wall -Wextra -Werror (standalone)"
   if "$TMP_BIN" --self-test >/dev/null; then
@@ -172,14 +173,10 @@ for f in \
   luci-app-fieldmode/etc/rc.button/BTN_0 \
   luci-app-fieldmode/etc/rc.button/BTN_1 \
   luci-app-fieldmode/usr/sbin/field-mode.sh \
-  luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode \
-  luci-app-repeater/usr/libexec/rpcd/luci.repeater \
-  luci-app-tailscale/usr/libexec/rpcd/luci.tailscale \
   poa-command-center/etc/init.d/poa-smartmode \
   poa-command-center/usr/sbin/poa-smartd \
   poa-command-center/usr/sbin/smart-mode.sh \
   poa-command-center/usr/sbin/smart-dhcp-probe.sh \
-  poa-command-center/usr/libexec/rpcd/luci.poaui-diag \
   scripts/stage-rootfs-files.sh \
   scripts/build-tailscale-slim.sh; do
   if [ -x "$f" ]; then
@@ -234,8 +231,6 @@ SH_FILES=(
   luci-app-fieldmode/etc/rc.button/BTN_0
   luci-app-fieldmode/etc/rc.button/BTN_1
   luci-app-fieldmode/usr/sbin/field-mode.sh
-  luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode
-  luci-app-repeater/usr/libexec/rpcd/luci.repeater
   poa-command-center/etc/init.d/poa-smartmode
   poa-command-center/usr/sbin/smart-mode.sh
   poa-command-center/usr/sbin/smart-dhcp-probe.sh
@@ -471,39 +466,7 @@ EOF
   }
   echo "[PASS] field-mode.sh enforces safe DHCPv4/v6/RA sequencing on krones_l2 enter & exit"
 
-  # TEST 7: luci.repeater validation (reject bad inputs, accept valid SSID)
-  tab_ch="$(printf "\t")"
-  out_ctrl=$(printf "{\"ssid\":\"bad%sssid\",\"encryption\":\"none\"}\n" "$tab_ch" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_ctrl" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted control char in SSID: $out_ctrl"; exit 1; }
-  # Check 33-byte SSID
-  out33=$(printf "%s\n" "{\"ssid\":\"123456789012345678901234567890123\",\"encryption\":\"none\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out33" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted 33-byte SSID: $out33"; exit 1; }
-  out_ch=$(printf "%s\n" "{\"ssid\":\"Hotel\",\"encryption\":\"none\",\"channel\":\"99\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_ch" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted channel 99"; exit 1; }
-  out_enc=$(printf "%s\n" "{\"ssid\":\"Hotel\",\"encryption\":\"wep\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_enc" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted wep"; exit 1; }
-  out_mac=$(printf "%s\n" "{\"ssid\":\"Hotel\",\"encryption\":\"none\",\"macaddr\":\"not-a-mac\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_mac" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted bad MAC"; exit 1; }
-  out_pw=$(printf "%s\n" "{\"ssid\":\"Hotel\",\"encryption\":\"psk2\",\"password\":\"short\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_pw" | grep -q "\"rc\":1" || { echo "FAIL: repeater accepted short password"; exit 1; }
-  out_ok=$(printf "%s\n" "{\"ssid\":\"Hotel VIP 2.4G\",\"encryption\":\"psk2\",\"password\":\"validpass123\",\"channel\":\"6\"}" | sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call connect)
-  printf "%s" "$out_ok" | grep -q "\"rc\":0" || { echo "FAIL: repeater rejected valid SSID: $out_ok"; exit 1; }
-  out_st=$(sh /repo/luci-app-repeater/usr/libexec/rpcd/luci.repeater call status)
-  for fld in state wpa_state target_ssid gateway uptime last_event error_hint bssid key_mgmt; do
-    printf "%s" "$out_st" | grep -q "\"${fld}\"" || { echo "FAIL: repeater status missing ${fld}: $out_st"; exit 1; }
-  done
-  echo "[PASS] luci.repeater validates SSID/encryption/channel/MAC/password and returns rich status JSON"
-
-  # TEST 8: luci.fieldmode rejects invalid save_profile & probe inputs
-  out_pr=$(printf "%s\n" "{\"ot_ip\":\"300.0.0.1\"}" | sh /repo/luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode call probe)
-  printf "%s" "$out_pr" | grep -q "Invalid IP" || { echo "FAIL: fieldmode probe accepted 300.0.0.1: $out_pr"; exit 1; }
-  out_sp=$(printf "%s\n" "{\"name\":\"Bad\",\"mode\":\"krones_line\",\"ot_ip\":\"10.0.0.2\",\"ot_netmask\":\"255.0.255.0\"}" | sh /repo/luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode call save_profile)
-  printf "%s" "$out_sp" | grep -q "\"rc\":1" || { echo "FAIL: fieldmode save_profile accepted non-contiguous netmask: $out_sp"; exit 1; }
-  out_sc=$(printf "%s\n" "{\"name\":\"Bad2\",\"mode\":\"krones_line\",\"ot_ip\":\"10.0.0.2\",\"ot_netmask\":\"255.255.255.0\",\"ot_routes\":\"10.0.0.0/99\"}" | sh /repo/luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode call save_profile)
-  printf "%s" "$out_sc" | grep -q "\"rc\":1" || { echo "FAIL: fieldmode save_profile accepted /99 CIDR: $out_sc"; exit 1; }
-  echo "[PASS] luci.fieldmode rejects invalid probe IPs and save_profile fields"
-
-  # TEST 9: Concurrent field-mode.sh serialization (zero interleaved network reloads)
+  # TEST 7: Concurrent field-mode.sh serialization (zero interleaved network reloads)
   : > /tmp/mockdb/calls.log
   : > /tmp/mockdb/slow_net
   rm -f /tmp/run/poa-state.json /var/lock/poa-control.lock.owner
@@ -612,23 +575,7 @@ EOF
   rm -f /tmp/mockbin/ubus
   echo "[PASS] BTN_0/BTN_1 use poa.guard ubus fast-path, ignore released, and converge on rapid fallback reversal"
 
-  # TEST 14: luci.fieldmode save_profile respects Tier-1 control lock
-  (
-    exec 9>/var/lock/poa-control.lock
-    flock -x 9
-    sleep 2
-  ) &
-  holder_pid=$!
-  sleep 0.1
-  out_lk="$(POA_LOCK_TIMEOUT=0 sh /repo/luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode call save_profile <<'"'"'EOF'"'"'
-{"name":"LockTest","mode":"krones_machine","ot_ip":"10.90.0.240","ot_netmask":"255.255.255.0"}
-EOF
-)"
-  wait "$holder_pid"
-  printf "%s" "$out_lk" | grep -q "\"rc\":1" || { echo "FAIL: save_profile ignored held control lock: $out_lk"; exit 1; }
-  echo "[PASS] luci.fieldmode save_profile fails cleanly when control lock is held"
-
-  # TEST 15: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
+  # TEST 12: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
   rm -rf /tmp/mockdb/uci
   mkdir -p /tmp/mockdb/uci
   printf "OpenWrt" > /tmp/mockdb/uci/system_@system[0]_hostname
@@ -661,27 +608,622 @@ else
   fail "BusyBox ash syntax/functional test suite failed"
 fi
 
+# 6b. Real ucode -c -S compilation + VM mock runtime tests + 1:1 ACL/frontend schema parity
+UCODE_TEST_IMAGE="poa-ucode-test:alpine"
+if ! docker image inspect "$UCODE_TEST_IMAGE" >/dev/null 2>&1; then
+  echo "==> Building cached ucode test image (${UCODE_TEST_IMAGE})..."
+  docker build -t "$UCODE_TEST_IMAGE" - <<EOF >/dev/null
+FROM ${ALPINE_IMAGE}
+RUN for i in 1 2 3; do apk add --no-cache ucode && break; sleep 2; done; command -v ucode
+EOF
+fi
+
+mkdir -p "$UCTEST_DIR/mocks" "$UCTEST_DIR/mockbin"
+
+cat > "$UCTEST_DIR/mocks/uci.uc" <<'EOF'
+'use strict';
+import { readfile, writefile } from 'fs';
+
+const DB_PATH = '/tmp/ucmock/uci.json';
+
+function loadDb() {
+	const raw = readfile(DB_PATH);
+	if (!raw) return {};
+	try {
+		const o = json(raw);
+		return type(o) == 'object' ? o : {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function saveDb(db) {
+	writefile(DB_PATH, sprintf('%J', db));
+}
+
+function cursor() {
+	let db = loadDb();
+	return {
+		load: function(pkg) {
+			if (type(db[pkg]) != 'object') db[pkg] = {};
+			return true;
+		},
+		get: function(pkg, sec, opt) {
+			if (type(db[pkg]) != 'object' || type(db[pkg][sec]) != 'object') return null;
+			if (opt == null) return db[pkg][sec]['.type'] || null;
+			return exists(db[pkg][sec], opt) ? db[pkg][sec][opt] : null;
+		},
+		set: function(pkg, sec, optOrType, val) {
+			if (type(db[pkg]) != 'object') db[pkg] = {};
+			if (val === null) {
+				if (type(db[pkg][sec]) != 'object') db[pkg][sec] = {};
+				db[pkg][sec]['.type'] = optOrType;
+				return true;
+			}
+			if (type(db[pkg][sec]) != 'object') db[pkg][sec] = {};
+			db[pkg][sec][optOrType] = `${val}`;
+			return true;
+		},
+		delete: function(pkg, sec, opt) {
+			if (type(db[pkg]) != 'object') return false;
+			if (opt == null) {
+				delete db[pkg][sec];
+				return true;
+			}
+			if (type(db[pkg][sec]) == 'object') delete db[pkg][sec][opt];
+			return true;
+		},
+		foreach: function(pkg, stype, cb) {
+			if (type(db[pkg]) != 'object') return;
+			for (let name, sec in db[pkg]) {
+				if (type(sec) != 'object') continue;
+				if (!stype || sec['.type'] == stype) {
+					const copy = { '.name': name };
+					for (let k, v in sec) copy[k] = v;
+					cb(copy);
+				}
+			}
+		},
+		commit: function() {
+			saveDb(db);
+			return true;
+		}
+	};
+}
+
+export { cursor };
+EOF
+
+cat > "$UCTEST_DIR/mocks/ubus.uc" <<'EOF'
+'use strict';
+
+function connect() {
+	return {
+		call: function(obj, method, params) {
+			if (obj == 'poa.guard' && method == 'status') {
+				return {
+					schema_version: 1,
+					epoch: 3,
+					mode: 'travel',
+					last_krones_mode: 'krones_machine',
+					source: 'init',
+					manual_override: false,
+					switch_pos: 'left',
+					transition_in_progress: false,
+					led_pattern: 'ts_up',
+					led_trigger: 'none',
+					led_brightness: 1,
+					smart: {
+						timestamp: 1700000000,
+						eth1_carrier: 0,
+						detected_type: 'no_cable',
+						recommended_mode: 'travel',
+						confidence: 'high',
+						evidence: 'Mock cable unplugged',
+						action_taken: 'Already in Travel Mode',
+						history: []
+					}
+				};
+			}
+			if (obj == 'network.interface' && method == 'dump') {
+				return {
+					interface: [
+						{ interface: 'lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.8.1', mask: 24 } ] },
+						{ interface: 'trm_wwan', l3_device: 'phy0-sta0', 'ipv4-address': [ { address: '172.20.10.2', mask: 28 } ], route: [ { target: '0.0.0.0', mask: 0, metric: 20, nexthop: '172.20.10.1' } ] }
+					]
+				};
+			}
+			if (obj == 'network.interface.trm_wwan' && method == 'status') {
+				return {
+					uptime: 42,
+					'ipv4-address': [ { address: '172.20.10.2', mask: 28 } ],
+					route: [ { target: '0.0.0.0', nexthop: '172.20.10.1' } ]
+				};
+			}
+			if (obj == 'wpa_supplicant.phy0-sta0' && method == 'control') {
+				return { result: 'wpa_state=COMPLETED\nbssid=aa:bb:cc:dd:ee:ff\nkey_mgmt=WPA2-PSK\n' };
+			}
+			if (obj == 'iwinfo' && method == 'scan') {
+				return {
+					results: [
+						{ ssid: 'Hotel "VIP" 2.4G', channel: 6, signal: -55, encryption: { enabled: true } }
+					]
+				};
+			}
+			if (obj == 'iwinfo' && method == 'info') {
+				return { ssid: 'Hotel "VIP" 2.4G', channel: 6, signal: -55 };
+			}
+			if (obj == 'system' && method == 'info') {
+				return {
+					uptime: 1234,
+					load: [ 1024, 2048, 512 ],
+					memory: { total: 120000000, available: 50000000 },
+					swap: { total: 60000000, free: 60000000 },
+					root: { total: 3400, used: 300, avail: 3100 }
+				};
+			}
+			if (obj == 'network.wireless' && method == 'status') {
+				return {};
+			}
+			return null;
+		},
+		disconnect: function() {}
+	};
+}
+
+export { connect };
+EOF
+
+cat > "$UCTEST_DIR/mocks/nl80211.uc" <<'EOF'
+'use strict';
+
+const _const = {
+	NL80211_CMD_GET_INTERFACE: 5,
+	NL80211_CMD_GET_STATION: 17,
+	NL80211_CMD_GET_SURVEY: 50,
+	NL80211_CMD_GET_REG: 31,
+	NL80211_CMD_GET_WIPHY: 1,
+	NLM_F_DUMP: 768
+};
+
+function request(cmd, flags, attrs) {
+	if (cmd == _const.NL80211_CMD_GET_INTERFACE) {
+		return [
+			{ ifname: 'phy0-ap0', wiphy: 0, wiphy_freq: 2437, channel_width: 1, wiphy_tx_power_level: 2000 },
+			{ ifname: 'phy0-sta0', wiphy: 0, wiphy_freq: 2437, ssid: 'Hotel "VIP" 2.4G' }
+		];
+	}
+	if (cmd == _const.NL80211_CMD_GET_STATION) {
+		if (attrs && attrs.dev == 'phy0-sta0') {
+			return [ { mac: 'aa:bb:cc:dd:ee:ff', sta_info: { signal: -58, tx_bitrate: { bitrate: 722 }, rx_bitrate: { bitrate: 650 } } } ];
+		}
+		return [];
+	}
+	if (cmd == _const.NL80211_CMD_GET_SURVEY) {
+		return [ { survey_info: { in_use: true, frequency: 2437, noise: -94 } } ];
+	}
+	if (cmd == _const.NL80211_CMD_GET_REG) {
+		return { reg_alpha2: 'TH' };
+	}
+	if (cmd == _const.NL80211_CMD_GET_WIPHY) {
+		return [ { wiphy: 0, wiphy_bands: { '0': { freqs: [ { freq: 2412, max_tx_power: 2000 }, { freq: 2472, max_tx_power: 2000 } ] } } } ];
+	}
+	return [];
+}
+
+export { _const as 'const', request };
+EOF
+
+cat > "$UCTEST_DIR/mocks/rtnl.uc" <<'EOF'
+'use strict';
+
+const _const = {
+	RTM_GETADDR: 22,
+	RTM_GETNEIGH: 30,
+	NLM_F_DUMP: 768,
+	AF_INET: 2,
+	NUD_INCOMPLETE: 1,
+	NUD_REACHABLE: 2,
+	NUD_DELAY: 8,
+	NUD_PROBE: 16,
+	NUD_FAILED: 32,
+	NUD_PERMANENT: 128
+};
+
+function request(cmd) {
+	if (cmd == _const.RTM_GETADDR) {
+		return [
+			{ dev: 'br-lan', local: '192.168.8.1', prefixlen: 24 },
+			{ dev: 'eth1', local: '10.10.20.30', prefixlen: 24 }
+		];
+	}
+	if (cmd == _const.RTM_GETNEIGH) {
+		return [
+			{ dev: 'br-lan', dst: '192.168.8.100', lladdr: '11:22:33:44:55:66', state: _const.NUD_REACHABLE },
+			{ dev: 'eth1', dst: '192.168.0.2', lladdr: 'aa:bb:cc:11:22:33', state: _const.NUD_REACHABLE }
+		];
+	}
+	return [];
+}
+
+export { _const as 'const', request };
+EOF
+
+cat > "$UCTEST_DIR/mockbin/tailscale" <<'EOF'
+#!/bin/sh
+printf 'TS:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/field-mode.sh" <<'EOF'
+#!/bin/sh
+printf 'FM:%s|%s\n' "${POA_SOURCE:-}" "$*" >> /tmp/ucmock/calls.log
+echo "OK: mock switched"
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/smart-mode.sh" <<'EOF'
+#!/bin/sh
+printf 'SM:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/ping" <<'EOF'
+#!/bin/sh
+printf 'PING:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/nc" <<'EOF'
+#!/bin/sh
+printf 'NC:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/arping" <<'EOF'
+#!/bin/sh
+printf 'ARPING:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/ip" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$UCTEST_DIR/mockbin/ts-init" <<'EOF'
+#!/bin/sh
+printf 'TSINIT:%s\n' "$*" >> /tmp/ucmock/calls.log
+exit 0
+EOF
+chmod +x "$UCTEST_DIR/mockbin/"*
+
+cat > "$UCTEST_DIR/test-plugins.uc" <<'EOF'
+'use strict';
+import { readfile, writefile, access } from 'fs';
+import * as uloop from 'uloop';
+
+function assert(cond, msg) {
+	if (!cond) {
+		warn('[FAIL] ucode runtime: ' + msg + '\n');
+		exit(1);
+	}
+}
+
+function loadPlugin(path) {
+	const fn = loadfile(path, { raw_mode: true });
+	assert(type(fn) == 'function', 'loadfile failed for ' + path);
+	const out = fn();
+	assert(type(out) == 'object', 'plugin must return object map: ' + path);
+	return out;
+}
+
+function runJobToDone(obj, method, args) {
+	const initRes = obj[method].call({ args: { ...(args || {}), async: true } });
+	assert(initRes && initRes.job_id && initRes.pending === true, method + ' async must return pending job_id');
+	let st = null;
+	for (let i = 0; i < 60; i++) {
+		uloop.run(100);
+		st = obj.job_status.call({ args: { job_id: initRes.job_id } });
+		if (st && st.status != 'running') break;
+	}
+	assert(st && st.status == 'done' && st.pending === false, method + ' job did not finish: ' + sprintf('%J', st));
+	return st.result;
+}
+
+// Seed mock UCI database
+writefile('/tmp/ucmock/uci.json', sprintf('%J', {
+	fieldmode: {
+		global: { '.type': 'global', mode: 'travel', last_krones_mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', arp_check: '1' }
+	},
+	dhcp: { lan: { '.type': 'dhcp', ignore: '0' } },
+	wireless: {
+		radio0: { '.type': 'wifi-device', country: 'TH', channel: '6', htmode: 'HT20' },
+		default_radio0: { '.type': 'wifi-iface', ssid: 'POA-WRT', encryption: 'psk2', disabled: '0' },
+		rep_sta: { '.type': 'wifi-iface', ssid: 'Hotel "VIP" 2.4G', disabled: '0' }
+	},
+	poaui: {
+		smart: { '.type': 'smart', policy: 'auto', revert_unplug: '1' },
+		rf: { '.type': 'rf', turbo: '0' }
+	}
+}));
+writefile('/tmp/ucmock/carrier', '0\n');
+writefile('/tmp/ucmock/calls.log', '');
+
+uloop.init();
+
+const allPlugins = {};
+const pluginFiles = [
+	'/repo/luci-app-fieldmode/usr/share/rpcd/ucode/luci.fieldmode',
+	'/repo/luci-app-repeater/usr/share/rpcd/ucode/luci.repeater',
+	'/repo/luci-app-tailscale/usr/share/rpcd/ucode/luci.tailscale',
+	'/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag',
+	'/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui'
+];
+for (let pf in pluginFiles) {
+	const exp = loadPlugin(pf);
+	for (let objName, methods in exp) {
+		allPlugins[objName] = methods;
+	}
+}
+
+// 1. Export signature manifest for 1:1 ACL & frontend parity verification
+const sig = {};
+for (let objName, methods in allPlugins) {
+	sig[objName] = {};
+	for (let mName, mDef in methods) {
+		assert(type(mDef.call) == 'function', `${objName}.${mName} missing call()`);
+		sig[objName][mName] = mDef.args ? keys(mDef.args) : [];
+	}
+}
+writefile('/tmp/ucmock/signatures.json', sprintf('%J\n', sig));
+
+// 2. luci.repeater tests (validation + hostile SSID + rich status + async scan)
+const rep = allPlugins['luci.repeater'];
+assert(rep.connect.call({ args: { ssid: 'bad\tssid', encryption: 'none' } }).rc == 1, 'repeater must reject control char SSID');
+assert(rep.connect.call({ args: { ssid: '123456789012345678901234567890123', encryption: 'none' } }).rc == 1, 'repeater must reject 33-byte SSID');
+assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'none', channel: '99' } }).rc == 1, 'repeater must reject channel 99');
+assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'wep' } }).rc == 1, 'repeater must reject wep');
+assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'none', macaddr: 'not-a-mac' } }).rc == 1, 'repeater must reject invalid MAC');
+assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: 'short' } }).rc == 1, 'repeater must reject short password');
+const hostileSsid = 'Hotel "VIP" $(touch /tmp/pwned)';
+assert(length(hostileSsid) <= 32, 'hostile SSID must fit 32 bytes');
+assert(rep.connect.call({ args: { ssid: hostileSsid, encryption: 'psk2', password: 'validpass123', channel: '6' } }).rc == 0, 'repeater must accept hostile printable SSID safely');
+assert(!access('/tmp/pwned'), 'hostile SSID triggered command execution!');
+const repSt = rep.status.call({ args: {} });
+for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 'signal', 'tx_rate', 'rx_rate', 'bssid', 'key_mgmt', 'uptime', 'state', 'wpa_state', 'last_event', 'error_hint', 'enabled', 'scan_running' ]) {
+	assert(exists(repSt, f), 'repeater.status missing field: ' + f);
+}
+assert(repSt.ssid == 'Hotel "VIP" 2.4G', 'repeater.status mangled quoted SSID: ' + repSt.ssid);
+const scanRes = runJobToDone(rep, 'scan', {});
+assert(type(scanRes.results) == 'array' && length(scanRes.results) == 1, 'repeater.scan async result invalid');
+
+// 3. luci.fieldmode tests (validation + status + async apply/probe + flock check)
+const fm = allPlugins['luci.fieldmode'];
+const fmSt = fm.status.call({ args: {} });
+for (let f in [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'arp_check', 'eth1_link', 'eth1_ip', 'lan_ip', 'dhcp_off', 'manual_override', 'switch_pos', 'transition_in_progress', 'led_pattern', 'profiles' ]) {
+	assert(exists(fmSt, f), 'fieldmode.status missing field: ' + f);
+}
+assert(fm.probe.call({ args: { ot_ip: '300.0.0.1' } }).error == 'Invalid IP', 'fieldmode.probe accepted 300.0.0.1');
+assert(fm.save_profile.call({ args: { name: 'Bad', mode: 'krones_line', ot_ip: '10.0.0.2', ot_netmask: '255.0.255.0' } }).rc == 1, 'fieldmode.save_profile accepted non-contiguous netmask');
+assert(fm.save_profile.call({ args: { name: 'Bad2', mode: 'krones_line', ot_ip: '10.0.0.2', ot_netmask: '255.255.255.0', ot_routes: '10.0.0.0/99' } }).rc == 1, 'fieldmode.save_profile accepted /99 CIDR');
+const spOk = fm.save_profile.call({ args: { name: 'LineA', mode: 'krones_line', ot_ip: '10.50.0.240', ot_netmask: '255.255.255.0', ot_gateway: '10.50.0.1', ot_routes: '10.50.0.0/16' } });
+assert(spOk.rc == 0 && spOk.id, 'fieldmode.save_profile failed on valid profile: ' + sprintf('%J', spOk));
+assert(fm.delete_profile.call({ args: { id: spOk.id } }).rc == 0, 'fieldmode.delete_profile failed');
+assert(fm.apply.call({ args: { mode: 'bogus' } }).rc == 1, 'fieldmode.apply accepted bogus mode');
+const apRes = runJobToDone(fm, 'apply', { mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', ot_gateway: '', ot_routes: '', arp_check: false });
+assert(apRes.rc == 0, 'fieldmode.apply async failed: ' + sprintf('%J', apRes));
+const prRes = runJobToDone(fm, 'probe', { ot_ip: '192.168.0.240' });
+assert(prRes.plc_ip == '192.168.0.2' && prRes.hmi_ip == '192.168.0.250' && prRes.plc_ping == 1, 'fieldmode.probe async failed');
+
+// 4. luci.tailscale tests (validation + no --reset/--timeout + async apply/action)
+const ts = allPlugins['luci.tailscale'];
+const tsSt = ts.status.call({ args: {} });
+for (let f in [ 'running', 'version', 'user_stopped', 'data', 'prefs', 'job' ]) {
+	assert(exists(tsSt, f), 'tailscale.status missing field: ' + f);
+}
+assert(ts.apply.call({ args: { exit_node: '-bad;id' } }).rc == 1, 'tailscale.apply accepted hostile exit_node');
+assert(ts.action.call({ args: { cmd: 'rm -rf /' } }).rc == 1, 'tailscale.action accepted unknown cmd');
+const tsAp = runJobToDone(ts, 'apply', { exit_node: '100.64.0.10', accept_routes: true, ssh: true, advertise_exit: false, accept_dns: false });
+assert(tsAp.rc == 0, 'tailscale.apply async failed: ' + sprintf('%J', tsAp));
+const tsDown = runJobToDone(ts, 'action', { cmd: 'down' });
+assert(tsDown.rc == 0 && access('/tmp/ucmock/ts_user_stopped'), 'tailscale.action down did not set user_stopped');
+const calls = readfile('/tmp/ucmock/calls.log') || '';
+assert(index(calls, 'FM:ui|apply krones_machine') >= 0, 'fieldmode.apply missing POA_SOURCE=ui');
+assert(index(calls, '--reset') < 0, 'tailscale must never call --reset');
+assert(index(calls, '--timeout') < 0, 'tailscale must never call --timeout');
+assert(index(calls, '--exit-node=100.64.0.10') >= 0, 'tailscale set missing --exit-node');
+
+// 5. luci.poaui-diag tests (leading dash, injection host, bad port, bad subnet, async jobs)
+const diag = allPlugins['luci.poaui-diag'];
+assert(diag.tool_test.call({ args: { host: '-c1', port: '', mode: 'ping' } }).rc == 1, 'tool_test accepted leading dash');
+assert(diag.tool_test.call({ args: { host: '1.1.1.1;touch /tmp/pwned', port: '', mode: 'ping' } }).rc == 1, 'tool_test accepted shell metachar host');
+assert(diag.tool_test.call({ args: { host: '1.1.1.1', port: '99999', mode: 'tcp' } }).rc == 1, 'tool_test accepted port 99999');
+assert(diag.ot_scan.call({ args: { subnet: '999.0.0' } }).error == 'Invalid subnet prefix', 'ot_scan accepted 999.0.0');
+assert(runJobToDone(diag, 'tool_test', { host: '192.168.0.2', port: '102', mode: 'tcp' }).rc == 0, 'tool_test tcp async failed');
+const otRes = runJobToDone(diag, 'ot_scan', { subnet: '192.168.0' });
+assert(otRes.prefix == '192.168.0' && length(otRes.suggested_free) == 5, 'ot_scan async failed');
+const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
+assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
+assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
+
+// 6. luci.poaui tests
+const poa = allPlugins['luci.poaui'];
+const ov = poa.overview.call({ args: {} });
+assert(ov.sta_ssid == 'Hotel "VIP" 2.4G' && ov.wifi_noise == '-94' && ov.led_pattern == 'ts_up', 'poaui.overview telemetry mismatch: ' + sprintf('%J', ov));
+assert(poa.ap_set.call({ args: { ssid: 'bad\x01name' } }).rc == 1, 'ap_set accepted control char SSID');
+assert(poa.ap_set.call({ args: { channel: '6' } }).rc == 0, 'ap_set partial channel update failed');
+assert(poa.smart_config.call({ args: { policy: 'suggest', revert_unplug: false } }).rc == 0, 'smart_config failed');
+assert(poa.smart_status.call({ args: {} }).policy == 'suggest', 'smart_status did not reflect updated policy');
+
+print('[PASS] ucode VM mock runtime tests passed for all 5 plugins\n');
+EOF
+
+cat > "$UCTEST_DIR/run.sh" <<'EOF'
+#!/bin/sh
+set -eu
+mkdir -p /usr/share/ucode/poa /tmp/ucmock /var/lock /tmp/run
+cp /repo/files/usr/share/ucode/poa/rpc.uc /usr/share/ucode/poa/rpc.uc
+cp /uctest/mocks/*.uc /usr/share/ucode/
+export PATH="/uctest/mockbin:$PATH"
+
+ucode -S -e "import * as rpc from 'poa.rpc'; if (type(rpc.createJobManager) != 'function') exit(1);"
+echo "[PASS] ucode -S module compile OK: files/usr/share/ucode/poa/rpc.uc"
+
+for uf in \
+  /repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui \
+  /repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag \
+  /repo/luci-app-fieldmode/usr/share/rpcd/ucode/luci.fieldmode \
+  /repo/luci-app-repeater/usr/share/rpcd/ucode/luci.repeater \
+  /repo/luci-app-tailscale/usr/share/rpcd/ucode/luci.tailscale \
+  /repo/poa-command-center/usr/sbin/poa-smartd; do
+  ucode -c -S -o /dev/null "$uf"
+  echo "[PASS] ucode -c -S OK: ${uf#/repo/}"
+done
+
+POA_TEST_NO_SPAWN=1 \
+POA_CARRIER_FILE=/tmp/ucmock/carrier \
+POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
+POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \
+POA_TS_BIN=/uctest/mockbin/tailscale \
+POA_TS_INIT=/uctest/mockbin/ts-init \
+POA_TS_SOCK=/tmp/ucmock/nonexistent.sock \
+POA_TS_STOP_FLAG=/tmp/ucmock/ts_user_stopped \
+POA_CONTROL_LOCK=/var/lock/poa-control.lock \
+  ucode /uctest/test-plugins.uc
+
+# Tier-1 flock contention test for ucode luci.fieldmode.save_profile
+(
+  exec 9>/var/lock/poa-control.lock
+  flock -x 9
+  sleep 2
+) &
+hpid=$!
+sleep 0.1
+POA_LOCK_TIMEOUT=0 POA_CONTROL_LOCK=/var/lock/poa-control.lock ucode -e '
+  const fm = loadfile("/repo/luci-app-fieldmode/usr/share/rpcd/ucode/luci.fieldmode", { raw_mode: true })()["luci.fieldmode"];
+  const r = fm.save_profile.call({ args: { name: "Blocked", mode: "krones_machine", ot_ip: "10.90.0.240", ot_netmask: "255.255.255.0" } });
+  if (!r || r.rc != 1) { warn("save_profile ignored held lock: " + sprintf("%J\n", r)); exit(1); }
+  print("[PASS] ucode luci.fieldmode.save_profile fails cleanly when control lock is held\n");
+'
+wait "$hpid"
+
+cp /tmp/ucmock/signatures.json /out/signatures.json
+EOF
+chmod +x "$UCTEST_DIR/run.sh"
+mkdir -p "$UCTEST_DIR/out"
+
+if docker run --rm -v "$REPO_ROOT:/repo:ro" -v "$UCTEST_DIR:/uctest:ro" -v "$UCTEST_DIR/out:/out" "$UCODE_TEST_IMAGE" sh /uctest/run.sh; then
+  pass "ucode -c -S compilation & VM mock runtime tests passed"
+else
+  fail "ucode -c -S compilation or VM mock runtime tests failed"
+fi
+
+# 6c. Verify 1:1 ACL & frontend call/arg schema parity against exported ucode signatures
+if python3 - "$UCTEST_DIR/out/signatures.json" <<'PY'
+import json, os, re, sys
+
+sig_path = sys.argv[1]
+if not os.path.isfile(sig_path):
+    print("[FAIL] missing signatures.json from ucode test runner", file=sys.stderr)
+    sys.exit(1)
+
+sig = json.load(open(sig_path, "r", encoding="utf-8"))
+errors = []
+
+# 1. Every ACL method for our 5 luci.* objects must exist in exported ucode signatures
+acl_files = [
+    "luci-app-fieldmode/usr/share/rpcd/acl.d/luci-app-fieldmode.json",
+    "luci-app-repeater/usr/share/rpcd/acl.d/luci-app-repeater.json",
+    "luci-app-tailscale/usr/share/rpcd/acl.d/luci-app-tailscale.json",
+    "poa-command-center/usr/share/rpcd/acl.d/luci-app-poaui.json",
+]
+for af in acl_files:
+    data = json.load(open(af, "r", encoding="utf-8"))
+    for role, rdef in data.items():
+        for perm in ("read", "write"):
+            ub = rdef.get(perm, {}).get("ubus", {})
+            for obj, methods in ub.items():
+                if not obj.startswith("luci."):
+                    continue
+                if obj not in sig:
+                    errors.append(f"{af}: ACL object '{obj}' missing from ucode plugins")
+                    continue
+                for m in methods:
+                    if m not in sig[obj]:
+                        errors.append(f"{af}: ACL method '{obj}.{m}' missing from ucode plugin")
+
+# 2. Classic LuCI rpc.declare() calls must match object, method, and declared params
+luci_views = [
+    "luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js",
+    "luci-app-repeater/www/luci-static/resources/view/repeater/index.js",
+    "luci-app-tailscale/www/luci-static/resources/view/tailscale/status.js",
+]
+for vf in luci_views:
+    txt = open(vf, "r", encoding="utf-8").read()
+    for m in re.finditer(r"rpc\.declare\(\{([^}]+)\}\)", txt, re.S):
+        blk = m.group(1)
+        om = re.search(r"object:\s*'([^']+)'", blk)
+        mm = re.search(r"method:\s*'([^']+)'", blk)
+        if not om or not mm:
+            continue
+        obj, meth = om.group(1), mm.group(1)
+        if obj not in sig or meth not in sig[obj]:
+            errors.append(f"{vf}: rpc.declare targets missing method '{obj}.{meth}'")
+            continue
+        pm = re.search(r"params:\s*\[([^\]]+)\]", blk)
+        if pm:
+            allowed = set(sig[obj][meth])
+            for p in re.findall(r"'([^']+)'", pm.group(1)):
+                if p not in allowed:
+                    errors.append(f"{vf}: param '{p}' not declared in ucode args for '{obj}.{meth}' (allowed: {sorted(allowed)})")
+
+# 3. POA Command Center app.js ubus()/ubusPollJob() calls must match object, method, and arg keys
+app_txt = open("poa-command-center/www/poa/app.js", "r", encoding="utf-8").read()
+for m in re.finditer(r"ubus(?:PollJob)?\(\s*'(luci\.[^']+)'\s*,\s*'([^']+)'(?:\s*,\s*\{([^}]*)\})?", app_txt, re.S):
+    obj, meth, argblk = m.group(1), m.group(2), m.group(3)
+    if obj not in sig or meth not in sig[obj]:
+        errors.append(f"app.js: call targets missing method '{obj}.{meth}'")
+        continue
+    if argblk:
+        allowed = set(sig[obj][meth])
+        for k in re.findall(r"(?:^|,)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?=:|\s*,|\s*$)", argblk):
+            if k not in allowed:
+                errors.append(f"app.js: arg '{k}' not declared in ucode args for '{obj}.{meth}' (allowed: {sorted(allowed)})")
+
+if errors:
+    for e in errors:
+        print("[FAIL]", e, file=sys.stderr)
+    sys.exit(1)
+print("[PASS] 1:1 ACL & frontend call/arg schema parity verified across all 5 ucode plugins")
+PY
+then
+  :
+else
+  fail "ACL/frontend schema parity check failed"
+fi
+
 # 7. Static invariants for ucode scripts and deduplication
 if python3 - <<'PY'
 import os, sys, re
 
 errors = []
 ucode_files = [
+    "files/usr/share/ucode/poa/rpc.uc",
     "poa-command-center/usr/sbin/poa-smartd",
     "poa-command-center/usr/share/rpcd/ucode/luci.poaui",
-    "poa-command-center/usr/libexec/rpcd/luci.poaui-diag",
-    "luci-app-tailscale/usr/libexec/rpcd/luci.tailscale",
+    "poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag",
+    "luci-app-fieldmode/usr/share/rpcd/ucode/luci.fieldmode",
+    "luci-app-repeater/usr/share/rpcd/ucode/luci.repeater",
+    "luci-app-tailscale/usr/share/rpcd/ucode/luci.tailscale",
 ]
 
-# Verify legacy duplicate files are gone
+# Verify ALL legacy exec/duplicate rpcd files are gone
 for forbidden in [
     "poa-command-center/usr/libexec/rpcd/luci.poaui",
+    "poa-command-center/usr/libexec/rpcd/luci.poaui-diag",
     "poa-command-center/usr/libexec/rpcd/luci.fieldmode",
     "poa-command-center/usr/sbin/field-mode.sh",
     "poa-command-center/usr/libexec/rpcd/luci.tailscale",
+    "luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode",
+    "luci-app-repeater/usr/libexec/rpcd/luci.repeater",
+    "luci-app-tailscale/usr/libexec/rpcd/luci.tailscale",
 ]:
     if os.path.exists(forbidden):
-        errors.append(f"Forbidden duplicate still exists: {forbidden}")
+        errors.append(f"Forbidden legacy/duplicate file still exists: {forbidden}")
 
 for path in ucode_files:
     txt = open(path, "r", encoding="utf-8").read()
@@ -698,8 +1240,21 @@ for path in ucode_files:
         errors.append(f"{path}: contains pgrep -f self-match hazard")
     if re.search(r"\bundefined\b", code_no_comments):
         errors.append(f"{path}: uses JS 'undefined' (not declared in ucode strict mode)")
-    if path.endswith("luci.tailscale") and "tailscale up --timeout" in code_no_comments:
-        errors.append(f"{path}: must not invoke tailscale up --timeout (breaks simpleUp)")
+    if re.search(r"\bfinally\s*\{", code_no_comments):
+        errors.append(f"{path}: uses unsupported 'finally' block")
+    # Zero-shell invariant for all rpcd plugins and poa.rpc
+    if not path.endswith("poa-smartd"):
+        if "popen(" in code_no_comments:
+            errors.append(f"{path}: forbidden popen() shell call")
+        if "shellquote(" in code_no_comments:
+            errors.append(f"{path}: forbidden shellquote() helper")
+        if re.search(r"\bsystem\(\s*['\"`]", code_no_comments):
+            errors.append(f"{path}: forbidden shell-string system() call (use argv array)")
+    if path.endswith("luci.tailscale"):
+        if "tailscale up --timeout" in code_no_comments or "'--timeout'" in code_no_comments:
+            errors.append(f"{path}: must not invoke tailscale up --timeout (breaks simpleUp)")
+        if "'--reset'" in code_no_comments or "--reset" in code_no_comments:
+            errors.append(f"{path}: must not invoke tailscale --reset")
     # Basic brace/paren/bracket balance check ignoring // comments, strings, and regex literals
     i, n = 0, len(txt)
     stack = []
@@ -827,16 +1382,20 @@ fi
 # 8. Test rootfs staging script collision-free output
 STAGE_TMP="$(mktemp -d /tmp/ar300m-stage-test.XXXXXX)"
 if ./scripts/stage-rootfs-files.sh "$STAGE_TMP" >/dev/null; then
-  if [ -e "$STAGE_TMP/usr/libexec/rpcd/luci.poaui" ]; then
-    fail "stage-rootfs-files.sh staged legacy luci.poaui"
-  elif [ -x "$STAGE_TMP/usr/libexec/rpcd/luci.poaui-diag" ] && \
+  if [ -d "$STAGE_TMP/usr/libexec/rpcd" ] && [ -n "$(ls -A "$STAGE_TMP/usr/libexec/rpcd" 2>/dev/null)" ]; then
+    fail "stage-rootfs-files.sh staged legacy files under usr/libexec/rpcd/"
+  elif [ -f "$STAGE_TMP/usr/share/ucode/poa/rpc.uc" ] && \
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.poaui" ] && \
+       [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.poaui-diag" ] && \
+       [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.fieldmode" ] && \
+       [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.repeater" ] && \
+       [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.tailscale" ] && \
        [ -f "$STAGE_TMP/usr/lib/poa/control.sh" ] && \
        [ -f "$STAGE_TMP/lib/upgrade/keep.d/tailscale" ] && \
        [ -f "$STAGE_TMP/lib/upgrade/keep.d/poa-control" ]; then
-    pass "stage-rootfs-files.sh staged clean v3/v4 tree with zero collisions"
+    pass "stage-rootfs-files.sh staged pure ucode RPC layer & v4 control plane with zero collisions"
   else
-    fail "stage-rootfs-files.sh missing expected luci.poaui, luci.poaui-diag, control.sh, or keep.d files"
+    fail "stage-rootfs-files.sh missing expected ucode rpcd modules, poa/rpc.uc, control.sh, or keep.d files"
   fi
 else
   fail "stage-rootfs-files.sh failed"

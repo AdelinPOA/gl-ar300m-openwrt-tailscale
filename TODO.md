@@ -127,3 +127,12 @@
 - [x] `[P1]` Wire `poa-smartd`, `luci.poaui`, `luci.poaui-diag`, `luci.fieldmode`, `luci-app-poaui.json`, and `app.js` to consume `poa.guard` natively (with `/tmp/run/poa-state.json` fallback and `state_epoch`-triggered UI refresh).
 - [x] `[P1]` Add non-duplicating `files/lib/upgrade/keep.d/poa-control` (`/etc/config/fieldmode`, `/etc/config/poaui`, `/etc/wireguard/`, `/etc/ethers`, `/etc/iproute2/rt_tables`) and harden `files/etc/uci-defaults/99-ar300m-ultimate` to preserve custom user/WireGuard/network overrides across sysupgrade.
 - [x] `[P1]` Expand `scripts/test-refactor.sh` and `.github/workflows/ci.yml` with `ar300m-guard --self-test`, `AR300M_USE_UBUS=1` stub + OpenWrt MIPS cross-compile checks, concurrency/lock-contention/inheritance/FD-9-leak/manual-override/button-reversal/sysupgrade-preservation tests, and `keep.d` deduplication checks.
+
+---
+
+## Phase 7 — Pure OpenWrt 25.12 `ucode` RPC Layer
+
+- [x] `[P0]` Add shared `files/usr/share/ucode/poa/rpc.uc` (`poa.rpc`) providing strict input validators, native `fs.file.lock()` Tier-1 control-lock helper, `poa.guard` state access, zero-shell parameterized `execTaskCmd` / `scheduleProcess` argv helpers, and a bounded `req.defer()` + `uloop.task` async job manager (`job_status` polling).
+- [x] `[P0]` Port `luci.fieldmode`, `luci.repeater`, `luci.tailscale`, and `luci.poaui-diag` from legacy `usr/libexec/rpcd/*` shell/exec scripts to native `usr/share/rpcd/ucode/*` modules (preserving 1:1 method names, argument schemas, return shapes, and ACLs) and delete all legacy `usr/libexec/rpcd/` files.
+- [x] `[P0]` Eliminate all remaining `popen()`, `shellquote()`, and shell-string `system(...)` calls from `luci.poaui` and the 4 ported plugins; switch `getLanLinkSpeed`, `net_inspect`, `logs`, `scan`, `probe`, `apply`, `action`, `ot_scan`, `tool_test`, and `smart_detect` to non-blocking `uloop.task` + bounded `req.defer()` jobs with `job_status` polling in `app.js`.
+- [x] `[P1]` Update `scripts/stage-rootfs-files.sh`, `.github/workflows/ci.yml`, and `scripts/test-refactor.sh` with strict `ucode -c -S` syntax checks, zero-shell static invariants, cached Alpine `ucode` VM mock runtime tests (including hostile SSID injection and Tier-1 lock contention), and 1:1 ACL/frontend schema parity verification.

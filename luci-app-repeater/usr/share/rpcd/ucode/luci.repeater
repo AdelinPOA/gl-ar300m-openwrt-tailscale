@@ -1,0 +1,392 @@
+// GL-AR300M Wi-Fi Repeater — Native OpenWrt 25.12 rpcd-mod-ucode Plugin
+// Uses native nl80211/ubus/uci/log + non-blocking async scan via req.defer() + uloop.task.
+// Zero shell interpolation: hostile SSIDs containing quotes or metacharacters are completely safe.
+'use strict';
+
+import { access } from 'fs';
+import { cursor } from 'uci';
+import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_INFO } from 'log';
+import * as nl80211 from 'nl80211';
+import * as uloop from 'uloop';
+import * as rpc from 'poa.rpc';
+
+openlog('poa-repeater', LOG_PID, LOG_DAEMON);
+
+const jobs = rpc.createJobManager('rep');
+let _lastScanResults = [];
+
+function freqToChannel(freq) {
+	const f = int(freq);
+	if (f <= 0) return '';
+	if (f == 2484) return '14';
+	if (f >= 2412 && f <= 2472) return `${int((f - 2407) / 5)}`;
+	if (f >= 5170 && f <= 5895) return `${int((f - 5000) / 5)}`;
+	return '';
+}
+
+function getStaTelemetry(staIf) {
+	const out = {
+		ip: '',
+		ssid: '',
+		channel: '',
+		signal: '',
+		tx_rate: '',
+		rx_rate: ''
+	};
+
+	const netSt = rpc.ubCall('network.interface.trm_wwan', 'status', {});
+	if (netSt && type(netSt['ipv4-address']) == 'array' && netSt['ipv4-address'][0]) {
+		const a4 = netSt['ipv4-address'][0];
+		out.ip = `${a4.address}/${a4.mask}`;
+	}
+
+	// Native nl80211 read (never breaks on double quotes or special chars in SSID)
+	try {
+		const ifaces = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);
+		for (let ifc in (ifaces || [])) {
+			if (ifc.ifname != staIf) continue;
+			if (ifc.ssid) out.ssid = ifc.ssid;
+			if (ifc.wiphy_freq) out.channel = freqToChannel(ifc.wiphy_freq);
+			break;
+		}
+	} catch (e) {}
+
+	try {
+		const sts = nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, nl80211.const.NLM_F_DUMP, { dev: staIf });
+		if (type(sts) == 'array' && sts[0]) {
+			const si = sts[0].sta_info || {};
+			const sig = si.signal ?? si.signal_avg;
+			if (sig != null) out.signal = `${int(sig)}`;
+			if (si.tx_bitrate?.bitrate != null) out.tx_rate = sprintf('%.1f MBit/s', si.tx_bitrate.bitrate / 10.0);
+			if (si.rx_bitrate?.bitrate != null) out.rx_rate = sprintf('%.1f MBit/s', si.rx_bitrate.bitrate / 10.0);
+		}
+	} catch (e) {}
+
+	// Fallback to iwinfo ubus if nl80211 lacked SSID/channel/signal
+	if (!out.ssid || !out.channel || !out.signal) {
+		const iwi = rpc.ubCall('iwinfo', 'info', { device: staIf });
+		if (iwi && type(iwi) == 'object') {
+			if (!out.ssid && iwi.ssid) out.ssid = `${iwi.ssid}`;
+			if (!out.channel && iwi.channel != null) out.channel = `${iwi.channel}`;
+			if (!out.signal && iwi.signal != null) out.signal = `${iwi.signal}`;
+		}
+	}
+
+	return out;
+}
+
+function parseSupplicantStatus(staIf) {
+	const res = { wpa_state: '', bssid: '', key_mgmt: '' };
+	const ctrl = rpc.ubCall(`wpa_supplicant.${staIf}`, 'control', { command: 'STATUS' });
+	const raw = ctrl?.result;
+	if (type(raw) != 'string' || !raw) return res;
+	for (let line in split(raw, '\n')) {
+		const eq = index(line, '=');
+		if (eq <= 0) continue;
+		const k = trim(substr(line, 0, eq));
+		const v = trim(substr(line, eq + 1));
+		if (k == 'wpa_state') res.wpa_state = v;
+		else if (k == 'bssid') res.bssid = v;
+		else if (k == 'key_mgmt') res.key_mgmt = v;
+	}
+	return res;
+}
+
+function parseRecentLogDiagnostics(logText) {
+	const out = { last_event: '', error_hint: '', auth_err: false };
+	if (!logText) return out;
+	const lines = split(logText, '\n');
+	const start = length(lines) > 120 ? length(lines) - 120 : 0;
+	let buf = [];
+	for (let i = start; i < length(lines); i++) {
+		const ln = lines[i];
+		if (match(ln, /poa-repeater: (connect|disconnect)-attempt/)) {
+			buf = [];
+			continue;
+		}
+		if (match(ln, /wpa_supplicant|phy0-sta0|udhcpc|netifd.*trm_wwan/)) {
+			push(buf, ln);
+		}
+	}
+	if (length(buf) == 0) return out;
+	const joined = join('\n', buf);
+	let last = buf[length(buf) - 1];
+	last = replace(last, /^.* (wpa_supplicant\[[0-9]+\]|kernel|netifd|udhcpc\[[0-9]+\]): /, '');
+	out.last_event = substr(last, 0, 160);
+
+	if (match(joined, /WRONG_KEY|4-Way Handshake failed|pre-shared key may be incorrect|REASON_MIC_FAILURE|reason=15|reason=2 locally_generated=0/i)) {
+		out.auth_err = true;
+		out.error_hint = 'Authentication failed — check the Wi-Fi password (4-Way Handshake failed).';
+	} else if (match(joined, /CTRL-EVENT-ASSOC-REJECT|denied authentication|status=13|status=17/i)) {
+		out.auth_err = true;
+		out.error_hint = 'Access point rejected association (check security mode or AP filter).';
+	} else if (match(joined, /Authentication with .* timed out|Association with .* timed out/i)) {
+		out.error_hint = 'AP did not respond in time (weak signal or channel mismatch).';
+	}
+	return out;
+}
+
+function buildStatusReply(base, diag) {
+	const d = diag || { last_event: '', error_hint: '', auth_err: false };
+	let state = 'starting';
+	if (base.cfgDis != '0') {
+		state = 'disabled';
+	} else if (base.connected) {
+		state = 'connected';
+	} else if (d.auth_err) {
+		state = 'auth_failed';
+	} else if (base.wpa_state == 'COMPLETED') {
+		state = 'dhcp';
+	} else if (base.wpa_state == '4WAY_HANDSHAKE' || base.wpa_state == 'GROUP_HANDSHAKE') {
+		state = 'handshake';
+	} else if (base.wpa_state == 'AUTHENTICATING' || base.wpa_state == 'ASSOCIATING' || base.wpa_state == 'ASSOCIATED') {
+		state = 'authenticating';
+	} else if (base.wpa_state == 'SCANNING' || base.wpa_state == 'DISCONNECTED' || base.wpa_state == 'INACTIVE' || base.wpa_state == 'INTERFACE_DISABLED') {
+		state = 'scanning';
+	}
+
+	return {
+		connected: base.connected,
+		ssid: base.ssid,
+		target_ssid: base.target_ssid,
+		ip: base.ip,
+		gateway: base.gateway,
+		channel: base.channel,
+		signal: base.signal,
+		tx_rate: base.tx_rate,
+		rx_rate: base.rx_rate,
+		bssid: base.bssid,
+		key_mgmt: base.key_mgmt,
+		uptime: base.uptime,
+		state: state,
+		wpa_state: base.wpa_state,
+		last_event: d.last_event,
+		error_hint: d.error_hint,
+		enabled: base.cfgDis == '0',
+		scan_running: jobs.isBusy('wifi_scan')
+	};
+}
+
+const methods = {
+	status: {
+		args: {},
+		call: function(req) {
+			const staIf = 'phy0-sta0';
+			const u = cursor();
+			u.load('wireless');
+			const cfgSsid = u.get('wireless', 'rep_sta', 'ssid') || u.get('wireless', 'trm_uplink1', 'ssid') || '';
+			const cfgDis = u.get('wireless', 'rep_sta', 'disabled') ?? '1';
+
+			const tel = getStaTelemetry(staIf);
+			const sup = parseSupplicantStatus(staIf);
+			const connected = !!tel.ip;
+
+			let gateway = '';
+			let trmUp = 0;
+			const trmJson = rpc.ubCall('network.interface.trm_wwan', 'status', {});
+			if (trmJson && type(trmJson) == 'object') {
+				trmUp = int(trmJson.uptime ?? 0);
+				for (let rt in (trmJson.route || [])) {
+					if (rt.target == '0.0.0.0' && rt.nexthop) {
+						gateway = `${rt.nexthop}`;
+						break;
+					}
+				}
+			}
+
+			const base = {
+				cfgDis: cfgDis,
+				connected: connected,
+				ssid: tel.ssid || cfgSsid,
+				target_ssid: cfgSsid,
+				ip: tel.ip || 'none',
+				gateway: gateway,
+				channel: tel.channel || '—',
+				signal: tel.signal || '—',
+				tx_rate: tel.tx_rate,
+				rx_rate: tel.rx_rate,
+				bssid: sup.bssid,
+				key_mgmt: sup.key_mgmt,
+				uptime: trmUp,
+				wpa_state: sup.wpa_state
+			};
+
+			// Only inspect logread while actively trying to connect (0 forks when connected/disabled)
+			if (cfgDis == '0' && !connected && req && type(req.defer) == 'function') {
+				const def = req.defer();
+				let replied = false;
+				const timer = uloop.timer(5000, function() {
+					if (replied) return;
+					replied = true;
+					try { req.reply(buildStatusReply(base, null)); } catch (e) {}
+				});
+				uloop.task(
+					function() {
+						const res = rpc.execTaskCmd([ 'logread' ], 3000, null);
+						return parseRecentLogDiagnostics(res.out);
+					},
+					function(diag) {
+						if (replied) return;
+						replied = true;
+						try { timer.cancel(); } catch (e) {}
+						try { req.reply(buildStatusReply(base, diag)); } catch (e) {}
+					}
+				);
+				return def;
+			}
+
+			return buildStatusReply(base, null);
+		}
+	},
+
+	scan: {
+		args: { async: false },
+		call: function(req) {
+			const asyncOnly = rpc.asBool(req.args?.async, false);
+			const scanIf = access('/sys/class/net/phy0-ap0') ? 'phy0-ap0' : 'phy0-sta0';
+
+			return jobs.run(req, 'scan', function() {
+				const res = rpc.ubCall('iwinfo', 'scan', { device: scanIf });
+				const list = (res && type(res.results) == 'array') ? res.results : [];
+				if (length(list) > 0) _lastScanResults = list;
+				return { results: list };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				dedupKey: 'wifi_scan',
+				pendingPayload: function() {
+					return { results: _lastScanResults };
+				}
+			});
+		}
+	},
+
+	connect: {
+		args: {
+			ssid: '',
+			password: '',
+			encryption: '',
+			channel: '',
+			bssid: '',
+			macaddr: ''
+		},
+		call: function(req) {
+			const a = req.args || {};
+			const ssid = `${a.ssid ?? ''}`;
+			const password = `${a.password ?? ''}`;
+			const encryption = a.encryption ? `${a.encryption}` : 'psk2';
+			const channel = `${a.channel ?? ''}`;
+			const bssid = `${a.bssid ?? ''}`;
+			const macaddr = `${a.macaddr ?? ''}`;
+
+			if (length(ssid) < 1 || length(ssid) > 32 || rpc.hasCtrl(ssid)) {
+				return { rc: 1, output: 'Invalid SSID (must be 1-32 bytes without control characters)' };
+			}
+			if (!(encryption in [ 'none', 'psk2', 'sae-mixed' ])) {
+				return { rc: 1, output: 'Invalid encryption mode (allowed: none, psk2, sae-mixed)' };
+			}
+			if (encryption != 'none' && password != '') {
+				if (length(password) < 8 || length(password) > 63 || rpc.hasCtrl(password)) {
+					return { rc: 1, output: 'Invalid Wi-Fi password (must be 8-63 printable characters)' };
+				}
+			}
+			if (channel && channel != 'auto' && channel != '0' && !match(channel, /^([1-9]|1[0-3])$/)) {
+				return { rc: 1, output: 'Invalid channel (must be auto or 1-13)' };
+			}
+			if (bssid && !rpc.validMac(bssid)) {
+				return { rc: 1, output: 'Invalid BSSID MAC address' };
+			}
+			if (macaddr && !rpc.validMac(macaddr)) {
+				return { rc: 1, output: 'Invalid cloned MAC address' };
+			}
+
+			const u = cursor();
+			if (access('/etc/config/travelmate')) {
+				try {
+					u.load('travelmate');
+					if (u.get('travelmate', 'global')) {
+						u.set('travelmate', 'global', 'trm_enabled', '0');
+						u.commit('travelmate');
+					}
+				} catch (e) {}
+			}
+			if (access('/etc/init.d/travelmate')) {
+				rpc.scheduleProcess(0, [ '/etc/init.d/travelmate', 'stop' ], null);
+			}
+
+			u.load('wireless');
+			for (let s in [ 'trm_uplink0', 'trm_uplink1' ]) {
+				if (u.get('wireless', s)) u.set('wireless', s, 'disabled', '1');
+			}
+
+			if (channel && channel != '0' && channel != 'auto') {
+				u.set('wireless', 'radio0', 'channel', channel);
+			}
+			u.set('wireless', 'radio0', 'legacy_rates', '1');
+
+			u.delete('wireless', 'rep_sta');
+			u.set('wireless', 'rep_sta', 'wifi-iface');
+			u.set('wireless', 'rep_sta', 'device', 'radio0');
+			u.set('wireless', 'rep_sta', 'mode', 'sta');
+			u.set('wireless', 'rep_sta', 'network', 'trm_wwan');
+			u.set('wireless', 'rep_sta', 'ssid', ssid);
+			u.set('wireless', 'rep_sta', 'disabled', '0');
+
+			if (encryption == 'none' || !password) {
+				u.set('wireless', 'rep_sta', 'encryption', 'none');
+			} else {
+				u.set('wireless', 'rep_sta', 'encryption', encryption);
+				u.set('wireless', 'rep_sta', 'key', password);
+			}
+			if (bssid) u.set('wireless', 'rep_sta', 'bssid', bssid);
+			if (macaddr) u.set('wireless', 'rep_sta', 'macaddr', macaddr);
+			u.commit('wireless');
+
+			u.load('network');
+			if (!u.get('network', 'trm_wwan')) {
+				u.set('network', 'trm_wwan', 'interface');
+				u.set('network', 'trm_wwan', 'proto', 'dhcp');
+				u.set('network', 'trm_wwan', 'metric', '20');
+				u.commit('network');
+			}
+
+			syslog(LOG_INFO, 'connect-attempt');
+			rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
+
+			return {
+				rc: 0,
+				output: `Connecting to '${ssid}' (Channel ${channel || 'auto'})... Wait ~5s and refresh.`
+			};
+		}
+	},
+
+	disconnect: {
+		args: {},
+		call: function() {
+			const u = cursor();
+			u.load('wireless');
+			if (u.get('wireless', 'rep_sta')) u.set('wireless', 'rep_sta', 'disabled', '1');
+			for (let s in [ 'trm_uplink0', 'trm_uplink1' ]) {
+				if (u.get('wireless', s)) u.set('wireless', s, 'disabled', '1');
+			}
+			u.commit('wireless');
+
+			syslog(LOG_INFO, 'disconnect-attempt');
+			rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
+
+			return {
+				rc: 0,
+				output: 'Repeater disconnected. POA-WRT now has 100% Wi-Fi airtime.'
+			};
+		}
+	},
+
+	job_status: {
+		args: { job_id: '' },
+		call: function(req) {
+			return jobs.status(`${req.args?.job_id ?? ''}`);
+		}
+	}
+};
+
+return { 'luci.repeater': methods };

@@ -3,7 +3,7 @@
 		"description": "Grant access to Field Modes (Travel / Krones OT) GUI",
 		"read": {
 			"ubus": {
-				"luci.fieldmode": [ "status", "probe" ]
+				"luci.fieldmode": [ "status", "probe", "job_status" ]
 			}
 		},
 		"write": {

@@ -1,0 +1,307 @@
+// GL-AR300M Field Mode — Native OpenWrt 25.12 rpcd-mod-ucode Plugin
+// Zero shell interpolation: native uci/rtnl/ubus + parameterized argv arrays via uloop.task.
+'use strict';
+
+import { cursor } from 'uci';
+import * as rtnl from 'rtnl';
+import * as rpc from 'poa.rpc';
+
+const jobs = rpc.createJobManager('fm');
+
+const VALID_MODES = [ 'travel', 'krones_line', 'krones_machine', 'krones_l2' ];
+
+function getIfaceIpv4Map() {
+	const out = { eth1: '', lan: '' };
+	let addrs = null;
+	try {
+		addrs = rtnl.request(rtnl.const.RTM_GETADDR, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_INET });
+	} catch (e) {
+		addrs = null;
+	}
+	if (type(addrs) == 'array') {
+		for (let a in addrs) {
+			const dev = a.dev || '';
+			const raw = a.local || a.address || '';
+			if (!raw) continue;
+			const ipStr = index(raw, '/') >= 0 ? raw : (a.prefixlen != null ? `${raw}/${a.prefixlen}` : raw);
+			if (dev == 'eth1' && !out.eth1) out.eth1 = ipStr;
+			if (dev == 'br-lan' && !out.lan) out.lan = ipStr;
+		}
+		if (out.eth1 || out.lan) return out;
+	}
+
+	const dump = rpc.ubCall('network.interface', 'dump', {});
+	for (let ifc in (dump?.interface || [])) {
+		const l3 = ifc.l3_device || ifc.device || '';
+		const a4 = (ifc['ipv4-address'] && ifc['ipv4-address'][0])
+			? `${ifc['ipv4-address'][0].address}/${ifc['ipv4-address'][0].mask}` : '';
+		if (!a4) continue;
+		if ((ifc.interface == 'lan' || l3 == 'br-lan') && !out.lan) out.lan = a4;
+		if ((ifc.interface == 'wan' || ifc.interface == 'ot' || l3 == 'eth1') && !out.eth1) out.eth1 = a4;
+	}
+	return out;
+}
+
+function validateRoutes(routesStr) {
+	if (!routesStr) return true;
+	const parts = split(trim(routesStr), /\s+/);
+	for (let cidr in parts) {
+		if (!cidr) continue;
+		if (!rpc.validCidr(cidr)) return false;
+	}
+	return true;
+}
+
+function probePortOpen(host, port) {
+	return system([ 'nc', '-z', '-w', '1', '--', host, `${port}` ], 2500) == 0 ? 1 : 0;
+}
+
+function probePing(host) {
+	return system([ 'ping', '-c', '1', '-W', '1', '--', host ], 2500) == 0 ? 1 : 0;
+}
+
+const methods = {
+	status: {
+		args: {},
+		call: function() {
+			const u = cursor();
+			u.load('fieldmode');
+			u.load('dhcp');
+
+			const mode = u.get('fieldmode', 'global', 'mode') || 'travel';
+			const otIp = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
+			const otMask = u.get('fieldmode', 'global', 'ot_netmask') || '255.255.255.0';
+			const otGw = u.get('fieldmode', 'global', 'ot_gateway') || '';
+			const otRoutes = u.get('fieldmode', 'global', 'ot_routes') || '';
+			const arpChkRaw = u.get('fieldmode', 'global', 'arp_check');
+			const arpChk = arpChkRaw == null ? true : (arpChkRaw != '0' && arpChkRaw != 'false');
+			const dhcpOff = u.get('dhcp', 'lan', 'ignore') == '1';
+
+			const carrierPath = getenv('POA_CARRIER_FILE') || '/sys/class/net/eth1/carrier';
+			const eth1Link = int(rpc.rf(carrierPath, '0'));
+			const ips = getIfaceIpv4Map();
+
+			const gs = rpc.readGuardState();
+			const gSt = gs.state || {};
+
+			const profiles = [];
+			u.foreach('fieldmode', 'profile', function(sec) {
+				push(profiles, {
+					id: sec['.name'] || '',
+					name: sec.name || '',
+					mode: sec.mode || '',
+					ot_ip: sec.ot_ip || '',
+					ot_netmask: sec.ot_netmask || '',
+					ot_gateway: sec.ot_gateway || '',
+					ot_routes: sec.ot_routes || ''
+				});
+			});
+
+			return {
+				mode: mode,
+				ot_ip: otIp,
+				ot_netmask: otMask,
+				ot_gateway: otGw,
+				ot_routes: otRoutes,
+				arp_check: arpChk,
+				eth1_link: eth1Link,
+				eth1_ip: ips.eth1 || 'none',
+				lan_ip: ips.lan || 'none',
+				dhcp_off: dhcpOff,
+				manual_override: !!gSt.manual_override,
+				switch_pos: gSt.switch_pos || 'unknown',
+				transition_in_progress: !!gSt.transition_in_progress,
+				led_pattern: gSt.led_pattern || 'no_inet',
+				profiles: profiles
+			};
+		}
+	},
+
+	apply: {
+		args: {
+			mode: '',
+			ot_ip: '',
+			ot_netmask: '',
+			ot_gateway: '',
+			ot_routes: '',
+			arp_check: true,
+			async: false
+		},
+		call: function(req) {
+			const a = req.args || {};
+			const mode = `${a.mode ?? 'travel'}`;
+			const otIp = `${a.ot_ip ?? ''}`;
+			const otMask = a.ot_netmask ? `${a.ot_netmask}` : '255.255.255.0';
+			const otGw = `${a.ot_gateway ?? ''}`;
+			const otRoutes = `${a.ot_routes ?? ''}`;
+			const arpChk = rpc.asBool(a.arp_check, true);
+			const asyncOnly = rpc.asBool(a.async, false);
+
+			if (!(mode in VALID_MODES)) {
+				return { rc: 1, output: `ERROR: Unknown mode '${mode}'` };
+			}
+
+			const fmBin = getenv('POA_FIELDMODE_BIN') || '/usr/sbin/field-mode.sh';
+			return jobs.run(req, 'apply', function() {
+				const res = rpc.execTaskCmd(
+					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, arpChk ? '1' : '0' ],
+					25000,
+					{ POA_SOURCE: 'ui' }
+				);
+				return {
+					rc: res.rc == null ? 1 : int(res.rc),
+					output: res.out || (res.rc == 0 ? `OK: Active mode is now '${mode}'` : 'Field mode switch failed')
+				};
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				dedupKey: 'fieldmode_apply',
+				pendingPayload: function() {
+					return { rc: 0, output: `Switching to '${mode}' in background...` };
+				}
+			});
+		}
+	},
+
+	probe: {
+		args: { ot_ip: '', async: false },
+		call: function(req) {
+			const a = req.args || {};
+			let otIp = trim(`${a.ot_ip ?? ''}`);
+			if (!otIp) {
+				const u = cursor();
+				u.load('fieldmode');
+				otIp = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
+			}
+			if (!rpc.validIpv4(otIp)) {
+				return { error: 'Invalid IP' };
+			}
+			const asyncOnly = rpc.asBool(a.async, false);
+			const p = split(otIp, '.');
+			const prefix = `${p[0]}.${p[1]}.${p[2]}`;
+			const plc = `${prefix}.2`;
+			const hmi = `${prefix}.250`;
+
+			return jobs.run(req, 'probe', function() {
+				return {
+					plc_ip: plc,
+					plc_ping: probePing(plc),
+					plc_s7: probePortOpen(plc, 102),
+					plc_http: probePortOpen(plc, 80),
+					hmi_ip: hmi,
+					hmi_ping: probePing(hmi),
+					hmi_vnc: probePortOpen(hmi, 5900)
+				};
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				pendingPayload: function() {
+					return {
+						plc_ip: plc, plc_ping: 0, plc_s7: 0, plc_http: 0,
+						hmi_ip: hmi, hmi_ping: 0, hmi_vnc: 0
+					};
+				}
+			});
+		}
+	},
+
+	save_profile: {
+		args: {
+			name: '',
+			mode: '',
+			ot_ip: '',
+			ot_netmask: '',
+			ot_gateway: '',
+			ot_routes: ''
+		},
+		call: function(req) {
+			const a = req.args || {};
+			const name = `${a.name ?? ''}`;
+			const mode = a.mode ? `${a.mode}` : 'krones_machine';
+			const otIp = `${a.ot_ip ?? ''}`;
+			const otMask = a.ot_netmask ? `${a.ot_netmask}` : '255.255.255.0';
+			const otGw = `${a.ot_gateway ?? ''}`;
+			const otRoutes = `${a.ot_routes ?? ''}`;
+
+			if (!(mode in VALID_MODES)) {
+				return { rc: 1, output: 'Invalid mode' };
+			}
+			if (length(name) < 1 || length(name) > 64 || rpc.hasCtrl(name)) {
+				return { rc: 1, output: 'Invalid profile name (1-64 printable chars required)' };
+			}
+			if (mode == 'krones_line' || mode == 'krones_machine') {
+				if (!rpc.validIpv4(otIp)) {
+					return { rc: 1, output: 'Invalid OT IPv4 address' };
+				}
+				if (!rpc.validNetmask(otMask)) {
+					return { rc: 1, output: 'Invalid OT netmask' };
+				}
+				if (otGw && !rpc.validIpv4(otGw)) {
+					return { rc: 1, output: 'Invalid Line Gateway IPv4 address' };
+				}
+				if (!validateRoutes(otRoutes)) {
+					return { rc: 1, output: 'Invalid CIDR in ot_routes' };
+				}
+			}
+
+			const lockRes = rpc.withControlLock(10000, function() {
+				const u = cursor();
+				u.load('fieldmode');
+				let id = `p_${time()}`;
+				let suffix = 1;
+				while (u.get('fieldmode', id)) {
+					id = `p_${time()}_${suffix}`;
+					suffix++;
+				}
+				u.set('fieldmode', id, 'profile');
+				u.set('fieldmode', id, 'name', name);
+				u.set('fieldmode', id, 'mode', mode);
+				u.set('fieldmode', id, 'ot_ip', otIp);
+				u.set('fieldmode', id, 'ot_netmask', otMask);
+				u.set('fieldmode', id, 'ot_gateway', otGw);
+				u.set('fieldmode', id, 'ot_routes', otRoutes);
+				u.commit('fieldmode');
+				return id;
+			});
+
+			if (!lockRes.locked) {
+				return { rc: 1, output: 'Control plane busy — try again' };
+			}
+			if (!lockRes.ok) {
+				return { rc: 1, output: lockRes.error || 'Failed to save profile' };
+			}
+			return { rc: 0, id: lockRes.value };
+		}
+	},
+
+	delete_profile: {
+		args: { id: '' },
+		call: function(req) {
+			const id = `${req.args?.id ?? ''}`;
+			if (id && id != 'global' && match(id, /^[a-zA-Z0-9_]+$/)) {
+				const lockRes = rpc.withControlLock(10000, function() {
+					const u = cursor();
+					u.load('fieldmode');
+					if (u.get('fieldmode', id) == 'profile') {
+						u.delete('fieldmode', id);
+						u.commit('fieldmode');
+					}
+					return true;
+				});
+				if (!lockRes.locked) {
+					return { rc: 1, output: 'Control plane busy — try again' };
+				}
+			}
+			return { rc: 0 };
+		}
+	},
+
+	job_status: {
+		args: { job_id: '' },
+		call: function(req) {
+			return jobs.status(`${req.args?.job_id ?? ''}`);
+		}
+	}
+};
+
+return { 'luci.fieldmode': methods };

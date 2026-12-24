@@ -81,7 +81,7 @@ for d in etc/init.d etc/uci-defaults etc/rc.button usr/sbin usr/libexec/rpcd; do
 	fi
 done
 
-for d in usr/lib/poa usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
+for d in usr/lib/poa usr/share/ucode usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
 	if [ -d "${DEST}/${d}" ]; then
 		find "${DEST}/${d}" -type f -exec chmod 0644 {} +
 	fi
@@ -105,10 +105,26 @@ if [ -n "$TS_BIN" ]; then
 	echo "OK: Installed tailscale.combined + symlinks into ${DEST}/usr/sbin/"
 fi
 
-# Verify no legacy shell luci.poaui slipped back in
-if [ -e "${DEST}/usr/libexec/rpcd/luci.poaui" ]; then
-	echo "ERROR: Legacy shell usr/libexec/rpcd/luci.poaui must not exist!" >&2
-	exit 1
-fi
+# Verify no legacy shell/exec rpcd plugin slipped back in
+for legacy in luci.poaui luci.poaui-diag luci.fieldmode luci.repeater luci.tailscale; do
+	if [ -e "${DEST}/usr/libexec/rpcd/${legacy}" ]; then
+		echo "ERROR: Legacy exec plugin usr/libexec/rpcd/${legacy} must not exist!" >&2
+		exit 1
+	fi
+done
+
+# Verify all native ucode rpcd modules and shared poa.rpc module exist
+for ucmod in \
+	usr/share/ucode/poa/rpc.uc \
+	usr/share/rpcd/ucode/luci.poaui \
+	usr/share/rpcd/ucode/luci.poaui-diag \
+	usr/share/rpcd/ucode/luci.fieldmode \
+	usr/share/rpcd/ucode/luci.repeater \
+	usr/share/rpcd/ucode/luci.tailscale; do
+	if [ ! -f "${DEST}/${ucmod}" ]; then
+		echo "ERROR: Missing required ucode module: ${ucmod}" >&2
+		exit 1
+	fi
+done
 
 echo "OK: Staged ${count} unique files into ${DEST} (zero collisions)."

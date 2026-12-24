@@ -3,7 +3,7 @@
 		"description": "Grant access to Tailscale LuCI GUI",
 		"read": {
 			"ubus": {
-				"luci.tailscale": [ "status" ]
+				"luci.tailscale": [ "status", "job_status" ]
 			}
 		},
 		"write": {

@@ -1,44 +1,22 @@
 // POA-WRT Command Center v3 — Native In-Process rpcd-mod-ucode Plugin
 // Uses native nl80211 & rtnl bindings (zero iw/iwinfo forks) for low-latency telemetry.
-// Blocking probes (ot_scan, tool_test, smart_detect) live in forked /usr/libexec/rpcd/luci.poaui-diag.
+// Zero shell interpolation: delegates command execution to poa.rpc + uloop.task.
 'use strict';
 
-import { readfile, lsdir, popen, access, writefile } from 'fs';
+import { readfile, lsdir, access, writefile } from 'fs';
 import { cursor } from 'uci';
-import { connect } from 'ubus';
 import { pow } from 'math';
 import * as nl80211 from 'nl80211';
 import * as rtnl from 'rtnl';
+import * as uloop from 'uloop';
+import * as rpc from 'poa.rpc';
 
-function ubCall(obj, method, params) {
-	const c = connect();
-	if (!c) return null;
-	let res = null;
-	try {
-		res = c.call(obj, method, params || {});
-	} catch (e) {
-		res = null;
-	}
-	c.disconnect();
-	return res;
-}
-
-function rf(path, fallback) {
-	const s = readfile(path);
-	return s != null ? trim(s) : (fallback ?? '');
-}
-
-function shellquote(s) {
-	return `'${replace(s ?? '', "'", "'\\''")}'`;
-}
-
-function cmdOut(cmd) {
-	const p = popen(cmd);
-	if (!p) return '';
-	const out = p.read('all');
-	p.close();
-	return out ?? '';
-}
+const ubCall = rpc.ubCall;
+const rf = rpc.rf;
+const hasCtrl = rpc.hasCtrl;
+const isPrintableAscii = rpc.isPrintableAscii;
+const readGuardState = rpc.readGuardState;
+const readSmartState = rpc.readSmartState;
 
 function dbmToMw(dbm) {
 	const d = int(dbm);
@@ -66,22 +44,6 @@ function widthToHtMode(w) {
 	return null;
 }
 
-function hasCtrl(s) {
-	for (let i = 0; i < length(s); i++) {
-		const c = ord(s, i);
-		if (c < 0x20 || c == 0x7f) return true;
-	}
-	return false;
-}
-
-function isPrintableAscii(s) {
-	for (let i = 0; i < length(s); i++) {
-		const c = ord(s, i);
-		if (c < 0x20 || c > 0x7e) return false;
-	}
-	return true;
-}
-
 // Static hardware/OS strings cached once in process memory
 let _static = null;
 function getStaticInfo() {
@@ -99,23 +61,30 @@ function getStaticInfo() {
 	return _static;
 }
 
-// Cached LAN switch speed (refreshed at most once every 30s)
-let _lanCache = { ts: 0, speed: 'LAN' };
+// Cached LAN switch speed (non-blocking async refresh via uloop.task every 30s)
+let _lanCache = { ts: 0, speed: 'LAN', refreshing: false };
 function getLanLinkSpeed() {
+	if (getenv('POA_TEST_NO_SPAWN') == '1') return _lanCache.speed;
 	const now = time();
-	if (now - _lanCache.ts < 30) return _lanCache.speed;
-	_lanCache.ts = now;
-	const out = cmdOut('swconfig dev switch0 show 2>/dev/null');
-	const m = match(out, /link: port:1 link:([^\n]+)/);
-	if (!m) {
-		_lanCache.speed = 'LAN';
-		return _lanCache.speed;
-	}
-	if (index(m[1], 'up') >= 0) {
-		const sm = match(m[1], /speed:(\d+)/);
-		_lanCache.speed = sm ? (sm[1] + 'M') : 'Up';
-	} else {
-		_lanCache.speed = 'Down';
+	if (!_lanCache.refreshing && (now - _lanCache.ts >= 30)) {
+		_lanCache.ts = now;
+		_lanCache.refreshing = true;
+		uloop.task(
+			function() {
+				const res = rpc.execTaskCmd([ 'swconfig', 'dev', 'switch0', 'show' ], 3000, null);
+				const m = match(res.out || '', /link: port:1 link:([^\n]+)/);
+				if (!m) return 'LAN';
+				if (index(m[1], 'up') >= 0) {
+					const sm = match(m[1], /speed:([0-9]+)/);
+					return sm ? (sm[1] + 'M') : 'Up';
+				}
+				return 'Down';
+			},
+			function(spd) {
+				_lanCache.refreshing = false;
+				if (type(spd) == 'string' && spd) _lanCache.speed = spd;
+			}
+		);
 	}
 	return _lanCache.speed;
 }
@@ -135,44 +104,6 @@ function findProcs(names) {
 		}
 	}
 	return found;
-}
-
-function readGuardState() {
-	const live = ubCall('poa.guard', 'status', {});
-	if (live && type(live) == 'object') {
-		return { live: true, state: live };
-	}
-	const raw = readfile('/tmp/run/poa-state.json');
-	if (raw) {
-		try {
-			const parsed = json(raw);
-			if (type(parsed) == 'object') return { live: false, state: parsed };
-		} catch (e) {}
-	}
-	return { live: false, state: null };
-}
-
-function readSmartState(guardState) {
-	if (guardState && type(guardState.smart) == 'object') return guardState.smart;
-	const raw = readfile('/tmp/poa_smart_state.json');
-	if (raw) {
-		try {
-			const parsed = json(raw);
-			if (type(parsed) == 'object') return parsed;
-		} catch (e) {}
-	}
-	return {
-		timestamp: 0,
-		eth1_carrier: int(rf('/sys/class/net/eth1/carrier', '0')),
-		detected_type: 'idle',
-		recommended_mode: '',
-		matched_profile: '',
-		confidence: 'none',
-		evidence: 'Not yet scanned. Plug a cable into eth1 or click Detect Now.',
-		action_taken: 'none',
-		suggested_ip: '',
-		history: []
-	};
 }
 
 function parseIfaces() {
@@ -713,8 +644,8 @@ const methods = {
 			}
 			u.commit('wireless');
 
-			if (cc) system(`iw reg set ${shellquote(cc)} >/dev/null 2>&1 || true`);
-			system('(sleep 1; wifi reload) >/dev/null 2>&1 &');
+			if (cc && getenv('POA_TEST_NO_SPAWN') != '1') system([ 'iw', 'reg', 'set', cc ], 3000);
+			rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
 			return { rc: 0, output: 'Wi-Fi AP & RF settings saved. Reloading radio0...' };
 		}
 	},
@@ -768,8 +699,8 @@ const methods = {
 				u.set('poaui', 'rf', 'turbo_distance', dist);
 				u.commit('poaui');
 				u.commit('wireless');
-				system('iw reg set PA >/dev/null 2>&1 || true');
-				system('(sleep 1; wifi reload) >/dev/null 2>&1 &');
+				if (getenv('POA_TEST_NO_SPAWN') != '1') system([ 'iw', 'reg', 'set', 'PA' ], 3000);
+				rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
 
 				return {
 					rc: 0, turbo: true, country: 'PA', distance: int(dist),
@@ -796,8 +727,8 @@ const methods = {
 				u.set('poaui', 'rf', 'turbo', '0');
 				u.commit('poaui');
 				u.commit('wireless');
-				system(`iw reg set ${shellquote(prevCc)} >/dev/null 2>&1 || true`);
-				system('(sleep 1; wifi reload) >/dev/null 2>&1 &');
+				if (getenv('POA_TEST_NO_SPAWN') != '1') system([ 'iw', 'reg', 'set', prevCc ], 3000);
+				rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
 
 				return {
 					rc: 0, turbo: false, country: prevCc, distance: int(prevDist),
@@ -851,16 +782,16 @@ const methods = {
 			u.set('poaui', 'smart', 'revert_unplug', rev ? '1' : '0');
 			u.commit('poaui');
 			if (policy == 'off') {
-				system('/etc/init.d/poa-smartmode stop >/dev/null 2>&1 || true');
+				rpc.scheduleProcess(0, [ '/etc/init.d/poa-smartmode', 'stop' ], null);
 			} else {
-				system('/etc/init.d/poa-smartmode restart >/dev/null 2>&1 || true');
+				rpc.scheduleProcess(0, [ '/etc/init.d/poa-smartmode', 'restart' ], null);
 			}
 			return { rc: 0, policy: policy, revert_unplug: rev, output: `Smart Auto-Mode set to '${policy}'` };
 		}
 	},
 
 	net_inspect: {
-		call: function() {
+		call: function(req) {
 			const names = ['ar300m-guard', 'poa-smartd', 'tailscaled', 'hostapd', 'dnsmasq', 'uhttpd', 'rpcd', 'dropbear'];
 			const procs = findProcs(names);
 			const services = [];
@@ -875,13 +806,44 @@ const methods = {
 				}
 				push(services, { name: n, running: !!pid, pid: pid || '—' });
 			}
-			return {
-				interfaces: trim(cmdOut('ip -br addr 2>/dev/null || true')),
-				routes: trim(cmdOut('ip route show 2>/dev/null || true')),
-				arp: trim(cmdOut('ip -4 neigh show 2>/dev/null || true')),
-				switch_ports: trim(cmdOut('swconfig dev switch0 show 2>/dev/null | grep -E "link: port:" || true')),
-				services: services
-			};
+
+			function collectInspect() {
+				const ifaces = rpc.execTaskCmd([ 'ip', '-br', 'addr' ], 3000, null).out || '';
+				const routes = rpc.execTaskCmd([ 'ip', 'route', 'show' ], 3000, null).out || '';
+				const arp = rpc.execTaskCmd([ 'ip', '-4', 'neigh', 'show' ], 3000, null).out || '';
+				const swRaw = rpc.execTaskCmd([ 'swconfig', 'dev', 'switch0', 'show' ], 3000, null).out || '';
+				const portLines = [];
+				for (let ln in split(swRaw, '\n')) {
+					if (index(ln, 'link: port:') >= 0) push(portLines, ln);
+				}
+				return {
+					interfaces: trim(ifaces),
+					routes: trim(routes),
+					arp: trim(arp),
+					switch_ports: trim(join('\n', portLines)),
+					services: services
+				};
+			}
+
+			if (req && type(req.defer) == 'function') {
+				const def = req.defer();
+				let replied = false;
+				const timer = uloop.timer(8000, function() {
+					if (replied) return;
+					replied = true;
+					try {
+						req.reply({ interfaces: '', routes: '', arp: '', switch_ports: '', services: services });
+					} catch (e) {}
+				});
+				uloop.task(collectInspect, function(res) {
+					if (replied) return;
+					replied = true;
+					try { timer.cancel(); } catch (e) {}
+					try { req.reply(res); } catch (e) {}
+				});
+				return def;
+			}
+			return { interfaces: '', routes: '', arp: '', switch_ports: '', services: services };
 		}
 	},
 
@@ -891,13 +853,37 @@ const methods = {
 			let n = int(req.args?.lines || 80);
 			if (n < 20) n = 20;
 			if (n > 250) n = 250;
-			return { output: cmdOut(`logread | tail -n ${n}`) };
+
+			function tailLogread() {
+				const raw = rpc.execTaskCmd([ 'logread' ], 5000, null).out || '';
+				const all = split(raw, '\n');
+				if (length(all) <= n) return { output: raw };
+				return { output: join('\n', slice(all, length(all) - n)) };
+			}
+
+			if (req && type(req.defer) == 'function') {
+				const def = req.defer();
+				let replied = false;
+				const timer = uloop.timer(8000, function() {
+					if (replied) return;
+					replied = true;
+					try { req.reply({ output: '' }); } catch (e) {}
+				});
+				uloop.task(tailLogread, function(res) {
+					if (replied) return;
+					replied = true;
+					try { timer.cancel(); } catch (e) {}
+					try { req.reply(res); } catch (e) {}
+				});
+				return def;
+			}
+			return { output: '' };
 		}
 	},
 
 	reboot: {
 		call: function() {
-			system('(sleep 2; reboot) >/dev/null 2>&1 &');
+			rpc.scheduleProcess(2000, [ 'reboot' ], null);
 			return { rc: 0, output: 'Rebooting GL-AR300M...' };
 		}
 	}

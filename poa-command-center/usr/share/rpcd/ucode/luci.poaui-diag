@@ -1,0 +1,184 @@
+// POA-WRT Command Center — Native OpenWrt 25.12 rpcd-mod-ucode Diagnostics Plugin
+// All blocking probes run non-blocking inside uloop.task + req.defer() with zero shell calls.
+'use strict';
+
+import { cursor } from 'uci';
+import * as rtnl from 'rtnl';
+import * as rpc from 'poa.rpc';
+
+const jobs = rpc.createJobManager('diag');
+
+function getEth1Neighbors() {
+	const neighbors = [];
+	let neighs = null;
+	try {
+		neighs = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_INET });
+	} catch (e) {
+		neighs = null;
+	}
+	if (type(neighs) == 'array') {
+		const badMask = (rtnl.const.NUD_FAILED ?? 32) | (rtnl.const.NUD_INCOMPLETE ?? 1);
+		for (let n in neighs) {
+			if (n.dev != 'eth1' || !n.dst) continue;
+			const st = int(n.state ?? 0);
+			if (st & badMask) continue;
+			let stName = 'STALE';
+			if (st & (rtnl.const.NUD_REACHABLE ?? 2)) stName = 'REACHABLE';
+			else if (st & (rtnl.const.NUD_DELAY ?? 8)) stName = 'DELAY';
+			else if (st & (rtnl.const.NUD_PROBE ?? 16)) stName = 'PROBE';
+			else if (st & (rtnl.const.NUD_PERMANENT ?? 128)) stName = 'PERMANENT';
+			push(neighbors, { ip: n.dst, mac: n.lladdr || '—', state: stName });
+		}
+		return neighbors;
+	}
+
+	const nRes = rpc.execTaskCmd([ 'ip', '-4', 'neigh', 'show', 'dev', 'eth1' ], 3000, null);
+	for (let line in split(nRes.out || '', '\n')) {
+		const p = split(trim(line), /\s+/);
+		if (length(p) < 2) continue;
+		const st = p[length(p) - 1];
+		if (st == 'FAILED' || st == 'INCOMPLETE') continue;
+		let mac = '—';
+		for (let i = 0; i < length(p) - 1; i++) {
+			if (p[i] == 'lladdr') mac = p[i + 1];
+		}
+		push(neighbors, { ip: p[0], mac: mac, state: st });
+	}
+	return neighbors;
+}
+
+const methods = {
+	ot_scan: {
+		args: { subnet: '', async: false },
+		call: function(req) {
+			const a = req.args || {};
+			const asyncOnly = rpc.asBool(a.async, false);
+			let sub = trim(`${a.subnet ?? ''}`);
+			const u = cursor();
+			u.load('fieldmode');
+			const curMode = u.get('fieldmode', 'global', 'mode') || 'travel';
+			if (!sub) {
+				const oip = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
+				const p = split(oip, '.');
+				sub = length(p) >= 3 ? `${p[0]}.${p[1]}.${p[2]}` : '192.168.0';
+			}
+			if (!rpc.validPrefix3(sub)) {
+				return { error: 'Invalid subnet prefix' };
+			}
+
+			const carrierPath = getenv('POA_CARRIER_FILE') || '/sys/class/net/eth1/carrier';
+
+			return jobs.run(req, 'ot_scan', function() {
+				const neighbors = getEth1Neighbors();
+				if (curMode != 'krones_l2') {
+					system([ 'ip', 'link', 'set', 'eth1', 'up' ], 2000);
+				}
+				const carrier = int(rpc.rf(carrierPath, '0'));
+				const suggested = [];
+				for (let h in [ 235, 240, 241, 245, 249 ]) {
+					const cand = `${sub}.${h}`;
+					let busy = false;
+					if (carrier == 1) {
+						const ar = rpc.execTaskCmd([ 'arping', '-D', '-I', 'eth1', '-c', '1', '-w', '1', '--', cand ], 3000, null);
+						if (match(ar.out || '', /Unicast reply|Received [1-9]/i)) busy = true;
+					}
+					if (!busy) push(suggested, cand);
+				}
+				return { prefix: sub, neighbors: neighbors, suggested_free: suggested };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				dedupKey: `ot_scan_${sub}`,
+				pendingPayload: function() {
+					return { prefix: sub, neighbors: [], suggested_free: [] };
+				}
+			});
+		}
+	},
+
+	tool_test: {
+		args: { host: '', port: '', mode: '', async: false },
+		call: function(req) {
+			const a = req.args || {};
+			const host = trim(`${a.host ?? ''}`);
+			const port = trim(`${a.port ?? ''}`);
+			const asyncOnly = rpc.asBool(a.async, false);
+			let mode = trim(`${a.mode ?? ''}`);
+
+			// Reject empty or leading-dash hosts to block CLI option injection
+			if (!rpc.validHost(host)) {
+				return { rc: 1, output: 'Invalid or empty host' };
+			}
+			if (!mode && port) mode = 'tcp';
+			if (!mode) mode = 'ping';
+			if (!(mode in [ 'ping', 'tcp', 'traceroute', 'dns' ])) {
+				return { rc: 1, output: 'Invalid diagnostic mode' };
+			}
+			if (mode == 'tcp') {
+				if (!match(port, /^[0-9]+$/) || length(port) > 5 || int(port) < 1 || int(port) > 65535) {
+					return { rc: 1, output: 'Invalid TCP port (1-65535)' };
+				}
+			}
+
+			return jobs.run(req, `tool_${mode}`, function() {
+				if (mode == 'tcp') {
+					const rc = system([ 'nc', '-z', '-w', '2', '--', host, port ], 4000);
+					return {
+						rc: 0,
+						output: rc == 0 ? `TCP ${host}:${port} -> OPEN` : `TCP ${host}:${port} -> CLOSED / TIMEOUT`
+					};
+				}
+				if (mode == 'traceroute') {
+					const r = rpc.execTaskCmd([ 'traceroute', '-n', '-m', '12', '-w', '2', '--', host ], 25000, null);
+					return { rc: 0, output: r.out || '' };
+				}
+				if (mode == 'dns') {
+					const r = rpc.execTaskCmd([ 'nslookup', host ], 10000, null);
+					return { rc: 0, output: r.out || '' };
+				}
+				const r = rpc.execTaskCmd([ 'ping', '-c', '4', '-W', '2', '--', host ], 10000, null);
+				return { rc: 0, output: r.out || '' };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				pendingPayload: function() {
+					return { rc: 0, output: `Running ${uc(mode)} diagnostic in background...` };
+				}
+			});
+		}
+	},
+
+	smart_detect: {
+		args: { apply: false, async: false },
+		call: function(req) {
+			const a = req.args || {};
+			const doApply = rpc.asBool(a.apply, false);
+			const asyncOnly = rpc.asBool(a.async, false);
+			const flag = doApply ? '--apply' : '--suggest';
+			const smBin = getenv('POA_SMARTMODE_BIN') || '/usr/sbin/smart-mode.sh';
+
+			return jobs.run(req, 'smart_detect', function() {
+				system([ smBin, 'detect', flag, '--wait' ], 25000);
+				const gs = rpc.readGuardState();
+				return { rc: 0, state: rpc.readSmartState(gs.state) };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				dedupKey: 'smart_detect',
+				pendingPayload: function() {
+					const gs = rpc.readGuardState();
+					return { rc: 0, state: rpc.readSmartState(gs.state) };
+				}
+			});
+		}
+	},
+
+	job_status: {
+		args: { job_id: '' },
+		call: function(req) {
+			return jobs.status(`${req.args?.job_id ?? ''}`);
+		}
+	}
+};
+
+return { 'luci.poaui-diag': methods };

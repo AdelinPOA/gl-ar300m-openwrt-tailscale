@@ -32,8 +32,6 @@ jobs:
             luci-app-fieldmode/etc/rc.button/BTN_0 \
             luci-app-fieldmode/etc/rc.button/BTN_1 \
             luci-app-fieldmode/usr/sbin/field-mode.sh \
-            luci-app-fieldmode/usr/libexec/rpcd/luci.fieldmode \
-            luci-app-repeater/usr/libexec/rpcd/luci.repeater \
             poa-command-center/etc/init.d/poa-smartmode \
             poa-command-center/usr/sbin/smart-mode.sh \
             poa-command-center/usr/sbin/smart-dhcp-probe.sh \
