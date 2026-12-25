@@ -972,6 +972,20 @@ static bool l2_unplug_expired(const char *mode, int carrier, int64_t now, int64_
     return true;
 }
 
+/* True when tailscale0 has been missing for three checks although there is a way out, at most once a
+ * minute. Line modes send no internet probes, so there a default route has to be enough. */
+static bool ts_restart_due(const struct poa_state *st, int64_t now, int *streak, int64_t *last) {
+    bool way_out = is_ot_mode_str(st->mode) ? st->wan_up : (st->internet_ok && !st->captive_portal);
+    if (!way_out || st->ts_state != 0 || st->ts_user_stopped || st->transition_in_progress) {
+        *streak = 0;
+        return false;
+    }
+    (*streak)++;
+    if (*streak < 3 || (*last != 0 && now - *last < 60)) return false;
+    *last = now;
+    return true;
+}
+
 static void btn_apply_press(struct poa_state *st, enum btn_desired *desired, const char *button) {
     if (!button) return;
     if (strcmp(button, "BTN_0") == 0) {
@@ -1030,6 +1044,11 @@ static pid_t spawn_cmd(const char *path, char *const argv[], const char *extra_e
     return pid;
 }
 
+static pid_t spawn_tailscale_restart(void) {
+    char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
+    return spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
+}
+
 static int run_self_test(void) {
     struct poa_state st;
     int64_t now = 1000;
@@ -1071,6 +1090,43 @@ static int run_self_test(void) {
     CHECK(!l2_unplug_expired("krones_l2", 0, 140, &since), "l2 unplug: timer restarts");
     CHECK(l2_unplug_expired("krones_l2", 0, 170, &since), "l2 unplug: expires after 30 s");
     CHECK(!l2_unplug_expired("krones_line", 0, 900, &since), "l2 unplug: other modes unaffected");
+
+    /* Tailscale is restarted when its interface is gone and there is a way out */
+    int streak = 0;
+    int64_t last = 0;
+    struct poa_state ts;
+    memset(&ts, 0, sizeof(ts));
+    copy_str(ts.mode, sizeof(ts.mode), "krones_line");
+    ts.wan_up = 1;
+    CHECK(!ts_restart_due(&ts, 100, &streak, &last), "ts restart: 1st miss waits");
+    CHECK(!ts_restart_due(&ts, 105, &streak, &last), "ts restart: 2nd miss waits");
+    CHECK(ts_restart_due(&ts, 110, &streak, &last), "ts restart: 3rd miss restarts in line mode");
+    CHECK(!ts_restart_due(&ts, 125, &streak, &last), "ts restart: not twice within 60 s");
+    CHECK(ts_restart_due(&ts, 170, &streak, &last), "ts restart: again after 60 s");
+    struct { const char *mode, *msg; int wan, inet, portal, stopped, moving, iface, due; } tsc[] = {
+        { "krones_line", "ts restart: no uplink", 0, 0, 0, 0, 0, 0, 0 },
+        { "krones_line", "ts restart: stopped by the user", 1, 0, 0, 1, 0, 0, 0 },
+        { "krones_line", "ts restart: during a mode switch", 1, 0, 0, 0, 1, 0, 0 },
+        { "krones_line", "ts restart: interface present", 1, 0, 0, 0, 0, 1, 0 },
+        { "krones_l2", "ts restart: L2 counts as a line mode", 1, 0, 0, 0, 0, 0, 1 },
+        { "travel", "ts restart: Travel without internet", 1, 0, 0, 0, 0, 0, 0 },
+        { "travel", "ts restart: Travel behind a sign-in page", 1, 1, 1, 0, 0, 0, 0 },
+        { "travel", "ts restart: Travel with internet", 1, 1, 0, 0, 0, 0, 1 },
+    };
+    for (size_t i = 0; i < sizeof(tsc) / sizeof(tsc[0]); i++) {
+        int due = 0;
+        streak = 0;
+        last = 0;
+        copy_str(ts.mode, sizeof(ts.mode), tsc[i].mode);
+        ts.wan_up = tsc[i].wan;
+        ts.internet_ok = tsc[i].inet;
+        ts.captive_portal = tsc[i].portal;
+        ts.ts_user_stopped = tsc[i].stopped;
+        ts.transition_in_progress = tsc[i].moving;
+        ts.ts_state = tsc[i].iface;
+        for (int t = 0; t < 4; t++) due |= ts_restart_due(&ts, 100 + 5 * t, &streak, &last);
+        CHECK(due == tsc[i].due, tsc[i].msg);
+    }
 
     /* Captive portal parser */
     CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
@@ -1360,6 +1416,16 @@ static void probe_cancel(void) {
     g_probe_buf_len = 0;
 }
 
+static void ts_watchdog(int64_t now) {
+    if (g_ts_proc_running || !ts_restart_due(&g_state, now, &g_ts_missing_streak, &g_last_ts_restart)) return;
+    pid_t pid = spawn_tailscale_restart();
+    if (pid > 0) {
+        g_ts_proc.pid = pid;
+        g_ts_proc_running = true;
+        uloop_process_add(&g_ts_proc);
+    }
+}
+
 static void probe_finish(int inet_ok, int captive) {
     int prev_inet = g_state.internet_ok;
     int prev_captive = g_state.captive_portal;
@@ -1384,26 +1450,7 @@ static void probe_finish(int inet_ok, int captive) {
         persist_state();
     }
 
-    /* Tailscale watchdog: only restart when internet is verified UP, no captive portal,
-     * not in OT mode, not transitioning, and not manually stopped. */
-    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode) &&
-        g_state.internet_ok && !g_state.captive_portal &&
-        g_state.ts_state == 0 && !g_state.ts_user_stopped && !g_ts_proc_running) {
-        g_ts_missing_streak++;
-        if (g_ts_missing_streak >= 3 && (g_last_ts_restart == 0 || (now - g_last_ts_restart) >= 60)) {
-            g_last_ts_restart = now;
-            g_ts_missing_streak = 0;
-            char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
-            pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
-            if (pid > 0) {
-                g_ts_proc.pid = pid;
-                g_ts_proc_running = true;
-                uloop_process_add(&g_ts_proc);
-            }
-        }
-    } else {
-        g_ts_missing_streak = 0;
-    }
+    if (!is_ot_mode_str(g_state.mode)) ts_watchdog(now);
 }
 
 static int start_tcp_connect(const char *ip, uint16_t port) {
@@ -1769,9 +1816,9 @@ static void run_watchdog_and_led(void) {
         persist_state();
     }
 
-    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode)) {
-        start_probe();
-    }
+    /* Travel: after the internet probe, in probe_finish() */
+    if (is_ot_mode_str(g_state.mode)) ts_watchdog(now);
+    else if (!g_state.transition_in_progress) start_probe();
 }
 
 static void on_tick_timer(struct uloop_timeout *t) {
@@ -2443,11 +2490,9 @@ static int run_daemon(void) {
         if (is_ot_mode_str(g_state.mode)) {
             g_state.internet_ok = 0;
             g_state.captive_portal = 0;
-            ts_missing_streak = 0;
         } else if (!g_state.wan_up) {
             g_state.internet_ok = 0;
             g_state.captive_portal = 0;
-            ts_missing_streak = 0;
         } else if (probe_tcp_blocking("1.1.1.1", 443, PROBE_TIMEOUT_MS) ||
                    probe_tcp_blocking("8.8.8.8", 53, PROBE_TIMEOUT_MS)) {
             if (!g_state.internet_ok || (now - last_captive_check) >= CAPTIVE_RECHECK_SEC) {
@@ -2455,25 +2500,14 @@ static int run_daemon(void) {
                 g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
             }
             g_state.internet_ok = g_state.captive_portal ? 0 : 1;
-            if (g_state.internet_ok && g_state.ts_state == 0 && !g_state.ts_user_stopped) {
-                ts_missing_streak++;
-                if (ts_missing_streak >= 3 && (last_ts_restart == 0 || (now - last_ts_restart) >= 60)) {
-                    last_ts_restart = now;
-                    ts_missing_streak = 0;
-                    char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
-                    pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
-                    if (pid > 0) {
-                        int st = 0;
-                        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-                    }
-                }
-            } else {
-                ts_missing_streak = 0;
-            }
         } else {
             g_state.internet_ok = 0;
             g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
-            ts_missing_streak = 0;
+        }
+        if (ts_restart_due(&g_state, now, &ts_missing_streak, &last_ts_restart)) {
+            pid_t pid = spawn_tailscale_restart();
+            int st = 0;
+            while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
         }
 
         if (g_state.mem_avail_kb > 0 && g_state.mem_avail_kb < LOW_MEM_KB &&
