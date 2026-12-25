@@ -348,7 +348,7 @@ while IFS= read -r jf; do
 done < <(find . -not -path './.git/*' -not -path './out/*' -type f -name '*.json' | sort)
 
 # 5. Bash syntax checks for bash scripts
-for bs in scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
+for bs in scripts/bench-test.sh scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
   [ -f "$bs" ] || continue
   if bash -n "$bs"; then
     pass "bash -n OK: $bs"
@@ -385,6 +385,27 @@ run_otstatic_tests() {
     pass "otstatic, OT rules and L2 filter work on a real OpenWrt netifd"
   else
     fail "otstatic / L2 filter container test failed"
+  fi
+  return "$FAIL"
+}
+
+# Bench test script: frame classifier, case list, and clean-up when it is stopped halfway
+run_bench_tests() {
+  if python3 -I scripts/testdata/line-peer.py self-test; then
+    pass "line-peer.py recognises DHCP and RA frames"
+  else
+    fail "line-peer.py self-test failed"
+  fi
+  local want="conflict replug l2-filter l2-silent l2-unplug lan-guard switch assistant power uplink portal first-install"
+  if [ "$(./scripts/bench-test.sh --list 2>/dev/null | xargs)" = "$want" ]; then
+    pass "bench-test.sh --list names all cases"
+  else
+    fail "bench-test.sh --list does not name the expected cases"
+  fi
+  if python3 -I scripts/testdata/test-bench-interrupt.py; then
+    pass "bench-test.sh puts the router and the laptop back when it is stopped"
+  else
+    fail "bench-test.sh leaves something behind when it is stopped"
   fi
   return "$FAIL"
 }
@@ -1899,6 +1920,7 @@ start_section() {
   SECTION_PIDS="$SECTION_PIDS $!:$1"
 }
 start_section run_ash_tests
+start_section run_bench_tests
 start_section run_ucode_tests
 start_section run_otstatic_tests
 

@@ -48,6 +48,7 @@ jobs:
       - name: Run shellcheck (bash scripts)
         run: |
           shellcheck -s bash \
+            scripts/bench-test.sh \
             scripts/build-tailscale-slim.sh \
             scripts/build-firmware.sh \
             scripts/make-release.sh \
