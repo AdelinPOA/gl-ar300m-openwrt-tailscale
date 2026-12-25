@@ -1732,6 +1732,9 @@ assert(poa.setup_apply.call({ args: { ...goodSetup, key: 'short' } }).rc == 1, '
 assert(poa.setup_apply.call({ args: { ...goodSetup, country: 'Germany' } }).rc == 1, 'setup_apply accepted a bad country');
 assert(poa.setup_apply.call({ args: { ...goodSetup, hostname: 'a b' } }).rc == 1, 'setup_apply accepted a bad host name');
 assert(poa.overview.call({ args: {} }).setup_pending === true, 'overview must report the pending setup');
+assert(poa.overview.call({ args: {} }).update_version === '', 'overview announced an update without a check');
+writefile('/tmp/ucmock/update.json', '{"checked":1,"latest":{"version":"9.9.9"}}');
+assert(poa.overview.call({ args: {} }).update_version == '9.9.9', 'overview did not announce the saved version');
 assert(poa.setup_apply.call({ args: goodSetup }).rc == 0 && !access('/tmp/ucmock/setup.json'), 'setup_apply failed');
 {
 	const w = json(readfile('/tmp/ucmock/uci.json')).wireless;
@@ -1791,6 +1794,7 @@ POA_CARRIER_FILE=/tmp/ucmock/carrier \
 POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
 POA_SETUP_FLAG=/tmp/ucmock/setup.json \
+POA_UPDATE_FILE=/tmp/ucmock/update.json \
 POA_SHADOW=/tmp/ucmock/shadow \
 POA_ZONES=/tmp/ucmock/zoneinfo.uc \
 POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \

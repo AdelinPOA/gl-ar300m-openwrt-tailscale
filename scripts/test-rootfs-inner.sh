@@ -77,3 +77,37 @@ echo '{}' > /tmp/site/latest.json
 usign -S -m /tmp/site/latest.json -s /tmp/home/release.sec -x /tmp/site/latest.json.sig
 check "1 unreadable false -" "signed nonsense"
 echo "[PASS] only releases signed with one of the two keys are offered"
+
+# --- Daily check and the notice on the first page --------------------------
+export POA_UPDATE_FILE=/tmp/etc-poa/update.json
+cat > /tmp/notice.uc <<'S'
+import { readfile, writefile, access, mkdir, unlink } from 'fs';
+import * as update from 'poa.update';
+const FILE = getenv('POA_UPDATE_FILE'), t = 1800000000;
+let fails = 0;
+function ok(c, m) { if (!c) { fails++; warn(`FAIL: ${m}\n`); } }
+function saved(text) { if (!access('/tmp/etc-poa')) mkdir('/tmp/etc-poa', 0755); writefile(FILE, text); }
+const good = { version: '9.9.9', file: 'fw.bin', sha256: 'x', size: 1, notes: [] };
+
+ok(update.due({}, t), 'never checked');
+ok(!update.due({ checked: t - 86399 }, t), 'checked less than a day ago');
+ok(update.due({ checked: t - 86400 }, t), 'checked a day ago');
+ok(update.due({ checked: t + 1 }, t), 'checked in the future: the clock was wrong');
+ok(update.due({ checked: 'x' }, t), 'broken date');
+
+ok(update.available() === '', 'no notice before the first check');
+ok(!update.record({ rc: 1, error: 'offline', latest: null }, t) && !access(FILE), 'no connection writes nothing');
+ok(update.record({ rc: 0, error: '', latest: good }, t) && update.available() == '9.9.9', 'new version is announced');
+ok(update.readSaved().checked == t, 'time of the check is saved');
+ok(update.record({ rc: 1, error: 'bad_signature', latest: null }, t + 1) && update.available() === '' &&
+	update.readSaved().checked == t + 1, 'a badly signed release is never announced');
+saved(sprintf('%J', { checked: t, latest: { ...good, version: '4.1.0' } }));
+ok(update.available() === '', 'no notice right after the update');
+for (let text in [ '', '{', '[]', '{"latest":5}', '{"latest":{"version":"<b>"}}' ]) {
+	saved(text);
+	ok(update.available() === '', `broken file: ${text}`);
+}
+exit(fails ? 1 : 0);
+S
+ucode /tmp/notice.uc || die "update notice"
+echo "[PASS] one update check a day; only a newer, signed version is announced"

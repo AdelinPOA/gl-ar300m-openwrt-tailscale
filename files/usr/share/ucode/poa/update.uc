@@ -2,7 +2,7 @@
 // latest.json carries the image's checksum, so its signature covers the image too.
 'use strict';
 
-import { readfile, unlink } from 'fs';
+import { readfile, writefile, rename, mkdir, dirname, access, unlink } from 'fs';
 import { cursor } from 'uci';
 import * as rpc from 'poa.rpc';
 
@@ -73,4 +73,37 @@ function check(tag) {
 	};
 }
 
-export { current, newer, parseLatest, updateUrl, download, verify, check };
+// --- Daily check: the result is kept in flash, so a restart does not cause another one ---
+
+function savedPath() { return getenv('POA_UPDATE_FILE') || '/etc/poa/update.json'; }
+
+function readSaved() {
+	try {
+		const o = json(readfile(savedPath()) || '{}');
+		if (type(o) == 'object') return o;
+	} catch (e) {}
+	return {};
+}
+
+// A date in the future means that the clock was wrong when it was saved
+function due(saved, now) {
+	return type(saved.checked) != 'int' || saved.checked > now || now - saved.checked >= 86400;
+}
+
+// Returns false if the check has to be repeated soon; nothing is written then
+function record(result, now) {
+	if (result.error == 'offline') return false;
+	const path = savedPath();
+	if (!access(dirname(path))) mkdir(dirname(path), 0755);
+	writefile(`${path}.tmp`, sprintf('%J\n', { checked: now, latest: result.latest }));
+	rename(`${path}.tmp`, path);
+	return true;
+}
+
+// The newer version to tell people about, or ''
+function available() {
+	const v = `${readSaved().latest?.version ?? ''}`;
+	return match(v, /^[0-9]+\.[0-9]+\.[0-9]+$/) && newer(v, current()) ? v : '';
+}
+
+export { current, newer, parseLatest, updateUrl, download, verify, check, readSaved, due, record, available };

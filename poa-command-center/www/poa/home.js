@@ -89,6 +89,9 @@ function homeStatus() {
 function renderHome() {
   if (!LAST_STATE.ov || LAST_STATE.ov.uptime_sec === undefined) return;
   const [color, title, msg, main, second] = homeStatus();
+  const fresh = LAST_STATE.ov.update_version || '';
+  $('home-update').classList.toggle('hidden', !fresh);
+  $('home-update-txt').textContent = fresh ? `Version ${fresh} is available.` : '';
   $('home-dot').className = 'home-dot ' + color;
   if ($('home-title').textContent !== title) $('home-title').textContent = title;
   if ($('home-msg').textContent !== msg) $('home-msg').textContent = msg;
@@ -207,6 +210,8 @@ $('prof-import-file').onchange = (e) => {
 };
 
 // --- Updates, backup, support ---------------------------------------------
+$('home-update-btn').onclick = () => { switchTab('system'); $('upd-check-btn').click(); };
+
 $('upd-check-btn').onclick = () => withBusy($('upd-check-btn'), 'Checking...', async () => {
   setBanner('upd-msg', 'Looking for a newer version...', 'info');
   try {
@@ -215,6 +220,7 @@ $('upd-check-btn').onclick = () => withBusy($('upd-check-btn'), 'Checking...', a
     LAST_UPDATE = r;
     const l = r.latest;
     $('upd-install-btn').classList.toggle('hidden', !r.newer);
+    $('upd-backup-row').classList.toggle('hidden', !r.newer);
     $('upd-notes').classList.toggle('hidden', !r.newer || !l.notes.length);
     $('upd-notes').innerHTML = l.notes.map(n => `<li>${esc(n)}</li>`).join('');
     if (r.newer) {
@@ -229,6 +235,9 @@ $('upd-install-btn').onclick = async () => {
   if (!v || !await showConfirm(`Install version ${v}?`, 'The router downloads and checks the file, then restarts. You are offline for about 4 minutes. Do not unplug it. Your settings are kept.', 'Install', 'primary')) return;
   await withBusy($('upd-install-btn'), 'Installing...', async () => {
     try {
+      if ($('upd-backup').checked && !await downloadBackup()) {
+        return setBanner('upd-msg', 'The backup failed. Nothing was installed.', 'error');
+      }
       let r = await ubus('luci.poaui-sys', 'update_install', { version: v });
       const start = Date.now();
       while (r.pending && Date.now() - start < 1000000) {
@@ -265,13 +274,20 @@ function waitForRouter(version) {
   }, 5000);
 }
 
-$('bak-btn').onclick = () => withBusy($('bak-btn'), 'Preparing...', async () => {
+async function downloadBackup() {
   try {
     const r = await fetch('/cgi-bin/cgi-backup', { method: 'POST', body: new URLSearchParams({ sessionid: SID }) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    saveFile(`router-backup-${fileDate()}.tar.gz`, await r.blob(), 'application/gzip');
-  } catch (e) { toast('Backup failed: ' + e.message, 'error'); }
-});
+    const data = await r.blob();
+    if (!data.size) throw new Error('empty file');
+    saveFile(`router-backup-${fileDate()}.tar.gz`, data, 'application/gzip');
+    return true;
+  } catch (e) {
+    toast('Backup failed: ' + e.message, 'error');
+    return false;
+  }
+}
+$('bak-btn').onclick = () => withBusy($('bak-btn'), 'Preparing...', downloadBackup);
 
 $('rpt-btn').onclick = () => withBusy($('rpt-btn'), 'Collecting...', async () => {
   try {
