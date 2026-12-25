@@ -20,6 +20,7 @@ and the GitHub repo is **public**: no personal domains, IPs, names or keys in th
 - rpcd is single-threaded: anything slow runs in a job (`rpc.createJobManager`); no shell strings, only argv.
 - ucode: no `finally`, no `undefined`, no non-greedy regex; ES-module default exports cannot be `require`d.
 - UI scripts are classic scripts under a strict CSP: no inline JS. New RPC methods also go in the ACL JSON.
+- Stock defaults change format between releases (LAN is now `192.168.1.1/24`). After an OpenWrt bump, test a blank boot.
 - On first boot the wireless config appears asynchronously; `99-ar300m-ultimate` waits for it.
 - OT safety is not optional: the duplicate-IP check cannot be skipped, and L2 never starts by itself.
 - The live router (192.168.8.1) is often the laptop's only uplink. Test risky things from RAM with a timed reboot.

@@ -25,7 +25,9 @@ If the page refuses the file or the router keeps coming back to it, its boot loa
 3. Choose a router password, a Wi-Fi name and password, and the country you are in.
 4. Connect to your new Wi-Fi and sign in with the router password.
 
-The setup Wi-Fi switches off after 30 minutes if you do not finish. Restart the router to get it back.
+Do this right after installing, not in a public place: until you set a password, anybody who knows `goodlife`
+(it is printed on every GL.iNet router) can open the router. The setup Wi-Fi switches off after 15 minutes if you
+do not finish. Restart the router to get it back.
 
 ## 3. Every day
 

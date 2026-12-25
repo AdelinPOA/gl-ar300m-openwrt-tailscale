@@ -205,7 +205,7 @@
 
 ## Phase 12 — Easy and shareable (v4.0.0)
 - [x] `poa-uplinkd`: own Wi-Fi survives a missing or refusing uplink, saved networks, sign-in pages. Tested on the router.
-- [x] First setup form, setup Wi-Fi (off after 30 min), unique host name, no personal defaults.
+- [x] First setup form, setup Wi-Fi (off after 15 min; shared key `goodlife`, accepted so that a phone is enough), unique host name, no personal defaults.
 - [x] Plain status card, saved networks, Retry after a reload, country list.
 - [x] Updates (`luci.poaui-sys`, `latest.json`), backup, support report, version shown in the UI.
 - [x] Share and import line profiles; the import picks another technician address than the sender's.

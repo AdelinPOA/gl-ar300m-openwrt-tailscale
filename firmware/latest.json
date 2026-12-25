@@ -1,7 +1,7 @@
 {
   "version": "4.0.0",
   "file": "openwrt-25.12.7-gl-ar300m-nor-ultimate-tailscale-sysupgrade.bin",
-  "sha256": "808bf5794012e0a734ce2b124b729fb9a839c22a00928f7b132899bee427dbae",
+  "sha256": "9f302bf7aaef75acad90c50cd3ff74ccd9abd1446f4e3f4ae30fc4b8b9975640",
   "size": 12910906,
   "notes": [
     "The router's own Wi-Fi stays on when the saved Wi-Fi is out of range or refuses the password",

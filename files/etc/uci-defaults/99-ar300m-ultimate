@@ -6,7 +6,9 @@ unit="$(sed 's/://g' /sys/class/net/eth0/address 2>/dev/null | tr 'a-f' 'A-F' | 
 
 # System & zram (preserve custom sysupgrade values; fix empty/stock/lz4 defaults)
 cur_host="$(uci -q get system.@system[0].hostname || echo "")"
+fresh=0
 if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
+  fresh=1
   uci set system.@system[0].hostname="AR300M-$unit"
 fi
 
@@ -26,13 +28,19 @@ uci commit system
 # Network: preserve custom LAN/WireGuard/interface overrides across sysupgrade
 [ -n "$(uci -q get network.globals.packet_steering || echo "")" ] || uci set network.globals.packet_steering='0'
 
+# OpenWrt 25.12 writes its default as 192.168.1.1/24, older versions without the /24
 cur_lan_ip="$(uci -q get network.lan.ipaddr || echo "")"
-if [ -z "$cur_lan_ip" ] || [ "$cur_lan_ip" = "192.168.1.1" ]; then
-  uci set network.lan.ipaddr='192.168.8.1'
-  uci set network.lan.netmask='255.255.255.0'
-elif [ -z "$(uci -q get network.lan.netmask || echo "")" ]; then
-  uci set network.lan.netmask='255.255.255.0'
-fi
+case "$cur_lan_ip" in
+  ''|192.168.1.1|192.168.1.1/24)
+    uci -q delete network.lan.ipaddr || true
+    uci set network.lan.ipaddr='192.168.8.1'
+    uci set network.lan.netmask='255.255.255.0'
+    ;;
+  */*) ;;
+  *)
+    [ -n "$(uci -q get network.lan.netmask || echo "")" ] || uci set network.lan.netmask='255.255.255.0'
+    ;;
+esac
 
 if uci -q get network.wan >/dev/null 2>&1; then
   [ -n "$(uci -q get network.wan.metric || echo "")" ] || uci set network.wan.metric='10'
@@ -179,7 +187,10 @@ case "$cur_mr" in
   ''|*[!0-9]*) uci set uhttpd.main.max_requests='6' ;;
   *) [ "$cur_mr" -lt 6 ] && uci set uhttpd.main.max_requests='6' || true ;;
 esac
-[ -n "$(uci -q get uhttpd.main.redirect_https || echo "")" ] || uci set uhttpd.main.redirect_https='1'
+# The stock file says 0; somebody who chose 0 on a configured router keeps it
+if [ "$fresh" = 1 ] || [ -z "$(uci -q get uhttpd.main.redirect_https || echo "")" ]; then
+  uci set uhttpd.main.redirect_https='1'
+fi
 uci commit uhttpd
 
 # Wireless (ath9k AR9531): safe defaults for single-radio AP+STA stability without clobbering SSID/key/country
@@ -208,7 +219,7 @@ if uci -q get wireless.default_radio0 >/dev/null 2>&1; then
   [ -n "$(uci -q get wireless.default_radio0.disassoc_low_ack || echo "")" ] || uci set wireless.default_radio0.disassoc_low_ack='1'
 fi
 # Blank router: a setup Wi-Fi with GL.iNet's well-known password, so that a phone is enough to
-# set it up. The setup page replaces both; poa-uplinkd turns it off after 30 minutes otherwise.
+# set it up. The setup page replaces both; poa-uplinkd turns it off after 15 minutes otherwise.
 if grep -q '^root::' /etc/shadow && [ "$(uci -q get wireless.default_radio0.ssid)" = "OpenWrt" ] &&
   [ "$(uci -q get wireless.default_radio0.disabled)" = "1" ]; then
   uci set wireless.default_radio0.ssid="AR300M-$unit"

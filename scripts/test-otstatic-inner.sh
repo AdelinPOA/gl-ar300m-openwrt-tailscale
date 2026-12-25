@@ -125,14 +125,19 @@ mkport eth0 02:00:00:00:00:10 10.9.0.10
 mkport eth1 02:00:00:00:00:20 10.9.0.20
 mkport ap0 02:00:00:00:00:30 10.9.0.30
 from() { in_ns "$1" ping -c 1 -W 1 "$2" >/dev/null 2>&1; }
+# For "must work" checks only: one lost ping on a busy computer is not a broken filter
+reach() {
+	for _ in 1 2 3 4 5; do from "$1" "$2" && return 0; done
+	return 1
+}
 
 from eth0 10.9.0.20 && die "line reachable although no laptop was chosen"
 nft add element bridge poa_l2 l2_client "{ 02:00:00:00:00:10 }"
-from eth0 10.9.0.20 || die "chosen laptop cannot reach the line"
-from eth1 10.9.0.10 || die "line cannot reach the chosen laptop"
+reach eth0 10.9.0.20 || die "chosen laptop cannot reach the line"
+reach eth1 10.9.0.10 || die "line cannot reach the chosen laptop"
 from ap0 10.9.0.20 && die "another client reached the line"
 from eth1 10.9.0.30 && die "line reached another client"
-from ap0 10.9.0.10 || die "LAN clients cannot reach each other"
+reach ap0 10.9.0.10 || die "LAN clients cannot reach each other"
 from eth1 10.9.0.1 && die "line reached the router"
 echo "[PASS] L2: only the chosen laptop exchanges traffic with the line"
 
@@ -151,7 +156,7 @@ echo 1 > /tmp/lanlink
 wait_lan listening || die "LAN guard does not listen on link-up"
 from eth0 10.9.0.1
 wait_lan open || die "a single laptop was not accepted"
-from eth0 10.9.0.1 || die "accepted laptop has no connection"
+reach eth0 10.9.0.1 || die "accepted laptop has no connection"
 [ -z "$(dhcp_drops)" ] || die "DHCP still blocked for an accepted laptop"
 echo "[PASS] LAN guard: DHCP held back until the port was checked, single laptop accepted"
 

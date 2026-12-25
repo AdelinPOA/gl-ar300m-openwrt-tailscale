@@ -1030,8 +1030,9 @@ EOF
   printf "UTC" > /tmp/mockdb/uci/system_@system[0]_zonename
   printf "64" > /tmp/mockdb/uci/system_@system[0]_log_size
   printf "lz4" > /tmp/mockdb/uci/system_@system[0]_zram_comp_algo
-  printf "192.168.1.1" > /tmp/mockdb/uci/network_lan_ipaddr
+  printf "192.168.1.1/24" > /tmp/mockdb/uci/network_lan_ipaddr
   printf "3" > /tmp/mockdb/uci/uhttpd_main_max_requests
+  printf "0" > /tmp/mockdb/uci/uhttpd_main_redirect_https
   printf "wifi-device" > /tmp/mockdb/uci/wireless_radio0
   printf "HT40" > /tmp/mockdb/uci/wireless_radio0_htmode
   printf "wifi-iface" > /tmp/mockdb/uci/wireless_default_radio0
@@ -1042,6 +1043,7 @@ EOF
   [ "$(uci get system.@system[0].zram_comp_algo)" = "lzo-rle" ] || { echo "FAIL: lz4 not migrated to lzo-rle"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.8.1" ] || { echo "FAIL: fresh LAN IP not set to 192.168.8.1"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "6" ] || { echo "FAIL: max_requests not raised to 6"; exit 1; }
+  [ "$(uci get uhttpd.main.redirect_https)" = "1" ] || { echo "FAIL: a blank router does not redirect to HTTPS"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/tmp/poa-dns/split.servers" ] || { echo "FAIL: split.servers not set"; exit 1; }
   [ "$(uci get poaui.split_dns.enabled)" = "1" ] || { echo "FAIL: poaui.split_dns.enabled not initialized"; exit 1; }
   ! uci get poaui.site1 >/dev/null 2>&1 || { echo "FAIL: private split-DNS default present"; exit 1; }

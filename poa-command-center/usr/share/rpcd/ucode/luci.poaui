@@ -1122,6 +1122,7 @@ const methods = {
 			}
 			u.set('wireless', 'radio0', 'country', country);
 			u.set('wireless', 'radio0', 'disabled', '0');
+			u.set('wireless', 'radio0', 'channel', 'auto');
 			u.set('wireless', 'default_radio0', 'ssid', ssid);
 			u.set('wireless', 'default_radio0', 'encryption', 'psk2');
 			u.set('wireless', 'default_radio0', 'key', key);

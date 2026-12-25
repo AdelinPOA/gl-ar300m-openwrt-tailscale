@@ -20,7 +20,7 @@ const AP = 'phy0-ap0';
 const STATE_FILE = '/tmp/run/poa-uplink.json';
 const KICK_FILE = '/tmp/run/poa-uplink.kick';
 const SETUP_FLAG = '/tmp/poa-setup.json';
-const SETUP_WIFI_SEC = 1800;
+const SETUP_WIFI_SEC = 900;
 const TICK_MS = 5000;
 
 openlog('poa-uplink', LOG_PID, LOG_DAEMON);
