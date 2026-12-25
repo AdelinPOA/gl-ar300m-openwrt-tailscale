@@ -215,10 +215,15 @@
 - [ ] First install from the original GL.iNet firmware on a second router (`docs/QUICKSTART.md` step 1).
 - [ ] A real hotel sign-in page: address detection and the button.
 
-## Phase 13 — Updates you can trust, bench test (v4.1, planned)
+## Phase 13 — Updates you can trust, bench test (v4.1, written, not yet on a router)
 Design: [v4.1](docs/superpowers/specs/2026-12-26-v4.1-trust-design.md)
-- [ ] Guided bench test with real cables; signed releases; update notice; unexpected restarts in the support report.
-- [ ] Line modes: search for the saved Wi-Fi even with devices connected; restart Tailscale when it is gone.
+- [x] Signed releases, update notice with a backup first, unexpected starts in the support report, quieter log.
+- [x] Line modes: search for the saved Wi-Fi even with devices connected; restart Tailscale when it is gone.
+- [x] Guided bench test script (`scripts/bench-test.sh`).
+- [ ] Move the spare signing key (`~/.config/poa-wrt/spare.sec`) to a safe place away from the laptop.
+- [ ] Install 4.1.0 on the router; run the whole bench test; write down here what it showed.
+- [ ] Update path on the router: a wrongly signed release is refused, a signed one is offered.
+- [ ] Publish 4.1.0 (five files, with `latest.json.sig`).
 
 ## Phase 14 — Leave the router on a line (v4.2, planned)
 Design: [v4.2](docs/superpowers/specs/2026-12-26-v4.2-leave-on-line-design.md)

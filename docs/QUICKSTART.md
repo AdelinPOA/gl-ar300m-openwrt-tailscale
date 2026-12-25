@@ -40,7 +40,7 @@ The first page says what is going on and offers the next step.
 | Use Tailscale | **VPN** → **Apply & Connect**, then open the link it shows and sign in. |
 | Work on a line | **Krones OT** → **Connect to line**. Plug the line into **WAN** only when it says so. |
 | Get a line from a colleague | **Krones OT** → **Import**, choose the file they sent (they press **Share**). |
-| Update | **Tools** → **Check for updates**. Settings are kept. |
+| Update | The first page says when a new version is available: press **Show**, then **Install**. Settings are kept. |
 | Ask for help | **Tools** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
 
 ## Good to know
@@ -49,4 +49,7 @@ The first page says what is going on and offers the next step.
   unless you know you may use it.
 - The router and the hotel Wi-Fi share one radio, so expect about half the speed on Wi-Fi. A cable to the
   laptop is faster.
+- Updates come only from this project. If the router says that a release is **not signed** or its **signature is
+  wrong**, nothing was installed: tell the person who maintains the firmware.
+- An update takes about 3 minutes. Do not unplug the router during that time, and do it before a job, not during one.
 - Forgot the router password? Do the recovery from step 1 again. It erases everything.
