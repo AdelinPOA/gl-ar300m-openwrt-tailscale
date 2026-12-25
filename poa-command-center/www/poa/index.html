@@ -167,6 +167,10 @@
         <button class="btn sm ghost" data-goto="krones">Open Krones OT →</button>
       </div>
 
+      <div id="lan-alert" class="alert danger-alert ot-alert hidden" role="alert">
+        <div><strong>LAN port isolated</strong><div id="lan-alert-msg" class="sm"></div></div>
+      </div>
+
       <!-- TAB 1: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
         <!-- Smart Auto-Mode Advisory Banner (shown only when recommendation differs from active mode) -->
@@ -588,6 +592,13 @@
 
       <!-- TAB 3: KRONES OT WORKBENCH -->
       <section id="tab-krones" class="tab-panel">
+        <div class="card line-cta">
+          <div><h3>Connect to line</h3><p class="muted sm">Guided steps. The router checks each one before the next.</p></div>
+          <div class="btn-row">
+            <button id="line-disconnect-btn" class="btn danger hidden">Disconnect</button>
+            <button id="line-connect-btn" class="btn primary">Connect to line</button>
+          </div>
+        </div>
         <div class="mode-cards">
           <div class="mode-card" data-mode="travel" role="button" tabindex="0" aria-pressed="false">
             <div class="mode-head">
@@ -627,7 +638,7 @@
         </div>
 
         <div id="l2-warn" class="alert warn hidden">
-          <strong>L2 PROFINET Bridge Safety:</strong> Router DHCP/RA is automatically disabled to prevent Rogue DHCP on the production line. Set a static IP on your laptop while using TIA Portal DCP, then switch back to Krones Machine/Line when done.
+          <strong>L2 PROFINET Bridge Safety:</strong> Plug the line cable into WAN first, then apply. Only the laptop you choose reaches the line, and it needs a static IP because the router stops DHCP. The router returns to Travel 30 seconds after the cable is unplugged.
         </div>
 
         <div class="two-col" style="margin-top:16px;">
@@ -650,10 +661,7 @@
                 </div>
               </div>
               <div id="ot-val-err" class="err-msg hidden"></div>
-              <label class="toggle-row">
-                <input id="fm-arp" type="checkbox" checked>
-                <span>ARP Duplicate-IP Guard (refuses to apply if IP responds on eth1)</span>
-              </label>
+              <p class="muted sm">The router always checks that the address is free before using it.</p>
             </div>
 
             <div class="btn-row" style="margin-top:14px;">
@@ -1092,11 +1100,23 @@
     </div>
   </div>
 
+  <!-- Guided connect / disconnect -->
+  <div id="line-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="line-title">
+    <div class="confirm-box line-box">
+      <div class="card-head"><h3 id="line-title">Connect to line</h3><button id="line-close" class="btn sm ghost">Close</button></div>
+      <ol id="line-steps" class="line-steps"></ol>
+      <div id="line-prof-row" class="field"><label for="line-prof">Profile</label><select id="line-prof"></select></div>
+      <div id="line-msg" class="line-msg info" role="status" aria-live="polite"></div>
+      <div id="line-actions" class="btn-row" style="justify-content:flex-end;"></div>
+    </div>
+  </div>
+
   <!-- Styled Confirmation Modal -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="confirm-box">
       <h3 id="confirm-title">Confirm Action</h3>
       <p id="confirm-msg" class="muted sm" style="margin:10px 0 18px;"></p>
+      <div id="l2-pick" class="field hidden" style="margin-bottom:18px;"><label for="l2-client">Laptop allowed on the line</label><select id="l2-client"></select></div>
       <div class="btn-row" style="justify-content:flex-end;">
         <button id="confirm-cancel" class="btn ghost">Cancel</button>
         <button id="confirm-ok" class="btn danger">Confirm</button>

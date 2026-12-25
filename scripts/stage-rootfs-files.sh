@@ -131,6 +131,9 @@ done
 for req in \
 	etc/init.d/poa-split-dns \
 	etc/init.d/poa-l2-guard \
+	etc/init.d/poa-lan-guard \
+	usr/sbin/poa-lan-guard \
+	usr/share/poa/lan-guard.nft \
 	lib/netifd/proto/otstatic.sh \
 	usr/share/poa/l2-guard.nft \
 	usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft \

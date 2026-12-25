@@ -179,7 +179,7 @@
 
 ### Notes on the fixes
 - `switch_pos` still reads `unknown` until the switch is moved: the button driver only reports changes. The saved `manual_override` covers the reboot case.
-- L2 mode entered with the cable out: the router's LAN IP is not checked when the cable is plugged in later (only OT NAT modes re-check).
+- L2 mode no longer starts with the cable out (Phase 11), so the router's LAN IP is always checked first.
 - Live router: Smart Mode set to `suggest`, Tailscale `--accept-dns=false`.
 - [ ] Test on real OT hardware: `otstatic` with a cable, a real IP conflict, and L2 mode. So far only tested in a container.
 - Git history still contains the old homelab domains and DNS IP.
@@ -193,3 +193,12 @@
 - [x] Keyboard focus, labels tied to inputs, mode cards usable from the keyboard, reduced motion.
 - [x] ARP guard box starts ticked each time; an old "off" choice was silently kept.
 - [ ] Phone: topology diagram still scrolls sideways; needs a vertical layout.
+
+## Phase 11 — Guards against operator mistakes (v3.3.0)
+- [x] Slide switch never starts L2; L2 is not saved as the last mode.
+- [x] L2 refused without a cable; `ar300m-guard` returns to Travel after 30 s unplugged (also with manual override).
+- [x] L2: only the chosen laptop MAC passes the bridge (`l2-guard.nft`, set `l2_client`, empty = nobody).
+- [x] Duplicate-IP check cannot be skipped (UI, RPC, `field-mode.sh`, `otstatic`).
+- [x] LAN port guard: `poa-lan-guard` + `lan-guard.nft`. Link state comes from `swconfig` port 1; `eth0` always has carrier.
+- [x] "Connect to line" and "Disconnect" assistant; NDC re-import updates the matching profile.
+- [ ] Try all of it on a bench with real hardware. Bridge filters and LAN guard were tested on real OpenWrt in a container, the assistant against a simulated router.

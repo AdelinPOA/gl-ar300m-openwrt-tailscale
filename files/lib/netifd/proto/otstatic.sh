@@ -14,7 +14,6 @@ OTSTATIC_RETRY="${OTSTATIC_RETRY:-10}"
 proto_otstatic_init_config() {
 	proto_config_add_string "ipaddr"
 	proto_config_add_string "netmask"
-	proto_config_add_boolean "arp_check"
 }
 
 otstatic_report() {
@@ -28,8 +27,8 @@ otstatic_report() {
 
 proto_otstatic_setup() {
 	local config="$1" iface="$2"
-	local ipaddr netmask arp_check rc
-	json_get_vars ipaddr netmask arp_check
+	local ipaddr netmask rc
+	json_get_vars ipaddr netmask
 
 	if [ -z "$ipaddr" ] || [ -z "$netmask" ]; then
 		proto_notify_error "$config" "MISSING_ADDRESS"
@@ -37,22 +36,20 @@ proto_otstatic_setup() {
 		return 1
 	fi
 
-	if [ "${arp_check:-1}" != "0" ]; then
-		rc=0
-		arping -D -I "$iface" -c 3 -w 3 -- "$ipaddr" >/dev/null 2>&1 || rc=$?
-		# Only rc=0 proves that nobody answered
-		if [ "$rc" -ne 0 ]; then
-			if [ "$rc" -eq 1 ]; then
-				proto_notify_error "$config" "IP_CONFLICT"
-				otstatic_report ot_error "CONFLICT: IP $ipaddr is already in use on $iface; address not claimed"
-			else
-				proto_notify_error "$config" "ARP_CHECK_FAILED"
-				otstatic_report ot_error "ARP check for $ipaddr failed on $iface (rc=$rc); address not claimed"
-			fi
-			sleep "$OTSTATIC_RETRY"
-			proto_setup_failed "$config"
-			return 1
+	rc=0
+	arping -D -I "$iface" -c 3 -w 3 -- "$ipaddr" >/dev/null 2>&1 || rc=$?
+	# Only rc=0 proves that nobody answered
+	if [ "$rc" -ne 0 ]; then
+		if [ "$rc" -eq 1 ]; then
+			proto_notify_error "$config" "IP_CONFLICT"
+			otstatic_report ot_error "CONFLICT: IP $ipaddr is already in use on $iface; address not claimed"
+		else
+			proto_notify_error "$config" "ARP_CHECK_FAILED"
+			otstatic_report ot_error "ARP check for $ipaddr failed on $iface (rc=$rc); address not claimed"
 		fi
+		sleep "$OTSTATIC_RETRY"
+		proto_setup_failed "$config"
+		return 1
 	fi
 
 	proto_init_update "$iface" 1

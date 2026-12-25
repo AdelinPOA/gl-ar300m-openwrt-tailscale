@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+# shellcheck disable=SC2034
+START=18
+STOP=90
+USE_PROCD=1
+
+start_service() {
+	# Armed before the network and DHCP start
+	nft -f /usr/share/poa/lan-guard.nft || logger -t poa-lan-guard "Unable to load the LAN port filter"
+	procd_open_instance
+	procd_set_param command /usr/sbin/poa-lan-guard
+	procd_set_param respawn 3600 5 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_stopped() {
+	nft delete table bridge poa_lan 2>/dev/null
+	rm -f /tmp/poa-lan-guard.json
+}

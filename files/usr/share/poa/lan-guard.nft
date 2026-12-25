@@ -1,0 +1,41 @@
+# LAN port guard: starts in "hold" (no DHCP/RA out of the LAN port).
+# poa-lan-guard rewrites the gate chains: hold -> open, or hold/open -> isolated.
+table bridge poa_lan
+delete table bridge poa_lan
+table bridge poa_lan {
+	set seen {
+		type ether_addr
+		size 64
+		flags dynamic,timeout
+		timeout 1m
+	}
+	set profinet {
+		type ether_addr
+		size 64
+		flags dynamic,timeout
+		timeout 1m
+	}
+	chain gate_in {
+	}
+	chain gate_out {
+		udp sport { 67, 547 } counter drop
+		icmpv6 type nd-router-advert counter drop
+	}
+	chain prerouting {
+		type filter hook prerouting priority -300; policy accept;
+		iifname != "eth0" accept
+		add @seen { ether saddr }
+		# DCP identify/set (0xfefd, 0xfefe) is what TIA Portal itself sends; anything
+		# else on 0x8892 comes from a PROFINET device or controller.
+		ether type 0x8892 @ll,112,16 != { 0xfefd, 0xfefe } add @profinet { ether saddr }
+		jump gate_in
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		oifname "eth0" jump gate_out
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "eth0" jump gate_out
+	}
+}

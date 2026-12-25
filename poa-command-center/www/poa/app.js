@@ -402,6 +402,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeCmdk();
     if (ACTIVE_CONFIRM_DONE) ACTIVE_CONFIRM_DONE(false);
+    else if (!$('line-modal').classList.contains('hidden')) closeLineModal();
     if (ACTIVE_TURBO_DONE) ACTIVE_TURBO_DONE(null);
   }
 });
@@ -693,6 +694,11 @@ function renderOverviewMetrics(ov) {
   const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? (ov.last_error || '') : '';
   $('ot-alert').classList.toggle('hidden', !otErr);
   if ($('ot-alert-msg').textContent !== otErr) $('ot-alert-msg').textContent = otErr;
+  const lg = ov.lan_guard || {};
+  const lanErr = lg.state === 'isolated' ? `Unplug the cable from the LAN port: it looks like a production line (${lg.reason}). The line belongs in the WAN port. The LAN port works again after you unplug it.` : '';
+  $('lan-alert').classList.toggle('hidden', !lanErr);
+  if ($('lan-alert-msg').textContent !== lanErr) $('lan-alert-msg').textContent = lanErr;
+  $('line-disconnect-btn').classList.toggle('hidden', ACTIVE_ROUTER_MODE === 'travel');
 
   const ban = $('smart-banner');
   if (ov.smart_needs_action && ov.smart_recommended) {
@@ -1136,7 +1142,6 @@ function renderKrones(fm) {
     $('fm-mask').value = fm.ot_netmask || '255.255.255.0';
     $('fm-gw').value = fm.ot_gateway || '';
     $('fm-routes').value = fm.ot_routes || '';
-    $('fm-arp').checked = true; // skipping the IP check is a one-time choice, never remembered
     window._fmInit = true;
     window._lastActiveMode = fm.mode || 'travel';
     updateOtFormVisibility();
@@ -1147,7 +1152,6 @@ function renderKrones(fm) {
       $('fm-mask').value = fm.ot_netmask || '255.255.255.0';
       $('fm-gw').value = fm.ot_gateway || '';
       $('fm-routes').value = fm.ot_routes || '';
-      $('fm-arp').checked = true;
       updateOtFormVisibility();
     }
     window._lastActiveMode = fm.mode || 'travel';
@@ -1182,7 +1186,7 @@ function renderKrones(fm) {
       <td><div class="btn-row" style="gap:4px;">${badges.join('')}</div><code style="display:inline-block;margin-top:3px;">${esc(cfgIp)}</code></td>
       <td style="text-align:right;white-space:nowrap;">
         ${inspectBtn}
-        <button class="btn sm primary" data-prof-apply="${idx}">Apply</button>
+        <button class="btn sm primary" data-prof-apply="${idx}">Connect</button>
         <button class="btn sm danger ghost" data-prof-del="${esc(p.id)}">✕</button>
       </td>
     </tr>`;
@@ -1192,7 +1196,7 @@ function renderKrones(fm) {
     btn.onclick = () => inspectLineProfile(profs[Number(btn.dataset.profInspect)]);
   });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-apply]').forEach(btn => {
-    btn.onclick = () => loadProfile(profs[Number(btn.dataset.profApply)]);
+    btn.onclick = () => connectProfile(profs[Number(btn.dataset.profApply)]);
   });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-del]').forEach(btn => {
     btn.onclick = () => delProfile(btn.dataset.profDel);
@@ -1204,7 +1208,7 @@ function renderKrones(fm) {
     const prevOw = owSel.value;
     const lineProfs = profs.filter(p => p.mode === 'krones_line');
     owSel.innerHTML = '<option value="">New Line Profile</option>' + lineProfs.map(p =>
-      `<option value="${esc(p.id)}">Overwrite: ${esc(p.name)}</option>`
+      `<option value="${esc(p.id)}">Update: ${esc(p.name)}</option>`
     ).join('');
     if (prevOw && lineProfs.some(p => p.id === prevOw)) owSel.value = prevOw;
   }
@@ -1875,9 +1879,10 @@ async function applySmartRecommendation() {
     toast('IP conflict detected — choose a free technician IP manually before applying.', 'error', 5500);
     return;
   }
+  let l2Client = '';
   if (rec === 'krones_l2') {
-    const ok = await showConfirm('Enable L2 PROFINET Bridge?', 'Smart Mode detected a silent OT network and NEVER auto-enables L2 Bridge. Confirming will bridge eth1 to LAN and disable router DHCP/RA.', 'Enable L2 Bridge', 'danger');
-    if (!ok) return;
+    l2Client = await pickL2Client();
+    if (!l2Client) return;
   }
   setBanner('fm-status-msg', `Applying recommended mode: ${MODE_NAMES[rec] || rec}...`, 'info');
   toast('Applying recommended mode: ' + (MODE_NAMES[rec] || rec) + '...', 'info');
@@ -1888,7 +1893,7 @@ async function applySmartRecommendation() {
       ot_netmask: st.suggested_mask || '255.255.255.0',
       ot_gateway: rec === 'krones_line' ? (st.suggested_gw || '') : '',
       ot_routes: rec === 'krones_line' ? (st.suggested_routes || '') : '',
-      arp_check: true
+      l2_client: l2Client
     });
     setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
     toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 4500);
@@ -1913,9 +1918,10 @@ document.querySelectorAll('.mode-card').forEach(c => {
 
 $('fm-apply-btn').onclick = async () => {
   if (!validateOtInputs()) return toast('Fix invalid OT IP / Netmask before applying', 'error');
+  let l2Client = '';
   if (SELECTED_MODE === 'krones_l2') {
-    const ok = await showConfirm('Enable L2 PROFINET Bridge?', 'This bridges eth1 directly to LAN/Wi-Fi and disables router DHCP/RA to prevent Rogue DHCP on the production line. Make sure your laptop has a static IP.');
-    if (!ok) return;
+    l2Client = await pickL2Client();
+    if (!l2Client) return;
   }
   await withBusy($('fm-apply-btn'), 'Applying...', async () => {
     setBanner('fm-status-msg', `Applying ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE} (ARP conflict check)...`, 'info');
@@ -1924,7 +1930,6 @@ $('fm-apply-btn').onclick = async () => {
     const applyMask = $('fm-mask').value.trim();
     const applyGw = SELECTED_MODE === 'krones_line' ? $('fm-gw').value.trim() : '';
     const applyRoutes = SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : '';
-    const applyArp = $('fm-arp').checked;
     const applyProfId = SELECTED_MODE === 'krones_line' ? SELECTED_PROFILE_ID : '';
     const r = await ubusPollJob('luci.fieldmode', 'apply', {
       mode: SELECTED_MODE,
@@ -1932,8 +1937,8 @@ $('fm-apply-btn').onclick = async () => {
       ot_netmask: applyMask,
       ot_gateway: applyGw,
       ot_routes: applyRoutes,
-      arp_check: applyArp,
-      profile_id: applyProfId
+      profile_id: applyProfId,
+      l2_client: l2Client
     });
     setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
     toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 5000);
@@ -2117,6 +2122,11 @@ function renderNdcPreview() {
   $('ndc-mask').value = s.netmask || '255.255.255.0';
   $('ndc-gw').value = s.gateway || '';
   $('ndc-routes').value = '';
+  // Re-importing the same line updates its profile instead of adding a duplicate
+  const twin = ((LAST_STATE.fm && LAST_STATE.fm.profiles) || []).find(p => p.mode === 'krones_line' &&
+    p.ot_gateway === (s.gateway || '') && p.ot_netmask === s.netmask &&
+    (!s.subnet_id || !p.subnet_id || p.subnet_id === s.subnet_id) && (p.plant_nr || '') === (m.plant_nr || ''));
+  $('ndc-overwrite-sel').value = twin ? twin.id : '';
   NDC_TECH_POOL = (s.tech_candidates || []).slice();
   NDC_TECH_SELECTED = (s.tech_ips || []).slice();
   $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
@@ -2224,47 +2234,8 @@ async function saveNdcProfile(autoConnect) {
     toast(`Saved Krones line '${name}'`, 'success');
 
     if (autoConnect) {
-      const sub = primaryIp.split('.').slice(0, 3).join('.');
-      setBanner('ndc-status-msg', `Scanning ${NDC_TECH_SELECTED.length} technician IPs on eth1...`, 'info');
-      const scanRes = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: savedId, ips: techIpsStr });
-      if (scanRes && scanRes.carrier === 0) {
-        setBanner('ndc-status-msg', `Saved '${name}'. Plug Ethernet cable into eth1 to auto-select a free Technician IP.`, 'warn');
-        refreshSecondary();
-        return;
-      }
-      const scanOutEl = $('ndc-dir-scan-out');
-      if (scanOutEl && scanRes) {
-        scanOutEl.classList.remove('hidden');
-        renderOtScanResult(scanOutEl, scanRes, `Technician Pool (${name})`);
-      }
-      const freeIps = (scanRes && scanRes.suggested_free) || [];
-      if (!freeIps.length) {
-        setBanner('ndc-status-msg', `CONFLICT: All ${NDC_TECH_SELECTED.length} Technician IPs responded on eth1! Line NOT applied.`, 'error');
-        toast('All Technician IPs are in use!', 'error', 6000);
-        refreshSecondary();
-        return;
-      }
-      const chosenIp = freeIps[0];
-      SELECTED_MODE = 'krones_line';
-      $('fm-ip').value = chosenIp;
-      $('fm-mask').value = mask;
-      $('fm-gw').value = gw;
-      $('fm-routes').value = routes;
-      updateOtFormVisibility();
-      setBanner('ndc-status-msg', `Applying '${name}' with free Technician IP ${chosenIp}...`, 'info');
-      const apRes = await ubusPollJob('luci.fieldmode', 'apply', {
-        mode: 'krones_line',
-        ot_ip: chosenIp,
-        ot_netmask: mask,
-        ot_gateway: gw,
-        ot_routes: routes,
-        arp_check: true,
-        profile_id: savedId
-      });
-      setBanner('ndc-status-msg', apRes.output || 'Applied', apRes.rc === 0 ? 'success' : 'error');
-      toast(apRes.rc === 0 ? `Connected to ${name} as ${chosenIp}` : (apRes.output || 'Apply failed'), apRes.rc === 0 ? 'success' : 'error', 5500);
-      if (apRes.rc === 0) window._fmInit = false;
-      setTimeout(() => { refreshFast(); refreshSecondary(); }, 1800);
+      LAST_STATE.fm = await ubus('luci.fieldmode', 'status');
+      openLineWizard(savedId);
       return;
     }
 
@@ -2500,45 +2471,249 @@ $('fm-prof-save').onclick = async () => {
   }
 };
 
-async function loadProfile(p) {
-  SELECTED_MODE = p.mode || 'krones_machine';
-  SELECTED_PROFILE_ID = p.id || '';
-  let chosenIp = p.ot_ip || '';
-  $('fm-ip').value = chosenIp;
-  $('fm-mask').value = p.ot_netmask || '255.255.255.0';
-  $('fm-gw').value = p.ot_gateway || '';
-  $('fm-routes').value = p.ot_routes || '';
-  updateOtFormVisibility();
+// Guided connect / disconnect. Each step is checked on the router before the next one unlocks.
+let LINE_RUN = 0; // bumped to cancel whatever the dialog is currently waiting for
+const LINE_STEPS = ['Profile', 'Cable out', 'Set address', 'Cable in', 'Check address', 'Test line'];
 
-  if (p.has_catalog) inspectLineProfile(p, true);
+function lineView(step, msg, kind, buttons) {
+  $('line-steps').innerHTML = LINE_STEPS.map((s, i) =>
+    `<li class="${i < step ? 'done' : (i === step ? 'now' : '')}">${esc(s)}</li>`).join('');
+  $('line-steps').classList.toggle('hidden', step < 0);
+  $('line-msg').className = 'line-msg ' + (kind || 'info');
+  $('line-msg').textContent = msg;
+  $('line-actions').innerHTML = '';
+  (buttons || []).forEach(([label, cls, fn]) => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + cls;
+    b.textContent = label;
+    b.onclick = fn;
+    $('line-actions').appendChild(b);
+  });
+}
 
-  // For NDC profiles with a tech pool and cable plugged in, scan tech IPs first and pick the first free IP
-  if (p.mode === 'krones_line' && p.tech_ips && LAST_STATE.ov && LAST_STATE.ov.eth1_link === 1) {
-    setBanner('fm-status-msg', `Scanning technician IP pool for '${p.name}'...`, 'info');
+function closeLineModal() {
+  LINE_RUN++;
+  $('line-modal').classList.add('hidden');
+  setTimeout(() => { refreshFast(); refreshSecondary(); }, 300);
+}
+$('line-close').onclick = closeLineModal;
+
+// Polls fn every 1.5 s until it returns something truthy; null on timeout or cancel
+async function lineWait(run, seconds, fn) {
+  const end = Date.now() + seconds * 1000;
+  while (run === LINE_RUN && Date.now() < end) {
     try {
-      const sub = (p.ot_ip || '192.168.0.240').split('.').slice(0, 3).join('.');
-      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: p.id, ips: p.tech_ips });
-      const scanOut = $('fm-scan-out');
-      if (scanOut && sr) {
-        scanOut.classList.remove('hidden');
-        renderOtScanResult(scanOut, sr, `Technician Pool (${p.name})`);
-      }
-      const freeIps = (sr && sr.suggested_free) || [];
-      if (sr && sr.carrier === 1 && !freeIps.length) {
-        setBanner('fm-status-msg', `CONFLICT: All Technician IPs for '${p.name}' are in use on eth1!`, 'error');
-        toast('All Technician IPs are in use!', 'error', 6000);
-        return;
-      }
-      if (freeIps.length) {
-        chosenIp = freeIps[0];
-        $('fm-ip').value = chosenIp;
-        updateOtPreview();
-        renderBlueprintNow();
-      }
+      const v = await fn();
+      if (run !== LINE_RUN) return null;
+      if (v) return v;
+    } catch (e) {}
+    await new Promise(res => setTimeout(res, 1500));
+  }
+  return null;
+}
+const lineStatus = () => ubus('luci.poaui', 'overview');
+const cableIs = (v) => async () => { const o = await lineStatus(); return Number(o.eth1_link) === v; };
+
+function lineFail(step, reason, p) {
+  lineView(step, reason, 'bad', [
+    ['Try again', 'ghost', () => runLineWizard(p)],
+    ['Disconnect', 'danger', () => disconnectLine()]
+  ]);
+}
+
+// Line and Machine profiles go through the guided connect; others only fill the form
+function connectProfile(p) {
+  if (p.has_catalog) inspectLineProfile(p, true);
+  if (p.mode === 'krones_line' || p.mode === 'krones_machine') return openLineWizard(p.id);
+  SELECTED_MODE = p.mode;
+  SELECTED_PROFILE_ID = '';
+  updateOtFormVisibility();
+  $('fm-apply-btn').click();
+}
+
+function openLineWizard(id) {
+  const profs = ((LAST_STATE.fm && LAST_STATE.fm.profiles) || []).filter(p => p.mode === 'krones_line' || p.mode === 'krones_machine');
+  LINE_RUN++;
+  $('line-title').textContent = 'Connect to line';
+  $('line-prof-row').classList.remove('hidden');
+  $('line-modal').classList.remove('hidden');
+  if (!profs.length) {
+    $('line-prof-row').classList.add('hidden');
+    lineView(0, 'No saved Line or Machine profile. Import the NDC file or save a profile first.', 'bad', []);
+    return;
+  }
+  $('line-prof').innerHTML = profs.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.ot_ip)}${p.ot_gateway ? ' via ' + esc(p.ot_gateway) : ''}</option>`).join('');
+  if (id && profs.some(p => p.id === id)) $('line-prof').value = id;
+  lineView(0, 'Pick the line or machine you are standing at.', 'info', [
+    ['Next', 'primary', () => runLineWizard(profs.find(p => p.id === $('line-prof').value))]
+  ]);
+}
+
+async function applyLineProfile(p, ip) {
+  const line = p.mode === 'krones_line';
+  const r = await ubusPollJob('luci.fieldmode', 'apply', {
+    mode: p.mode,
+    ot_ip: ip,
+    ot_netmask: p.ot_netmask || '255.255.255.0',
+    ot_gateway: line ? (p.ot_gateway || '') : '',
+    ot_routes: line ? (p.ot_routes || '') : '',
+    profile_id: line ? p.id : ''
+  });
+  window._fmInit = false;
+  return r && !r.pending ? r : { rc: 1, output: 'The router did not confirm the mode change' };
+}
+
+// Waits until the router owns ip on the line, or reports why it does not
+async function waitLineAddress(run, ip) {
+  return await lineWait(run, 25, async () => {
+    const o = await lineStatus();
+    if (Number(o.eth1_link) !== 1) return { err: 'The cable was unplugged.' };
+    if (String(o.eth1_ip || '').split('/')[0] === ip) return { ok: true };
+    if (/^CONFLICT/.test(o.last_error || '') && o.last_error.includes(ip + ' ')) return { conflict: true };
+    return null;
+  }) || { err: 'The router could not claim ' + ip + '.' };
+}
+
+async function linePlcTargets(p) {
+  if (p.has_catalog) {
+    try {
+      const r = await ubus('luci.fieldmode', 'get_line_catalog', { id: p.id });
+      const plcs = ((r && r.catalog && r.catalog.devices) || []).filter(d => d.role === 'plc' && validIpv4(d.ip)).map(d => d.ip);
+      if (plcs.length) return plcs.slice(0, 3);
     } catch (e) {}
   }
+  const saved = String(p.probe_ips || '').split(/\s+/).filter(validIpv4).filter(ip => ip !== p.ot_gateway);
+  if (saved.length) return saved.slice(0, 3);
+  return p.mode === 'krones_machine' ? [p.ot_ip.split('.').slice(0, 3).join('.') + '.2'] : [];
+}
 
-  $('fm-apply-btn').click();
+async function lineAnswers(run, ip) {
+  for (let i = 0; i < 2 && run === LINE_RUN; i++) {
+    const r = await ubusPollJob('luci.poaui-diag', 'device_probe', { ip: ip, ports: '102' });
+    if (r && (r.ping || (r.ports && r.ports['102']))) return true;
+  }
+  return false;
+}
+
+async function runLineWizard(p) {
+  if (!p) return;
+  const run = ++LINE_RUN;
+  const live = () => run === LINE_RUN;
+  $('line-prof-row').classList.add('hidden');
+  $('line-title').textContent = 'Connect to ' + p.name;
+  try {
+    lineView(1, 'Unplug the cable from the router\'s WAN port. Leave the LAN port empty or on your laptop, never on the line.', 'info', []);
+    if (!await lineWait(run, 300, cableIs(0))) {
+      if (live()) lineFail(1, 'The WAN cable is still plugged in.', p);
+      return;
+    }
+
+    let ip = p.ot_ip;
+    lineView(2, `Setting the router to ${ip}...`, 'info', []);
+    let r = await applyLineProfile(p, ip);
+    if (!live()) return;
+    if (r.rc !== 0) return lineFail(2, r.output || 'The mode change failed.', p);
+
+    lineView(3, 'Now plug the line cable into the router\'s WAN port.', 'info', []);
+    if (!await lineWait(run, 300, cableIs(1))) {
+      if (live()) lineFail(3, 'No cable detected in the WAN port.', p);
+      return;
+    }
+
+    lineView(4, `Checking that nobody else uses ${ip}...`, 'info', []);
+    let a = await waitLineAddress(run, ip);
+    if (!live()) return;
+    if (a.conflict) {
+      lineView(4, `${ip} is already in use. Looking for a free technician address...`, 'warn', []);
+      const pool = String(p.tech_ips || '').split(/\s+/).filter(validIpv4);
+      if (!pool.length) return lineFail(4, `Unplug the cable. ${ip} is in use and this profile has no other technician address.`, p);
+      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: ip.split('.').slice(0, 3).join('.'), profile_id: p.id, ips: pool.join(' ') });
+      if (!live()) return;
+      const next = ((sr && sr.suggested_free) || []).find(x => x !== ip);
+      if (!next) return lineFail(4, 'Unplug the cable. Every technician address of this profile is in use.', p);
+      ip = next;
+      lineView(4, `Switching to free address ${ip}...`, 'info', []);
+      r = await applyLineProfile(p, ip);
+      if (!live()) return;
+      if (r.rc !== 0) return lineFail(4, 'Unplug the cable. ' + (r.output || 'The mode change failed.'), p);
+      a = await waitLineAddress(run, ip);
+      if (!live()) return;
+    }
+    if (!a.ok) return lineFail(4, 'Unplug the cable. ' + (a.err || `${ip} is in use as well.`), p);
+
+    lineView(5, 'Testing the connection to the line...', 'info', []);
+    const gw = p.mode === 'krones_line' ? p.ot_gateway : '';
+    if (gw && !await lineAnswers(run, gw)) {
+      if (live()) lineFail(5, `Unplug the cable. The gateway ${gw} does not answer: wrong switch port, wrong VLAN or wrong profile.`, p);
+      return;
+    }
+    const plcs = await linePlcTargets(p);
+    let plc = '';
+    for (const x of plcs) {
+      if (!live()) return;
+      if (await lineAnswers(run, x)) { plc = x; break; }
+    }
+    if (!live()) return;
+    if (plcs.length && !plc) return lineFail(5, `Unplug the cable. No PLC answers (${plcs.join(', ')}). It may be switched off, or this is the wrong port or profile.`, p);
+    if (!plcs.length && !gw) return lineFail(5, 'Unplug the cable. This profile has no gateway or PLC address, so the connection cannot be verified.', p);
+    lineView(6, `You can work. Router address ${ip}` + (gw ? `, gateway ${gw} OK` : '') +
+      (plc ? `, PLC ${plc} OK.` : '. This profile lists no PLC, so only the gateway was tested.'), 'good', [['Close', 'primary', closeLineModal]]);
+  } catch (e) {
+    if (live()) lineFail(4, 'Unplug the cable. Lost contact with the router: ' + e.message, p);
+  }
+}
+
+async function disconnectLine() {
+  const run = ++LINE_RUN;
+  $('line-title').textContent = 'Disconnect from line';
+  $('line-prof-row').classList.add('hidden');
+  $('line-modal').classList.remove('hidden');
+  lineView(-1, 'Unplug the cable from the router\'s WAN port. The router then returns to Travel mode.', 'info', []);
+  if (!await lineWait(run, 300, cableIs(0))) {
+    if (run === LINE_RUN) lineView(-1, 'The WAN cable is still plugged in. Nothing was changed.', 'bad', [['Try again', 'primary', disconnectLine]]);
+    return;
+  }
+  lineView(-1, 'Returning to Travel mode...', 'info', []);
+  let r;
+  try {
+    r = await ubusPollJob('luci.fieldmode', 'apply', { mode: 'travel' });
+  } catch (e) {
+    r = { rc: 1, output: e.message };
+  }
+  if (run !== LINE_RUN) return;
+  window._fmInit = false;
+  if (r && r.rc === 0) lineView(-1, 'Disconnected. The router is in Travel mode.', 'good', [['Close', 'primary', closeLineModal]]);
+  else lineView(-1, 'Leave the cable unplugged. ' + ((r && r.output) || 'The mode change failed.'), 'bad', [['Try again', 'primary', disconnectLine]]);
+}
+$('line-connect-btn').onclick = () => openLineWizard(SELECTED_PROFILE_ID);
+$('line-disconnect-btn').onclick = disconnectLine;
+
+// L2 Bridge: exactly one laptop may reach the line. Resolves to its MAC, or '' when cancelled.
+function pickL2Client() {
+  const ov = LAST_STATE.ov || {};
+  const clients = (ov.clients || []).filter(c => c.mac);
+  if (Number(ov.eth1_link) !== 1) {
+    toast('Plug the line cable into the WAN port first. L2 Bridge does not start without it.', 'error', 6000);
+    return Promise.resolve('');
+  }
+  if (!clients.length) {
+    toast('No connected laptop found. Connect it to the router first.', 'error', 6000);
+    return Promise.resolve('');
+  }
+  $('l2-client').innerHTML = '<option value="">Choose your laptop...</option>' + clients.map(c =>
+    `<option value="${esc(c.mac)}">${esc(c.host)} — ${esc(c.ip)} (${c.conn === 'wifi' ? 'Wi-Fi' : 'wired'}, ${esc(c.mac)})</option>`).join('');
+  const saved = (LAST_STATE.fm && LAST_STATE.fm.l2_client) || '';
+  if (clients.some(c => c.mac === saved)) $('l2-client').value = saved;
+  $('l2-pick').classList.remove('hidden');
+  const sync = () => { $('confirm-ok').disabled = !$('l2-client').value; };
+  $('l2-client').onchange = sync;
+  const answer = showConfirm('Enable L2 PROFINET Bridge?', 'Only the laptop you choose reaches the line; every other device is blocked. The router stops giving out IP addresses, so set a static IP on the laptop. 30 seconds after the cable is unplugged, the router returns to Travel.', 'Enable L2 Bridge', 'danger');
+  sync();
+  return answer.then(ok => {
+    $('l2-pick').classList.add('hidden');
+    $('confirm-ok').disabled = false;
+    return ok ? $('l2-client').value : '';
+  });
 }
 
 async function delProfile(id) {

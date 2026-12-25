@@ -170,6 +170,8 @@ for f in \
   files/etc/init.d/tailscale \
   files/etc/init.d/poa-split-dns \
   files/etc/init.d/poa-l2-guard \
+  files/etc/init.d/poa-lan-guard \
+  files/usr/sbin/poa-lan-guard \
   files/lib/netifd/proto/otstatic.sh \
   files/etc/uci-defaults/99-ar300m-ultimate \
   package/ar300m-guard/files/ar300m-guard.init \
@@ -355,6 +357,8 @@ SH_FILES=(
   files/etc/init.d/tailscale
   files/etc/init.d/poa-split-dns
   files/etc/init.d/poa-l2-guard
+  files/etc/init.d/poa-lan-guard
+  files/usr/sbin/poa-lan-guard
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
   files/etc/uci-defaults/99-ar300m-ultimate
@@ -582,27 +586,30 @@ EOF
   printf "1" > /tmp/mockdb/uci/firewall_ot
   printf "1" > /tmp/mockdb/uci/firewall_lan_to_ot
 
+  export POA_CARRIER_FILE=/tmp/mockdb/carrier
+  printf "1\n" > /tmp/mockdb/carrier
+
   # TEST 2: field-mode.sh rejects 999.999.999.999
-  if /usr/sbin/field-mode.sh apply krones_machine 999.999.999.999 255.255.255.0 "" "" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_machine 999.999.999.999 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted 999.999.999.999"; exit 1
   fi
   echo "[PASS] field-mode.sh rejects invalid IPv4 999.999.999.999"
 
   # TEST 3: field-mode.sh rejects /16 overlap with 192.168.8.1/24
-  if /usr/sbin/field-mode.sh apply krones_line 192.168.0.240 255.255.0.0 192.168.0.1 "" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_line 192.168.0.240 255.255.0.0 192.168.0.1 "" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode missed /16 LAN overlap"; exit 1
   fi
   echo "[PASS] field-mode.sh rejects /16 subnet overlap with router LAN"
 
   # TEST 4: field-mode.sh rejects invalid CIDR in ot_routes
-  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/99" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/99" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted invalid CIDR /99"; exit 1
   fi
   echo "[PASS] field-mode.sh rejects invalid CIDR /99"
 
   # TEST 5: krones_line does NOT set network.ot.gateway and preserves gw/routes across switch_travel
   : > /tmp/mockdb/calls.log
-  /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/16" 0 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/16" 1 >/dev/null
   ! grep -q "UCI_SET:network.ot.gateway=" /tmp/mockdb/calls.log || { echo "FAIL: network.ot.gateway was set!"; exit 1; }
   grep -q "UCI_SET:network.ot_route_0.target=10.50.0.0/16" /tmp/mockdb/calls.log || { echo "FAIL: ot_route_0 missing"; exit 1; }
   /usr/sbin/field-mode.sh switch_travel >/dev/null
@@ -612,7 +619,7 @@ EOF
 
   # TEST 6: Entering krones_l2 stops dnsmasq + odhcpd BEFORE network reload; leaving reverses order
   : > /tmp/mockdb/calls.log
-  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 0 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:10 >/dev/null
   d_ln=$(grep -n "^INIT_dnsmasq:restart$" /tmp/mockdb/calls.log | head -n1 | cut -d: -f1)
   o_ln=$(grep -n "^INIT_odhcpd:stop$" /tmp/mockdb/calls.log | head -n1 | cut -d: -f1)
   n_ln=$(grep -n "^INIT_network:reload$" /tmp/mockdb/calls.log | head -n1 | cut -d: -f1)
@@ -633,7 +640,7 @@ EOF
   : > /tmp/mockdb/calls.log
   : > /tmp/mockdb/slow_net
   rm -f /tmp/run/poa-state.json /var/lock/poa-control.lock.owner
-  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 0 >/dev/null &
+  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 >/dev/null &
   p1=$!
   /usr/sbin/field-mode.sh switch_travel >/dev/null &
   p2=$!
@@ -739,29 +746,29 @@ EOF
   echo "[PASS] BTN_0/BTN_1 use poa.guard ubus fast-path, ignore released, and converge on rapid fallback reversal"
 
   # TEST 14: field-mode.sh host/gateway/route validation (network, broadcast, out-of-subnet GW, self-GW, LAN route)
-  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.0 255.255.255.0 "" "" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.0 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted network address 192.168.0.0/24"; exit 1
   fi
-  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.255 255.255.255.0 "" "" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.255 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted broadcast address 192.168.0.255/24"; exit 1
   fi
-  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.20.1 "10.50.0.0/16" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.20.1 "10.50.0.0/16" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted out-of-subnet gateway 10.50.20.1"; exit 1
   fi
-  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.240 "10.50.0.0/16" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.240 "10.50.0.0/16" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted self-gateway"; exit 1
   fi
-  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "192.168.8.0/24" 0 >/dev/null 2>&1; then
+  if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "192.168.8.0/24" 1 >/dev/null 2>&1; then
     echo "FAIL: field-mode accepted LAN-conflicting ot_route 192.168.8.0/24"; exit 1
   fi
   echo "[PASS] field-mode.sh rejects network/broadcast IP, out-of-subnet/self GW, and LAN-conflicting routes"
 
   # TEST 15: krones_line -> krones_machine -> switch_travel preserves ot_gateway/ot_routes, sets ipv6=0, and L2 sets stp/igmp/ndp safely
   : > /tmp/mockdb/calls.log
-  /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/16" 0 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/16" 1 >/dev/null
   grep -q "UCI_SET:network.ot.ipv6=0" /tmp/mockdb/calls.log || { echo "FAIL: network.ot.ipv6=0 missing in krones_line"; exit 1; }
   : > /tmp/mockdb/calls.log
-  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 0 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 >/dev/null
   grep -q "UCI_SET:network.ot.ipv6=0" /tmp/mockdb/calls.log || { echo "FAIL: network.ot.ipv6=0 missing in krones_machine"; exit 1; }
   [ "$(uci get fieldmode.global.ot_gateway)" = "10.50.10.1" ] || { echo "FAIL: ot_gateway wiped on krones_machine switch"; exit 1; }
   [ "$(uci get fieldmode.global.ot_routes)" = "10.50.0.0/16" ] || { echo "FAIL: ot_routes wiped on krones_machine switch"; exit 1; }
@@ -769,7 +776,7 @@ EOF
   [ "$(uci get fieldmode.global.ot_gateway)" = "10.50.10.1" ] || { echo "FAIL: ot_gateway wiped on switch_travel"; exit 1; }
   [ "$(uci get fieldmode.global.ot_routes)" = "10.50.0.0/16" ] || { echo "FAIL: ot_routes wiped on switch_travel"; exit 1; }
   : > /tmp/mockdb/calls.log
-  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 0 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:10 >/dev/null
   [ "$(uci get network.cfgbrlan.stp)" = "0" ] || { echo "FAIL: stp=0 not set in krones_l2"; exit 1; }
   [ "$(uci get network.cfgbrlan.igmp_snooping)" = "0" ] || { echo "FAIL: igmp_snooping=0 not set in krones_l2"; exit 1; }
   [ "$(uci get dhcp.lan.ndp)" = "disabled" ] || { echo "FAIL: dhcp.lan.ndp=disabled not set in krones_l2"; exit 1; }
@@ -802,7 +809,7 @@ EOF
   printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
   printf "192.168.8.1\n" > /tmp/mockdb/arping_busy_ips
   : > /tmp/mockdb/calls.log
-  if POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 >/dev/null 2>&1; then
+  if POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:10 >/dev/null 2>&1; then
     echo "FAIL: field-mode bridged into krones_l2 despite 192.168.8.1 LAN IP conflict"; exit 1
   fi
   grep -q "ARPING:-D -I eth1 -c 2 -w 2 -- 192.168.8.1" /tmp/mockdb/calls.log || {
@@ -923,7 +930,7 @@ EOF
   printf "10.50.10.21 K1-PLC01\n" > /tmp/mockdb/poa-krones-line
   if command -v ucode >/dev/null 2>&1; then
     POA_LINES_DIR=/tmp/mockdb/lines POA_LINE_HOSTS_FILE=/tmp/mockdb/poa-krones-line POA_CARRIER_FILE=/tmp/mockdb/carrier \
-      /usr/sbin/field-mode.sh apply krones_line 10.50.10.250 255.255.255.0 10.50.10.1 "" 0 ndcB >/dev/null
+      /usr/sbin/field-mode.sh apply krones_line 10.50.10.250 255.255.255.0 10.50.10.1 "" 1 ndcB >/dev/null
     grep -qx "10.50.10.21 K1-PLC01" /tmp/mockdb/poa-krones-line || { echo "FAIL: line hosts missing valid entry"; exit 1; }
     ! grep -q "bad host" /tmp/mockdb/poa-krones-line || { echo "FAIL: line hosts accepted invalid hostname"; exit 1; }
   fi
@@ -948,7 +955,7 @@ EOF
   done
   rm -f /tmp/mockdb/arping_rc
   POA_MANUAL_OVERRIDE=1 /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.128 10.50.10.129 "10.50.0.0/16" 1 >/dev/null
-  [ "$(uci get network.ot.proto)" = "otstatic" ] && [ "$(uci get network.ot.arp_check)" = "1" ] || { echo "FAIL: OT interface does not use otstatic"; exit 1; }
+  [ "$(uci get network.ot.proto)" = "otstatic" ] || { echo "FAIL: OT interface does not use otstatic"; exit 1; }
   [ "$(uci get network.ot_rule_0.dest)" = "10.50.10.128/25" ] || { echo "FAIL: wrong OT subnet rule: $(uci get network.ot_rule_0.dest)"; exit 1; }
   [ "$(uci get network.ot_rule_2.dest)" = "10.50.0.0/16" ] && [ "$(uci get network.ot_rule_2.priority)" = "5200" ] || { echo "FAIL: OT route rule missing"; exit 1; }
   [ "$(uci get network.ot_rule_3.action)" = "unreachable" ] || { echo "FAIL: unreachable OT rule missing"; exit 1; }
@@ -957,12 +964,37 @@ EOF
   ! uci get network.ot_rule_0 >/dev/null 2>&1 || { echo "FAIL: OT rules left behind in travel"; exit 1; }
   [ "$(uci get fieldmode.global.manual_override)" = "0" ] || { echo "FAIL: travel kept the manual override"; exit 1; }
   touch /tmp/mockdb/nft_fail
-  if /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 0 >/dev/null 2>&1; then echo "FAIL: L2 enabled without its filter"; exit 1; fi
+  if /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:10 >/dev/null 2>&1; then echo "FAIL: L2 enabled without its filter"; exit 1; fi
   [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: mode changed without the L2 filter"; exit 1; }
   rm -f /tmp/mockdb/nft_fail
   printf "0\n" > /tmp/mockdb/carrier
   /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 | grep -q "could not be checked" || { echo "FAIL: no warning when the cable is out"; exit 1; }
   echo "[PASS] ARP check errors block, OT rules and manual override are saved, L2 needs its filter"
+
+  # TEST 19b: guards against operator mistakes
+  printf "1\n" > /tmp/mockdb/carrier
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 0 > /tmp/mockdb/out 2>&1; then echo "FAIL: IP check could be skipped"; exit 1; fi
+  grep -q "cannot be disabled" /tmp/mockdb/out || { echo "FAIL: missing IP check refusal"; exit 1; }
+  for mac in "" junk ff:ff:ff:ff:ff:ff 01:00:5e:00:00:01 00:00:00:00:00:00; do
+    if /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" "$mac" > /tmp/mockdb/out 2>&1; then echo "FAIL: L2 accepted client <$mac>"; exit 1; fi
+    grep -q "MAC address" /tmp/mockdb/out || { echo "FAIL: wrong error for client <$mac>"; exit 1; }
+  done
+  printf "0\n" > /tmp/mockdb/carrier
+  if /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:10 > /tmp/mockdb/out 2>&1; then echo "FAIL: L2 started without a cable"; exit 1; fi
+  grep -q "needs the line cable" /tmp/mockdb/out || { echo "FAIL: wrong error without a cable"; exit 1; }
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: mode changed by a refused L2"; exit 1; }
+  printf "1\n" > /tmp/mockdb/carrier
+  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 >/dev/null
+  /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 1 "" 02:00:00:00:00:AA >/dev/null
+  [ "$(uci get fieldmode.global.l2_client)" = "02:00:00:00:00:aa" ] || { echo "FAIL: L2 laptop not saved"; exit 1; }
+  [ "$(uci get fieldmode.global.last_krones_mode)" = "krones_machine" ] || { echo "FAIL: L2 remembered for the slide switch"; exit 1; }
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  printf "krones_l2" > /tmp/mockdb/uci/fieldmode_global_last_krones_mode
+  /usr/sbin/field-mode.sh switch_krones >/dev/null
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: slide switch started $(uci get fieldmode.global.mode)"; exit 1; }
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  echo "[PASS] IP check cannot be skipped, L2 needs one laptop and a cable, slide switch never starts L2"
 
   # TEST 20: a DHCP server inside a saved line is advisory only, even with policy auto
   printf "1\n" > /tmp/mockdb/carrier
@@ -1471,7 +1503,7 @@ assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: '
 // 3. luci.fieldmode tests (validation + status + async apply/probe + flock check)
 const fm = allPlugins['luci.fieldmode'];
 const fmSt = fm.status.call({ args: {} });
-for (let f in [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'arp_check', 'eth1_link', 'eth1_ip', 'lan_ip', 'dhcp_off', 'manual_override', 'switch_pos', 'transition_in_progress', 'led_pattern', 'profiles' ]) {
+for (let f in [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'l2_client', 'eth1_link', 'eth1_ip', 'lan_ip', 'dhcp_off', 'manual_override', 'switch_pos', 'transition_in_progress', 'led_pattern', 'profiles' ]) {
 	assert(exists(fmSt, f), 'fieldmode.status missing field: ' + f);
 }
 assert(fm.probe.call({ args: { ot_ip: '300.0.0.1' } }).error == 'Invalid IP', 'fieldmode.probe accepted 300.0.0.1');
@@ -1495,8 +1527,14 @@ assert(gotCat.ok === true && gotCat.catalog.devices[0].host == 'K1-PLC01', 'get_
 assert(fm.delete_profile.call({ args: { id: spNdc.id } }).rc == 0, 'delete_profile NDC failed');
 assert(fm.get_line_catalog.call({ args: { id: spNdc.id } }).ok === false, 'delete_profile did not remove catalog file');
 assert(fm.apply.call({ args: { mode: 'bogus' } }).rc == 1, 'fieldmode.apply accepted bogus mode');
-const apRes = runJobToDone(fm, 'apply', { mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', ot_gateway: '', ot_routes: '', arp_check: false });
+const apRes = runJobToDone(fm, 'apply', { mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', ot_gateway: '', ot_routes: '' });
 assert(apRes.rc == 0, 'fieldmode.apply async failed: ' + sprintf('%J', apRes));
+const apNoArp = fm.apply.call({ args: { mode: 'krones_machine', ot_ip: '192.168.0.240', arp_check: false } });
+assert(apNoArp.rc === 1 && index(apNoArp.output, 'cannot be disabled') >= 0, 'apply must refuse to skip the duplicate-IP check: ' + sprintf('%J', apNoArp));
+for (let badMac in [ '', 'junk', 'ff:ff:ff:ff:ff:ff', '01:00:5e:00:00:01' ]) {
+	const apBad = fm.apply.call({ args: { mode: 'krones_l2', l2_client: badMac } });
+	assert(apBad.rc === 1 && index(apBad.output, 'MAC address') >= 0, 'apply must refuse L2 without one laptop: ' + sprintf('%J', apBad));
+}
 const prResTravel = runJobToDone(fm, 'probe', { ot_ip: '192.168.0.240' });
 assert(prResTravel.plc_ip == '192.168.0.2' && prResTravel.hmi_ip == '192.168.0.250' && prResTravel.plc_ping == 1, 'fieldmode.probe async failed');
 assert(prResTravel.ot_active === false && length(prResTravel.warning) > 0, 'fieldmode.probe missing travel warning: ' + sprintf('%J', prResTravel));

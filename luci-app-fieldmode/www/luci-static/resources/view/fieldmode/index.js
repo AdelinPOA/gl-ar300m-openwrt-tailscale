@@ -6,7 +6,7 @@ var callStatus = rpc.declare({ object: 'luci.fieldmode', method: 'status' });
 var callApply = rpc.declare({
 	object: 'luci.fieldmode',
 	method: 'apply',
-	params: [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'arp_check' ]
+	params: [ 'mode', 'ot_ip', 'ot_netmask', 'ot_gateway', 'ot_routes', 'l2_client' ]
 });
 var callProbe = rpc.declare({ object: 'luci.fieldmode', method: 'probe', params: [ 'ot_ip' ] });
 var callSaveProfile = rpc.declare({
@@ -68,7 +68,7 @@ return view.extend({
 		var inMask = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': st.ot_netmask || '255.255.255.0', 'placeholder': '255.255.255.0' });
 		var inGw = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': st.ot_gateway || '', 'placeholder': 'Line Gateway (e.g. 10.50.10.1)' });
 		var inRoutes = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': st.ot_routes || '', 'placeholder': 'Optional CIDRs (e.g. 10.50.0.0/16)' });
-		var cbArp = E('input', { 'type': 'checkbox', 'checked': st.arp_check !== false });
+		var inL2 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': st.l2_client || '', 'placeholder': 'aa:bb:cc:dd:ee:ff' });
 		var inProfName = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'Profile name (e.g. Krones Filler Line 2)' });
 
 		var msgBox = E('div', { 'style': 'margin-top:10px;white-space:pre-wrap;font-family:monospace;' });
@@ -79,7 +79,7 @@ return view.extend({
 			var gw = m === 'krones_line' ? inGw.value.trim() : '';
 			var routes = m === 'krones_line' ? inRoutes.value.trim() : '';
 			msgBox.textContent = 'Applying mode (with ARP duplicate-IP pre-flight check)...';
-			callApply(m, inIp.value.trim(), inMask.value.trim(), gw, routes, cbArp.checked).then(pollFieldJob).then(function(r) {
+			callApply(m, inIp.value.trim(), inMask.value.trim(), gw, routes, m === 'krones_l2' ? inL2.value.trim() : '').then(pollFieldJob).then(function(r) {
 				msgBox.textContent = (r && r.output) ? r.output : 'Applied!';
 				if (r && r.rc === 0) setTimeout(function() { window.location.reload(); }, 1500);
 			}).catch(function(e) { msgBox.textContent = 'Error: ' + e.message; });
@@ -206,8 +206,8 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-field' }, inRoutes)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('ARP Duplicate-IP Guard')),
-					E('div', { 'class': 'cbi-value-field' }, cbArp)
+					E('label', { 'class': 'cbi-value-title' }, _('Laptop MAC (L2 Bridge only)')),
+					E('div', { 'class': 'cbi-value-field' }, inL2)
 				]),
 				E('div', { 'style': 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
 					E('button', { 'class': 'btn cbi-button cbi-button-apply', 'click': doApply }, _('Apply Mode')),
