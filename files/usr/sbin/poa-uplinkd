@@ -302,7 +302,7 @@ function tick() {
 		wpa_state: state,
 		temp_disabled: searching && index(wpa('LIST_NETWORKS') || '', 'TEMP-DISABLED') >= 0,
 		verified: length(filter(knownNets(u), (n) => netId(n) == id)) > 0,
-		// Never interrupt somebody working on a line over the router's Wi-Fi
+		// Somebody works on a line over the router's Wi-Fi: search rarely, joining interrupts them
 		quiet: ot && apClients() > 0
 	}, now());
 
