@@ -93,6 +93,8 @@ echo 0 > /tmp/arc
 wait_ip 1 || die "address not restored after replug"
 echo "[PASS] otstatic checks again on replug, and OT traffic is unreachable meanwhile"
 
-nft -f /repo/files/usr/share/poa/l2-guard.nft && nft -f /repo/files/usr/share/poa/l2-guard.nft || die "l2-guard.nft does not load twice"
+for n in 1 2; do
+	nft -f /repo/files/usr/share/poa/l2-guard.nft || die "l2-guard.nft load $n failed"
+done
 nft list table bridge poa_l2 | grep -q 'iifname != "eth1" accept' || die "l2-guard rules missing"
 echo "[PASS] L2 bridge filter loads and reloads"

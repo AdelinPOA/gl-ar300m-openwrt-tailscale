@@ -165,7 +165,8 @@ line_profile_for_ip() {
 		[ "$(uci -q get "fieldmode.${_sec}.mode" || echo "")" = "krones_line" ] || continue
 		_gw=$(uci -q get "fieldmode.${_sec}.ot_gateway" || echo "")
 		_mask=$(uci -q get "fieldmode.${_sec}.ot_netmask" || echo "255.255.255.0")
-		valid_ipv4 "$_gw" && valid_netmask "$_mask" || continue
+		valid_ipv4 "$_gw" || continue
+		valid_netmask "$_mask" || continue
 		if same_subnet "$1" "$_gw" "$_mask"; then
 			printf '%s' "$_sec"
 			return 0

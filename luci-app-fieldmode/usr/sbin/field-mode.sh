@@ -348,6 +348,7 @@ sync_line_hosts() {
 
 	mkdir -p "$(dirname "$POA_LINE_HOSTS_FILE")" 2>/dev/null || true
 	if command -v ucode >/dev/null 2>&1; then
+		# shellcheck disable=SC2016 # ucode template literals, not shell
 		POA_SYNC_CAT="$cat_file" POA_SYNC_OUT="$POA_LINE_HOSTS_FILE" ucode -e '
 			import { readfile, writefile, rename, chmod } from "fs";
 			const catPath = getenv("POA_SYNC_CAT");
