@@ -1,9 +1,13 @@
-# Krones L2 bridge: devices behind eth1 may talk to bridged LAN/Wi-Fi hosts,
-# but may not open connections to the router or through it (WAN, tailnet).
-# Bridged frames use the forward hook and are not touched here.
+# Krones L2 bridge guard.
+# input:   devices behind eth1 may not open connections to the router or through it.
+# forward: only the laptop picked in the UI (@l2_client) may exchange frames with
+#          the line. The set is empty until field-mode.sh fills it (fail closed).
 table bridge poa_l2
 delete table bridge poa_l2
 table bridge poa_l2 {
+	set l2_client {
+		type ether_addr
+	}
 	chain input {
 		type filter hook input priority filter; policy accept;
 		iifname != "eth1" accept
@@ -11,5 +15,10 @@ table bridge poa_l2 {
 		ip protocol icmp icmp type { echo-reply, destination-unreachable, time-exceeded } accept
 		ip protocol tcp tcp flags & (syn | ack) != syn accept
 		ether type { ip, ip6 } counter drop
+	}
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		oifname "eth1" ether saddr != @l2_client counter drop
+		iifname "eth1" ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 ether daddr != @l2_client counter drop
 	}
 }

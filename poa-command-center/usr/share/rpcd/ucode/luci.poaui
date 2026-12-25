@@ -63,6 +63,12 @@ function getStaticInfo() {
 
 // Cached LAN switch speed (non-blocking async refresh via uloop.task every 30s)
 let _lanCache = { ts: 0, speed: 'LAN', refreshing: false };
+function readLanGuard() {
+	let g = null;
+	try { g = json(readfile(getenv('POA_LAN_GUARD_STATE') || '/tmp/poa-lan-guard.json') || 'null'); } catch (e) {}
+	return { state: `${g?.state ?? ''}`, reason: `${g?.reason ?? ''}` };
+}
+
 function getLanLinkSpeed() {
 	if (getenv('POA_TEST_NO_SPAWN') == '1') return _lanCache.speed;
 	const now = time();
@@ -651,6 +657,7 @@ const methods = {
 				switch_pos: gSt.switch_pos || 'unknown',
 				manual_override: !!gSt.manual_override,
 				last_error: gSt.last_error || '',
+				lan_guard: readLanGuard(),
 				captive_portal: !!gSt.captive_portal,
 				transition_in_progress: !!gSt.transition_in_progress,
 				state_epoch: int(gSt.epoch ?? 0),

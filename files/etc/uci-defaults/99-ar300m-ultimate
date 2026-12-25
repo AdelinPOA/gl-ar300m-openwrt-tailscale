@@ -198,6 +198,12 @@ fi
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
 [ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable || true
+# The slide switch must never start L2; older versions could store it as the last mode
+if [ "$(uci -q get fieldmode.global.last_krones_mode)" = "krones_l2" ]; then
+  uci set fieldmode.global.last_krones_mode='krones_machine'
+  uci commit fieldmode
+fi
+[ -x /etc/init.d/poa-lan-guard ] && /etc/init.d/poa-lan-guard enable || true
 [ -x /etc/init.d/poa-l2-guard ] && /etc/init.d/poa-l2-guard enable || true
 [ -x /etc/init.d/poa-split-dns ] && /etc/init.d/poa-split-dns enable || true
 [ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true

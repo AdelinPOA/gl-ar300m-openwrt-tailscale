@@ -1,0 +1,79 @@
+#!/bin/sh
+# Keeps the router's DHCP server off a production line plugged into the LAN port.
+# Link down: DHCP/RA out of the LAN port stay blocked, so a new cable is never served
+# before it was listened to. Link up: listen, then open the port or isolate it.
+NFT_FILE="${POA_LAN_GUARD_NFT:-/usr/share/poa/lan-guard.nft}"
+STATE_FILE="${POA_LAN_GUARD_STATE:-/tmp/poa-lan-guard.json}"
+LISTEN_SEC="${POA_LAN_GUARD_LISTEN:-8}"
+MAX_MACS="${POA_LAN_GUARD_MAX_MACS:-2}"
+STATE=""
+SINCE=0
+
+uptime_sec() { cut -d. -f1 /proc/uptime; }
+
+link_up() {
+	if [ -n "$POA_LAN_LINK_FILE" ]; then
+		[ "$(cat "$POA_LAN_LINK_FILE" 2>/dev/null)" = "1" ]
+		return
+	fi
+	# eth0 is the CPU side of the switch and always has carrier; port 1 is the socket.
+	# If the switch cannot be read, assume a cable: listening still applies.
+	! swconfig dev switch0 port 1 get link 2>/dev/null | grep -q "link:down"
+}
+
+count() {
+	nft list set bridge poa_lan "$1" 2>/dev/null |
+		grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | sort -u | wc -l
+}
+
+set_state() {
+	STATE="$1"
+	printf '{"state":"%s","reason":"%s"}\n' "$1" "$2" > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+	logger -t poa-lan-guard "LAN port: $1${2:+ ($2)}"
+}
+
+hold() {
+	nft -f "$NFT_FILE" || { logger -t poa-lan-guard "Unable to load the LAN port filter"; return 1; }
+	set_state "$1" ""
+}
+
+isolate() {
+	nft -f - <<-EOF || return 1
+	flush chain bridge poa_lan gate_in
+	flush chain bridge poa_lan gate_out
+	add rule bridge poa_lan gate_in counter drop
+	add rule bridge poa_lan gate_out counter drop
+	EOF
+	set_state isolated "$1"
+}
+
+step() {
+	if ! link_up; then
+		[ "$STATE" = "down" ] || hold down
+		return 0
+	fi
+	case "$STATE" in
+	isolated) return 0 ;;
+	listening|open) ;;
+	*)
+		hold listening || return 0
+		SINCE="$(uptime_sec)"
+		return 0
+		;;
+	esac
+	if [ "$(count profinet)" -gt 0 ]; then
+		isolate "PROFINET traffic"
+	elif [ "$STATE" = "listening" ]; then
+		macs="$(count seen)"
+		if [ "$macs" -gt "$MAX_MACS" ]; then
+			isolate "$macs devices on one port"
+		elif [ $(($(uptime_sec) - SINCE)) -ge "$LISTEN_SEC" ]; then
+			nft flush chain bridge poa_lan gate_out && set_state open ""
+		fi
+	fi
+}
+
+while :; do
+	step
+	sleep 2
+done

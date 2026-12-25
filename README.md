@@ -31,7 +31,12 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
 - **OT address protection:** `network.ot` uses the `otstatic` protocol (`files/lib/netifd/proto/otstatic.sh`). The IP is claimed only after duplicate detection passes on each cable connect or boot; a conflict or a failed check leaves the port without an address and retries every 10 s. The Command Center shows the error on every page.
 - **OT routing:** rules 5200/5201 keep OT subnets on the local port, ahead of Tailscale routes, and unreachable while the cable is out.
 - **Smart mode** only suggests by default (`poaui.smart.policy`). DHCP inside a saved line never switches modes.
-- **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = Last Krones OT Mode (sets manual override flag).
+- **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = last Line or Machine mode, never L2 (sets manual override flag).
+- **Guards against mistakes:**
+  - **Connect to line** walks through cable out, set address, cable in, address check and gateway/PLC test, and ends with "You can work" or "Unplug the cable" plus the reason. **Disconnect** goes back to Travel in the right order.
+  - The duplicate-IP check cannot be turned off.
+  - L2 needs the cable in WAN and one chosen laptop (by MAC); all other clients are blocked from the line. It returns to Travel 30 s after the cable is unplugged.
+  - LAN port: no DHCP/RA for about 8 s after a cable is plugged in. The port is isolated if more than 2 devices show up in that time, or whenever PROFINET device traffic is seen. Unplugging resets it. A line that stays silent during those seconds is not detected.
 
 ## Prebuilt Releases
 

@@ -70,6 +70,7 @@
 #define LOW_MEM_KB              12288
 #define TRANSITION_TIMEOUT_SEC  30
 #define CONFLICT_HOLD_SEC       8
+#define L2_UNPLUG_SEC           30
 #define BTN_DEBOUNCE_MS         400
 #define PROBE_TIMEOUT_MS        1500
 #define CAPTIVE_RECHECK_SEC     60
@@ -947,6 +948,18 @@ static void init_state(void) {
     g_state.led_pat = compute_led_pattern(&g_state, g_state.uptime_monotonic);
 }
 
+/* L2 bridge without a cable: true once the link has been gone for L2_UNPLUG_SEC */
+static bool l2_unplug_expired(const char *mode, int carrier, int64_t now, int64_t *since) {
+    if (strcmp(mode, "krones_l2") != 0 || carrier == 1) {
+        *since = -1;
+        return false;
+    }
+    if (*since < 0) *since = now;
+    if (now - *since < L2_UNPLUG_SEC) return false;
+    *since = now; /* retry later if the switch to Travel fails */
+    return true;
+}
+
 static void btn_apply_press(struct poa_state *st, enum btn_desired *desired, const char *button) {
     if (!button) return;
     if (strcmp(button, "BTN_0") == 0) {
@@ -1037,6 +1050,15 @@ static int run_self_test(void) {
     CHECK(compute_led_pattern(&st, now + 5) == LED_PAT_OT_L2, "expired conflict falls back to ot_l2");
     st.transition_in_progress = 1;
     CHECK(compute_led_pattern(&st, now) == LED_PAT_SWITCHING, "switching has highest priority");
+
+    /* L2 bridge returns to Travel only after 30 s without a cable */
+    int64_t since = -1;
+    CHECK(!l2_unplug_expired("krones_l2", 0, 100, &since), "l2 unplug: timer starts");
+    CHECK(!l2_unplug_expired("krones_l2", 0, 129, &since), "l2 unplug: 29 s is too early");
+    CHECK(!l2_unplug_expired("krones_l2", 1, 130, &since) && since == -1, "l2 unplug: replug resets");
+    CHECK(!l2_unplug_expired("krones_l2", 0, 140, &since), "l2 unplug: timer restarts");
+    CHECK(l2_unplug_expired("krones_l2", 0, 170, &since), "l2 unplug: expires after 30 s");
+    CHECK(!l2_unplug_expired("krones_line", 0, 900, &since), "l2 unplug: other modes unaffected");
 
     /* Captive portal parser */
     CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
@@ -1249,6 +1271,7 @@ static struct uloop_timeout g_btn_debounce_timer;
 static struct uloop_timeout g_err_timer;
 static struct uloop_fd g_probe_ufd;
 static struct uloop_process g_btn_proc;
+static struct uloop_process g_unplug_proc;
 static struct uloop_process g_detect_proc;
 static struct uloop_process g_ts_proc;
 static struct uloop_process g_dns_proc;
@@ -1262,6 +1285,8 @@ static int64_t g_last_captive_check = 0;
 static enum btn_desired g_btn_desired = BTN_DESIRED_NONE;
 static enum btn_desired g_btn_last_dispatched = BTN_DESIRED_NONE;
 static bool g_btn_proc_running = false;
+static bool g_unplug_proc_running = false;
+static int64_t g_l2_nolink_since = -1;
 static bool g_btn_pending = false;
 
 static bool g_detect_proc_running = false;
@@ -1633,6 +1658,26 @@ static void dispatch_btn_if_ready(void) {
     }
 }
 
+static void on_unplug_proc_exit(struct uloop_process *p, int ret) {
+    (void)p;
+    (void)ret;
+    g_unplug_proc_running = false;
+}
+
+static void dispatch_l2_unplug(int64_t now) {
+    if (!l2_unplug_expired(g_state.mode, g_state.eth1_carrier, now, &g_l2_nolink_since)) return;
+    if (g_unplug_proc_running || g_state.transition_in_progress) return;
+    const char *bin = cfg_path("POA_FIELDMODE_BIN", DEFAULT_FIELDMODE_BIN);
+    char *argv[] = { (char *)bin, (char *)"switch_travel", NULL };
+    pid_t pid = spawn_cmd(bin, argv, "POA_SOURCE=unplug", "POA_MANUAL_OVERRIDE=0");
+    if (pid > 0) {
+        fprintf(stderr, "ar300m-guard: L2 bridge without a cable for %ds, returning to Travel\n", L2_UNPLUG_SEC);
+        g_unplug_proc.pid = pid;
+        g_unplug_proc_running = true;
+        uloop_process_add(&g_unplug_proc);
+    }
+}
+
 static void on_btn_debounce(struct uloop_timeout *t) {
     (void)t;
     dispatch_btn_if_ready();
@@ -1701,6 +1746,7 @@ static void run_watchdog_and_led(void) {
 
     sync_led(now);
     bool dns_changed = sync_split_dns(false);
+    dispatch_l2_unplug(now);
 
     if (prev_carrier != g_state.eth1_carrier || prev_wan != g_state.wan_up ||
         prev_ts != g_state.ts_state || prev_stopped != g_state.ts_user_stopped ||
@@ -1844,7 +1890,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
             copy_str(g_state.mode, sizeof(g_state.mode), mode);
             copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), mode);
         }
-        if (is_ot_mode_str(lastk)) copy_str(g_state.last_krones_mode, sizeof(g_state.last_krones_mode), lastk);
+        if (is_ot_mode_str(lastk) && strcmp(lastk, "krones_l2") != 0) copy_str(g_state.last_krones_mode, sizeof(g_state.last_krones_mode), lastk);
         if (source[0] != '\0') copy_str(g_state.source, sizeof(g_state.source), source);
         if (ovr == 0 || ovr == 1) g_state.manual_override = (int)ovr;
         if (is_ot_mode_str(g_state.mode)) {
@@ -2223,6 +2269,7 @@ static int run_daemon(void) {
     g_btn_debounce_timer.cb = on_btn_debounce;
     g_err_timer.cb = on_err_timer;
     g_btn_proc.cb = on_btn_proc_exit;
+    g_unplug_proc.cb = on_unplug_proc_exit;
     g_detect_proc.cb = on_detect_proc_exit;
     g_ts_proc.cb = on_ts_proc_exit;
     g_dns_proc.cb = on_dns_proc_exit;

@@ -208,8 +208,6 @@ const methods = {
 			const otMask = u.get('fieldmode', 'global', 'ot_netmask') || '255.255.255.0';
 			const otGw = u.get('fieldmode', 'global', 'ot_gateway') || '';
 			const otRoutes = u.get('fieldmode', 'global', 'ot_routes') || '';
-			const arpChkRaw = u.get('fieldmode', 'global', 'arp_check');
-			const arpChk = arpChkRaw == null ? true : (arpChkRaw != '0' && arpChkRaw != 'false');
 			const dhcpOff = u.get('dhcp', 'lan', 'ignore') == '1';
 
 			const carrierPath = getenv('POA_CARRIER_FILE') || '/sys/class/net/eth1/carrier';
@@ -247,7 +245,7 @@ const methods = {
 				ot_netmask: otMask,
 				ot_gateway: otGw,
 				ot_routes: otRoutes,
-				arp_check: arpChk,
+				l2_client: u.get('fieldmode', 'global', 'l2_client') || '',
 				eth1_link: eth1Link,
 				eth1_ip: ips.eth1 || 'none',
 				lan_ip: ips.lan || 'none',
@@ -270,6 +268,7 @@ const methods = {
 			ot_routes: '',
 			arp_check: true,
 			profile_id: '',
+			l2_client: '',
 			async: false
 		},
 		call: function(req) {
@@ -279,12 +278,18 @@ const methods = {
 			const otMask = a.ot_netmask ? `${a.ot_netmask}` : '255.255.255.0';
 			const otGw = `${a.ot_gateway ?? ''}`;
 			const otRoutes = `${a.ot_routes ?? ''}`;
-			const arpChk = rpc.asBool(a.arp_check, true);
+			const l2Client = lc(trim(`${a.l2_client ?? ''}`));
 			const profileId = trim(`${a.profile_id ?? ''}`);
 			const asyncOnly = rpc.asBool(a.async, false);
 
 			if (!(mode in VALID_MODES)) {
 				return { rc: 1, output: `ERROR: Unknown mode '${mode}'` };
+			}
+			if (!rpc.asBool(a.arp_check, true)) {
+				return { rc: 1, output: 'ERROR: The duplicate-IP check cannot be disabled' };
+			}
+			if (mode == 'krones_l2' && !match(l2Client, /^[0-9a-f][02468ace](:[0-9a-f][0-9a-f]){5}$/)) {
+				return { rc: 1, output: 'ERROR: L2 Bridge needs the MAC address of the one laptop allowed on the line' };
 			}
 			if (profileId && (profileId == 'global' || !match(profileId, /^[a-zA-Z0-9_]+$/))) {
 				return { rc: 1, output: 'ERROR: Invalid profile_id' };
@@ -293,7 +298,7 @@ const methods = {
 			const fmBin = getenv('POA_FIELDMODE_BIN') || '/usr/sbin/field-mode.sh';
 			return jobs.run(req, 'apply', function() {
 				const res = rpc.execTaskCmd(
-					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, arpChk ? '1' : '0', profileId ],
+					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, '1', profileId, mode == 'krones_l2' ? l2Client : '' ],
 					45000,
 					{ POA_SOURCE: 'ui' }
 				);

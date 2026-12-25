@@ -98,3 +98,83 @@ for n in 1 2; do
 done
 nft list table bridge poa_l2 | grep -q 'iifname != "eth1" accept' || die "l2-guard rules missing"
 echo "[PASS] L2 bridge filter loads and reloads"
+
+# --- L2 forward filter and LAN port guard on a real bridge ---
+killall netifd 2>/dev/null
+sleep 1
+ip link del eth1 2>/dev/null
+in_ns() { n="$1"; shift; eval "/helpers/bin/busybox nsenter -t \$pid_$n -n \"\$@\""; }
+mkport() { # $1 port name; its far end lives in its own network namespace
+	ip link add "$1" type veth
+	far=""
+	for d in /sys/class/net/veth*; do far="${d##*/}"; done
+	/helpers/bin/busybox unshare -n sleep 300 &
+	eval "pid_$1=$!"
+	sleep 1
+	ip link set "$far" netns "$!" || die "network namespaces unavailable"
+	in_ns "$1" ip link set "$far" name p0
+	in_ns "$1" ip link set p0 address "$2"
+	in_ns "$1" ip addr add "$3/24" dev p0
+	in_ns "$1" ip link set p0 up
+	ip link set "$1" master br-t up
+}
+ip link add br-t type bridge
+ip link set br-t up
+ip addr add 10.9.0.1/24 dev br-t
+mkport eth0 02:00:00:00:00:10 10.9.0.10
+mkport eth1 02:00:00:00:00:20 10.9.0.20
+mkport ap0 02:00:00:00:00:30 10.9.0.30
+from() { in_ns "$1" ping -c 1 -W 1 "$2" >/dev/null 2>&1; }
+
+from eth0 10.9.0.20 && die "line reachable although no laptop was chosen"
+nft add element bridge poa_l2 l2_client "{ 02:00:00:00:00:10 }"
+from eth0 10.9.0.20 || die "chosen laptop cannot reach the line"
+from eth1 10.9.0.10 || die "line cannot reach the chosen laptop"
+from ap0 10.9.0.20 && die "another client reached the line"
+from eth1 10.9.0.30 && die "line reached another client"
+from ap0 10.9.0.10 || die "LAN clients cannot reach each other"
+from eth1 10.9.0.1 && die "line reached the router"
+echo "[PASS] L2: only the chosen laptop exchanges traffic with the line"
+
+echo 0 > /tmp/lanlink
+POA_LAN_LINK_FILE=/tmp/lanlink POA_LAN_GUARD_NFT=/repo/files/usr/share/poa/lan-guard.nft \
+	POA_LAN_GUARD_LISTEN=4 sh /repo/files/usr/sbin/poa-lan-guard &
+GUARD=$!
+lan_is() { grep -q "\"state\":\"$1\"" /tmp/poa-lan-guard.json 2>/dev/null; }
+wait_lan() { i=0; while [ "$i" -lt 12 ]; do lan_is "$1" && return 0; sleep 1; i=$((i + 1)); done; cat /tmp/poa-lan-guard.json; return 1; }
+dhcp_drops() { nft list chain bridge poa_lan gate_out | awk '/udp sport/ { for (i = 1; i < NF; i++) if ($i == "packets") print $(i + 1) }'; }
+
+wait_lan down || die "LAN guard did not arm while the port was empty"
+echo x | /helpers/bin/busybox nc -u -w 1 -p 67 10.9.0.10 68 >/dev/null 2>&1
+[ "$(dhcp_drops)" -gt 0 ] || die "DHCP reply left the LAN port before it was checked"
+echo 1 > /tmp/lanlink
+wait_lan listening || die "LAN guard does not listen on link-up"
+from eth0 10.9.0.1
+wait_lan open || die "a single laptop was not accepted"
+from eth0 10.9.0.1 || die "accepted laptop has no connection"
+[ -z "$(dhcp_drops)" ] || die "DHCP still blocked for an accepted laptop"
+echo "[PASS] LAN guard: DHCP held back until the port was checked, single laptop accepted"
+
+echo 0 > /tmp/lanlink
+wait_lan down || die "unplug not noticed"
+echo 1 > /tmp/lanlink
+wait_lan listening || die "LAN guard does not listen on replug"
+for k in 1 2 3; do
+	in_ns eth0 ip link set p0 address "02:00:00:00:01:0$k"
+	from eth0 10.9.0.1
+done
+wait_lan isolated || die "several devices were not isolated"
+from eth0 10.9.0.1 && die "isolated port still has a connection"
+echo "[PASS] LAN guard: port with several devices is isolated"
+
+echo 0 > /tmp/lanlink
+wait_lan down || die "unplug not noticed"
+echo 1 > /tmp/lanlink
+wait_lan open || die "port not opened"
+in_ns eth0 /helpers/tmp/sendpn p0 fefe || die "cannot send test frame"
+sleep 5
+lan_is open || die "a TIA Portal search was mistaken for a line"
+in_ns eth0 /helpers/tmp/sendpn p0 c000 || die "cannot send test frame"
+wait_lan isolated || die "PROFINET traffic was not isolated"
+echo "[PASS] LAN guard: PROFINET device traffic isolates the port, a TIA search does not"
+kill "$GUARD"

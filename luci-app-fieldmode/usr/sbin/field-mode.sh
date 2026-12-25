@@ -309,7 +309,14 @@ add_ot_rules() {
 
 # The bridge filter keeps OT devices away from the router, WAN and tailnet in L2 mode.
 ensure_l2_guard() {
-	command -v nft >/dev/null 2>&1 && nft -f "$POA_L2_GUARD" >/dev/null 2>&1
+	command -v nft >/dev/null 2>&1 || return 1
+	nft -f "$POA_L2_GUARD" >/dev/null 2>&1 || return 1
+	nft add element bridge poa_l2 l2_client "{ $1 }" >/dev/null 2>&1
+}
+
+valid_client_mac() {
+	# Six hex pairs, unicast, not all zero
+	printf '%s' "$1" | grep -qE '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$' && [ "$1" != "00:00:00:00:00:00" ]
 }
 
 resolve_matching_line_profile() {
@@ -391,11 +398,22 @@ restore_lan_bridge_eth0_only() {
 	fi
 }
 
+# Allow up to 3s for 100BASE-TX auto-negotiation on industrial switches
+wait_eth1_carrier() {
+	local i=0
+	ip link set eth1 up 2>/dev/null || true
+	while [ "$i" -lt 3 ]; do
+		[ "$(cat "${POA_CARRIER_FILE:-/sys/class/net/eth1/carrier}" 2>/dev/null || echo 0)" = "1" ] && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
 check_arp_conflict() {
 	local ip="$1"
 	local label="${2:-eth1}"
 	local eth1_master="${POA_ETH1_MASTER:-/sys/class/net/eth1/master}"
-	local carrier_file="${POA_CARRIER_FILE:-/sys/class/net/eth1/carrier}"
 	valid_ipv4 "$ip" || { echo "ERROR: Invalid ARP probe IP '$ip'"; return 1; }
 
 	# If transitioning from krones_l2, remember master bridge so an abort restores eth1 safely
@@ -404,18 +422,7 @@ check_arp_conflict() {
 		prev_master="$(basename "$(readlink -f "$eth1_master" 2>/dev/null || echo "")")"
 		ip link set eth1 nomaster 2>/dev/null || true
 	fi
-	ip link set eth1 up 2>/dev/null || true
-
-	# Allow up to 3s for 100BASE-TX auto-negotiation on industrial switches
-	local carrier=0
-	local i=0
-	while [ "$i" -lt 3 ]; do
-		carrier=$(cat "$carrier_file" 2>/dev/null || echo 0)
-		[ "$carrier" = "1" ] && break
-		sleep 1
-		i=$((i + 1))
-	done
-	if [ "$carrier" != "1" ]; then
+	if ! wait_eth1_carrier; then
 		echo "NOTE: no cable on eth1, so $ip could not be checked for conflicts yet."
 		return 0
 	fi
@@ -517,8 +524,9 @@ apply_mode() {
 	local ot_mask="${3:-255.255.255.0}"
 	local ot_gw="$4"
 	local ot_routes="$5"
-	local arp_chk="${6:-1}"
 	local prof_id="${7:-}"
+	local l2_client
+	l2_client="$(printf '%s' "${8:-}" | tr 'A-F' 'a-f')"
 
 	case "$prof_id" in
 		''|global|*[!a-zA-Z0-9_]*) prof_id="" ;;
@@ -532,10 +540,14 @@ apply_mode() {
 			;;
 	esac
 
-	case "$arp_chk" in
-		1|true) arp_chk="1" ;;
-		0|false) arp_chk="0" ;;
-		*) arp_chk="1" ;;
+	# The duplicate-IP check protects the line and cannot be switched off
+	case "$6" in
+		0|false)
+			if [ "$mode" != "travel" ]; then
+				echo "ERROR: The duplicate-IP check cannot be disabled"
+				return 1
+			fi
+			;;
 	esac
 
 	local manual_ovr="0"
@@ -610,7 +622,17 @@ apply_mode() {
 		fi
 	fi
 
-	if [ "$mode" = "krones_l2" ] && ! ensure_l2_guard; then
+	if [ "$mode" = "krones_l2" ]; then
+		if ! valid_client_mac "$l2_client"; then
+			echo "ERROR: L2 Bridge needs the MAC address of the one laptop allowed on the line"
+			return 1
+		fi
+		if ! wait_eth1_carrier; then
+			echo "ERROR: L2 Bridge needs the line cable in the WAN port first (no link on eth1)"
+			return 1
+		fi
+	fi
+	if [ "$mode" = "krones_l2" ] && ! ensure_l2_guard "$l2_client"; then
 		echo "ERROR: L2 bridge filter could not be loaded; refusing to bridge OT devices into the LAN"
 		return 1
 	fi
@@ -626,14 +648,14 @@ apply_mode() {
 	TRANSITION_OPEN=1
 	poa_guard_notify_transition "begin" "$mode" "$SOURCE" "$manual_ovr" || true
 
-	if { [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; } && [ "$arp_chk" = "1" ]; then
+	if { [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; }; then
 		if ! check_arp_conflict "$ot_ip" "eth1"; then
 			TRANSITION_ERR="$ARP_ERR"
 			TRANSITION_OPEN=0
 			poa_guard_notify_transition "abort" "$prev_mode" "$SOURCE" "-1" "" "$TRANSITION_ERR" || true
 			return 1
 		fi
-	elif [ "$mode" = "krones_l2" ] && [ "$prev_mode" != "krones_l2" ] && [ "$arp_chk" = "1" ] && valid_ipv4 "$lan_ip"; then
+	elif [ "$mode" = "krones_l2" ] && [ "$prev_mode" != "krones_l2" ] && valid_ipv4 "$lan_ip"; then
 		if ! check_arp_conflict "$lan_ip" "eth1 (LAN IP check for L2 Bridge)"; then
 			TRANSITION_ERR="$ARP_ERR"
 			TRANSITION_OPEN=0
@@ -647,15 +669,17 @@ apply_mode() {
 	# Read back by ar300m-guard at boot so a manual choice survives a power cycle
 	uci set fieldmode.global.manual_override="$manual_ovr"
 	local last_krones_val=""
-	if [ "$mode" != "travel" ]; then
+	# L2 is never remembered: the slide switch may only start Line or Machine
+	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
 		uci set fieldmode.global.last_krones_mode="$mode"
 		last_krones_val="$mode"
 	fi
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
 		uci set fieldmode.global.ot_ip="$ot_ip"
 		uci set fieldmode.global.ot_netmask="$ot_mask"
-		uci set fieldmode.global.arp_check="$arp_chk"
+		uci set fieldmode.global.arp_check='1'
 	fi
+	[ "$mode" != "krones_l2" ] || uci set fieldmode.global.l2_client="$l2_client"
 	if [ "$mode" = "krones_line" ]; then
 		uci set fieldmode.global.ot_gateway="$ot_gw"
 		uci set fieldmode.global.ot_routes="$ot_routes"
@@ -703,7 +727,6 @@ apply_mode() {
 		uci set network.ot.proto='otstatic'
 		uci set network.ot.ipaddr="$ot_ip"
 		uci set network.ot.netmask="$ot_mask"
-		uci set network.ot.arp_check="$arp_chk"
 		add_ot_rules "$(network_cidr "$ot_ip" "$ot_mask")"
 		uci set network.ot.metric='30'
 		uci set network.ot.ipv6='0'
@@ -729,7 +752,6 @@ apply_mode() {
 		uci set network.ot.proto='otstatic'
 		uci set network.ot.ipaddr="$ot_ip"
 		uci set network.ot.netmask="$ot_mask"
-		uci set network.ot.arp_check="$arp_chk"
 		add_ot_rules "$(network_cidr "$ot_ip" "$ot_mask")"
 		uci set network.ot.metric='30'
 		uci set network.ot.ipv6='0'
@@ -825,16 +847,16 @@ fi
 
 case "$ACTION" in
 apply)
-	apply_mode "$2" "$3" "$4" "$5" "$6" "$7" "${8:-}"
+	apply_mode "$2" "$3" "$4" "$5" "$6" "$7" "${8:-}" "${9:-}"
 	;;
 switch_travel)
-	apply_mode "travel" "" "" "" "" "0" ""
+	apply_mode "travel" "" "" "" "" "1" ""
 	;;
 switch_krones)
 	ensure_fieldmode_config
 	lmode=$(uci -q get fieldmode.global.last_krones_mode || echo "krones_machine")
 	case "$lmode" in
-		krones_machine|krones_line|krones_l2) ;;
+		krones_machine|krones_line) ;;
 		*) lmode="krones_machine" ;;
 	esac
 	oip=$(uci -q get fieldmode.global.ot_ip || echo "192.168.0.240")

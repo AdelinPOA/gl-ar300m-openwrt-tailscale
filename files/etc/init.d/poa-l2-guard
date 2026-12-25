@@ -5,5 +5,12 @@
 START=18
 
 start() {
-	nft -f /usr/share/poa/l2-guard.nft || logger -t poa-l2-guard "Unable to load the L2 bridge filter"
+	local mac
+	nft -f /usr/share/poa/l2-guard.nft || {
+		logger -t poa-l2-guard "Unable to load the L2 bridge filter"
+		return 0
+	}
+	mac="$(uci -q get fieldmode.global.l2_client)"
+	[ -z "$mac" ] || nft add element bridge poa_l2 l2_client "{ $mac }" ||
+		logger -t poa-l2-guard "Unable to allow the L2 laptop"
 }
