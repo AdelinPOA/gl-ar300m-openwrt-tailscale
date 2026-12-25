@@ -869,6 +869,12 @@ tr.row-selected { background: rgba(59,130,246,0.14) !important; }
 .line-msg.warn { border-color: var(--amber); }
 .line-msg.bad { border-color: var(--red); background: rgba(239,68,68,0.14); }
 @media (max-width: 560px) { .line-steps { grid-template-columns: repeat(3, 1fr); } }
+/* Scan list on a phone: the button must stay visible, the channel is not needed to join */
+@media (max-width: 560px) {
+  #rep-scan-results th, #rep-scan-results td { padding: 9px 5px; }
+  #rep-scan-results th:nth-child(3), #rep-scan-results td:nth-child(3) { display: none; }
+  #rep-scan-results td:first-child { overflow-wrap: anywhere; }
+}
 
 /* Status in plain words, first setup, saved networks */
 .home-card { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }

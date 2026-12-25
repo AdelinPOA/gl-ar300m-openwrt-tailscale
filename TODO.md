@@ -210,6 +210,8 @@
 - [x] Updates (`luci.poaui-sys`, `latest.json`), backup, support report, version shown in the UI.
 - [x] Share and import line profiles; the import picks another technician address than the sender's.
 - [x] Split-DNS as a list of `dns_site` sections; old settings are migrated.
+- [x] Blank router on real hardware: setup Wi-Fi, form, HTTPS, sign-in, scan. Found the `192.168.1.1/24` default.
+- [x] Update from the browser on real hardware: check, download, SHA-256, install (download address redirected to a laptop).
 - [ ] First install from the original GL.iNet firmware on a second router (`docs/QUICKSTART.md` step 1).
 - [ ] A real hotel sign-in page: address detection and the button.
 
