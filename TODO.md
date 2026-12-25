@@ -183,3 +183,12 @@
 - The live router keeps `poaui.smart.policy='auto'` after an upgrade; change it to Suggest in the UI.
 - Git history still contains the old homelab domains and DNS IP.
 - `scripts/test-otstatic.sh` runs the OT address handler on a real netifd (needs Docker `--privileged`).
+
+## Phase 10 — UI/UX retrofit (Command Center)
+- [x] Login: missing space between password field and button.
+- [x] OT port errors (IP conflict, failed ARP check) shown on every page; they were visible nowhere before.
+- [x] Krones tab: modes, OT form and profiles first; Smart Auto-Mode, NDC import and diagram below.
+- [x] Phone: two-column KPIs and modes, status before the topology diagram, 40 px buttons, no iOS input zoom, safe areas.
+- [x] Keyboard focus, labels tied to inputs, mode cards usable from the keyboard, reduced motion.
+- [x] ARP guard box starts ticked each time; an old "off" choice was silently kept.
+- [ ] Phone: topology diagram still scrolls sideways; needs a vertical layout.

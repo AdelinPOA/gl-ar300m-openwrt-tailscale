@@ -650,6 +650,7 @@ const methods = {
 				led_pattern: gSt.led_pattern || '',
 				switch_pos: gSt.switch_pos || 'unknown',
 				manual_override: !!gSt.manual_override,
+				last_error: gSt.last_error || '',
 				captive_portal: !!gSt.captive_portal,
 				transition_in_progress: !!gSt.transition_in_progress,
 				state_epoch: int(gSt.epoch ?? 0),

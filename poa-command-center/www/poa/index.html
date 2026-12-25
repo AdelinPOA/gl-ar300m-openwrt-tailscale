@@ -94,7 +94,7 @@
       <button id="cmdk-trigger" class="cmdk-btn">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         <span>Quick Actions</span>
-        <kbd>⌘K</kbd>
+        <kbd>Ctrl K</kbd>
       </button>
 
       <nav class="nav">
@@ -161,6 +161,11 @@
           </button>
         </div>
       </header>
+
+      <div id="ot-alert" class="alert danger-alert ot-alert hidden" role="alert">
+        <div><strong>OT port problem</strong><div id="ot-alert-msg" class="sm"></div></div>
+        <button class="btn sm ghost" data-goto="krones">Open Krones OT →</button>
+      </div>
 
       <!-- TAB 1: OVERVIEW -->
       <section id="tab-overview" class="tab-panel active">
@@ -439,10 +444,10 @@
 
             <div class="divider"></div>
             <div class="form-grid">
-              <div class="field"><label>Upstream SSID</label><input id="rep-ssid" type="text" placeholder="Click Scan or type SSID"></div>
+              <div class="field"><label for="rep-ssid">Upstream SSID</label><input id="rep-ssid" type="text" placeholder="Click Scan or type SSID"></div>
               <div class="form-row">
                 <div class="field">
-                  <label>Password</label>
+                  <label for="rep-pass">Password</label>
                   <div class="input-with-btn">
                     <input id="rep-pass" type="password" placeholder="Empty if Open">
                     <button type="button" id="rep-pass-eye" class="eye-btn" title="Show/Hide Password" aria-label="Toggle repeater password visibility">
@@ -451,7 +456,7 @@
                   </div>
                 </div>
                 <div class="field">
-                  <label>Security</label>
+                  <label for="rep-enc">Security</label>
                   <select id="rep-enc">
                     <option value="psk2">WPA2-PSK</option>
                     <option value="none">Open (No Password)</option>
@@ -465,8 +470,8 @@
               <summary>Advanced (Channel Lock / BSSID / MAC Clone)</summary>
               <div class="form-grid" style="margin-top:10px;">
                 <div class="form-row">
-                  <div class="field"><label>Channel Lock</label><input id="rep-chan" type="text" placeholder="Auto" class="mono"></div>
-                  <div class="field"><label>Lock BSSID</label><input id="rep-bssid" type="text" placeholder="Optional AP MAC" class="mono"></div>
+                  <div class="field"><label for="rep-chan">Channel Lock</label><input id="rep-chan" type="text" placeholder="Auto" class="mono"></div>
+                  <div class="field"><label for="rep-bssid">Lock BSSID</label><input id="rep-bssid" type="text" placeholder="Optional AP MAC" class="mono"></div>
                 </div>
                 <div class="field">
                   <label>MAC Clone (Hotel Portal)</label>
@@ -490,9 +495,9 @@
             <p class="muted sm" style="margin-bottom:14px;">Private technician network on <code>192.168.8.0/24</code> (isolated from Krones OT).</p>
             <div class="form-grid">
               <div class="form-row">
-                <div class="field"><label>Network Name (SSID)</label><input id="ap-ssid" type="text"></div>
+                <div class="field"><label for="ap-ssid">Network Name (SSID)</label><input id="ap-ssid" type="text"></div>
                 <div class="field">
-                  <label>Security</label>
+                  <label for="ap-enc">Security</label>
                   <select id="ap-enc">
                     <option value="psk2">WPA2-PSK (CCMP)</option>
                     <option value="sae-mixed">WPA2/WPA3 Mixed</option>
@@ -501,7 +506,7 @@
                 </div>
               </div>
               <div class="field">
-                <label>New Passphrase (leave blank to keep current)</label>
+                <label for="ap-key">New Passphrase (leave blank to keep current)</label>
                 <div class="input-with-btn">
                   <input id="ap-key" type="password" placeholder="Min 8 chars — blank preserves existing key">
                   <button type="button" id="ap-key-eye" class="eye-btn" title="Show/Hide Key">
@@ -511,7 +516,7 @@
               </div>
               <div class="form-row">
                 <div class="field">
-                  <label>2.4 GHz Channel</label>
+                  <label for="ap-chan">2.4 GHz Channel</label>
                   <select id="ap-chan">
                     <option value="auto">Auto</option>
                     <option value="1">Ch 1 (2412 MHz)</option>
@@ -530,7 +535,7 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label>Channel Width</label>
+                  <label for="ap-ht">Channel Width</label>
                   <select id="ap-ht">
                     <option value="HT20">HT20 (Best Range +3dB SNR)</option>
                     <option value="HT40">HT40 (Higher Speed)</option>
@@ -539,7 +544,7 @@
               </div>
               <div class="form-row">
                 <div class="field">
-                  <label>Regulatory Country</label>
+                  <label for="ap-country">Regulatory Country</label>
                   <select id="ap-country">
                     <option value="RO">RO — Romania (ETSI 20 dBm)</option>
                     <option value="DE">DE — Germany (ETSI 20 dBm)</option>
@@ -553,14 +558,14 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label>TX Power</label>
+                  <label for="ap-txpower">TX Power</label>
                   <select id="ap-txpower">
                     <option value="auto">Auto (Max Hardware Power)</option>
                   </select>
                 </div>
               </div>
               <div class="field">
-                <label>Long-Range Distance / ACK Timing (Meters)</label>
+                <label for="ap-distance">Long-Range Distance / ACK Timing (Meters)</label>
                 <select id="ap-distance">
                   <option value="0">0m — Standard Indoor (Default)</option>
                   <option value="300">300m — Large Hall / Industrial Line</option>
@@ -583,6 +588,104 @@
 
       <!-- TAB 3: KRONES OT WORKBENCH -->
       <section id="tab-krones" class="tab-panel">
+        <div class="mode-cards">
+          <div class="mode-card" data-mode="travel" role="button" tabindex="0" aria-pressed="false">
+            <div class="mode-head">
+              <span class="mode-title">Travel / Hotel</span>
+              <span class="badge blue">WAN</span>
+            </div>
+            <div class="mode-desc">eth1 = DHCP Internet + Tailscale Mesh</div>
+            <div class="mode-tags"><span class="tag">DHCP Client</span><span class="tag">BBR</span><span class="mode-live-tag hidden">ACTIVE</span></div>
+          </div>
+
+          <div class="mode-card" data-mode="krones_line" role="button" tabindex="0" aria-pressed="false">
+            <div class="mode-head">
+              <span class="mode-title">Krones Line</span>
+              <span class="badge amber">OT NAT</span>
+            </div>
+            <div class="mode-desc">Multi-machine line via Technician IP + Gateway</div>
+            <div class="mode-tags"><span class="tag">Zero DHCP</span><span class="tag">IT ≠ OT</span><span class="mode-live-tag hidden">ACTIVE</span></div>
+          </div>
+
+          <div class="mode-card" data-mode="krones_machine" role="button" tabindex="0" aria-pressed="false">
+            <div class="mode-head">
+              <span class="mode-title">Krones Machine</span>
+              <span class="badge green">PROFINET</span>
+            </div>
+            <div class="mode-desc">Single machine direct (192.168.0.x • .2 / .250)</div>
+            <div class="mode-tags"><span class="tag">Isolated</span><span class="tag">ARP Guard</span><span class="mode-live-tag hidden">ACTIVE</span></div>
+          </div>
+
+          <div class="mode-card" data-mode="krones_l2" role="button" tabindex="0" aria-pressed="false">
+            <div class="mode-head">
+              <span class="mode-title">L2 PROFINET</span>
+              <span class="badge red">DCP</span>
+            </div>
+            <div class="mode-desc">Transparent L2 bridge for TIA Accessible Devices</div>
+            <div class="mode-tags"><span class="tag">DHCP OFF</span><span class="tag">L2 Direct</span><span class="mode-live-tag hidden">ACTIVE</span></div>
+          </div>
+        </div>
+
+        <div id="l2-warn" class="alert warn hidden">
+          <strong>L2 PROFINET Bridge Safety:</strong> Router DHCP/RA is automatically disabled to prevent Rogue DHCP on the production line. Set a static IP on your laptop while using TIA Portal DCP, then switch back to Krones Machine/Line when done.
+        </div>
+
+        <div class="two-col" style="margin-top:16px;">
+          <div class="card">
+            <div class="card-head">
+              <h3>OT Interface (Port WAN / eth1)</h3>
+              <span id="ot-preview-pill" class="badge gray mono">PLC .2 • HMI .250</span>
+            </div>
+
+            <p id="ot-none-hint" class="muted sm hidden"></p>
+            <div id="ot-fields" class="form-grid">
+              <div class="form-row">
+                <div class="field"><label for="fm-ip">Technician / PROFINET IP</label><input id="fm-ip" type="text" placeholder="192.168.0.240" class="mono"></div>
+                <div class="field"><label for="fm-mask">Netmask</label><input id="fm-mask" type="text" placeholder="255.255.255.0" class="mono"></div>
+              </div>
+              <div id="ot-line-fields" class="form-grid">
+                <div class="form-row">
+                  <div class="field"><label for="fm-gw">Line Gateway</label><input id="fm-gw" type="text" placeholder="e.g. 10.50.10.1" class="mono"></div>
+                  <div class="field"><label for="fm-routes">Extra Line Subnets (CIDR)</label><input id="fm-routes" type="text" placeholder="e.g. 10.50.0.0/16" class="mono"></div>
+                </div>
+              </div>
+              <div id="ot-val-err" class="err-msg hidden"></div>
+              <label class="toggle-row">
+                <input id="fm-arp" type="checkbox" checked>
+                <span>ARP Duplicate-IP Guard (refuses to apply if IP responds on eth1)</span>
+              </label>
+            </div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button id="fm-apply-btn" class="btn primary">Apply Mode</button>
+              <button id="fm-probe-btn" class="btn accent">Probe PLC (.2) &amp; HMI (.250)</button>
+              <button id="fm-scan-btn" class="btn ghost">Find Free IPs</button>
+            </div>
+            <div id="fm-status-msg" class="action-banner hidden" aria-live="polite"></div>
+
+            <div id="fm-probe-out" class="probe-cards hidden"></div>
+            <div id="fm-scan-out" class="probe-panel hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Saved Krones Profiles</h3>
+              <span class="badge gray mono">Switch: L=Travel | R=OT</span>
+            </div>
+            <div class="btn-row" style="margin-bottom:12px;">
+              <input id="fm-prof-name" type="text" class="grow" placeholder="Save current as (e.g. Filler Line 3)">
+              <button id="fm-prof-save" class="btn accent">Save</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Profile</th><th>Config</th><th></th></tr></thead>
+                <tbody id="fm-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Krones NDC Line Upload & Parser -->
         <!-- Smart Auto-Mode Control Card -->
         <div id="smart-mode-card" class="card smart-card">
           <div class="card-head">
@@ -625,115 +728,6 @@
           </details>
         </div>
 
-        <div class="mode-cards">
-          <div class="mode-card" data-mode="travel">
-            <div class="mode-head">
-              <span class="mode-title">Travel / Hotel</span>
-              <span class="badge blue">WAN</span>
-            </div>
-            <div class="mode-desc">eth1 = DHCP Internet + Tailscale Mesh</div>
-            <div class="mode-tags"><span class="tag">DHCP Client</span><span class="tag">BBR</span><span class="mode-live-tag hidden">ACTIVE</span></div>
-          </div>
-
-          <div class="mode-card" data-mode="krones_line">
-            <div class="mode-head">
-              <span class="mode-title">Krones Line</span>
-              <span class="badge amber">OT NAT</span>
-            </div>
-            <div class="mode-desc">Multi-machine line via Technician IP + Gateway</div>
-            <div class="mode-tags"><span class="tag">Zero DHCP</span><span class="tag">IT ≠ OT</span><span class="mode-live-tag hidden">ACTIVE</span></div>
-          </div>
-
-          <div class="mode-card" data-mode="krones_machine">
-            <div class="mode-head">
-              <span class="mode-title">Krones Machine</span>
-              <span class="badge green">PROFINET</span>
-            </div>
-            <div class="mode-desc">Single machine direct (192.168.0.x • .2 / .250)</div>
-            <div class="mode-tags"><span class="tag">Isolated</span><span class="tag">ARP Guard</span><span class="mode-live-tag hidden">ACTIVE</span></div>
-          </div>
-
-          <div class="mode-card" data-mode="krones_l2">
-            <div class="mode-head">
-              <span class="mode-title">L2 PROFINET</span>
-              <span class="badge red">DCP</span>
-            </div>
-            <div class="mode-desc">Transparent L2 bridge for TIA Accessible Devices</div>
-            <div class="mode-tags"><span class="tag">DHCP OFF</span><span class="tag">L2 Direct</span><span class="mode-live-tag hidden">ACTIVE</span></div>
-          </div>
-        </div>
-
-        <!-- Live Interactive Mode Architecture Blueprint -->
-        <div class="card blueprint-card" style="margin-top:16px;">
-          <div class="card-head">
-            <div class="head-left">
-              <h3>Live Mode Architecture Blueprint</h3>
-              <span id="bp-stage-badge" class="badge green">Active on Router</span>
-            </div>
-            <span id="bp-port-hint" class="badge blue mono">Port WAN (eth1) = External / OT</span>
-          </div>
-          <div id="mode-blueprint-wrap" class="unifi-canvas compact"></div>
-        </div>
-
-        <div id="l2-warn" class="alert warn hidden">
-          <strong>L2 PROFINET Bridge Safety:</strong> Router DHCP/RA is automatically disabled to prevent Rogue DHCP on the production line. Set a static IP on your laptop while using TIA Portal DCP, then switch back to Krones Machine/Line when done.
-        </div>
-
-        <div class="two-col" style="margin-top:16px;">
-          <div class="card">
-            <div class="card-head">
-              <h3>OT Interface (Port WAN / eth1)</h3>
-              <span id="ot-preview-pill" class="badge gray mono">PLC .2 • HMI .250</span>
-            </div>
-
-            <div id="ot-fields" class="form-grid">
-              <div class="form-row">
-                <div class="field"><label>Technician / PROFINET IP</label><input id="fm-ip" type="text" placeholder="192.168.0.240" class="mono"></div>
-                <div class="field"><label>Netmask</label><input id="fm-mask" type="text" placeholder="255.255.255.0" class="mono"></div>
-              </div>
-              <div id="ot-line-fields" class="form-grid">
-                <div class="form-row">
-                  <div class="field"><label>Line Gateway</label><input id="fm-gw" type="text" placeholder="e.g. 10.50.10.1" class="mono"></div>
-                  <div class="field"><label>Extra Line Subnets (CIDR)</label><input id="fm-routes" type="text" placeholder="e.g. 10.50.0.0/16" class="mono"></div>
-                </div>
-              </div>
-              <div id="ot-val-err" class="err-msg hidden"></div>
-              <label class="toggle-row">
-                <input id="fm-arp" type="checkbox" checked>
-                <span>ARP Duplicate-IP Guard (refuses to apply if IP responds on eth1)</span>
-              </label>
-            </div>
-
-            <div class="btn-row" style="margin-top:14px;">
-              <button id="fm-apply-btn" class="btn primary">Apply Mode</button>
-              <button id="fm-probe-btn" class="btn accent">Probe PLC (.2) &amp; HMI (.250)</button>
-              <button id="fm-scan-btn" class="btn ghost">Find Free IPs</button>
-            </div>
-            <div id="fm-status-msg" class="action-banner hidden" aria-live="polite"></div>
-
-            <div id="fm-probe-out" class="probe-cards hidden"></div>
-            <div id="fm-scan-out" class="probe-panel hidden"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <h3>Saved Krones Profiles</h3>
-              <span class="badge gray mono">Switch: L=Travel | R=OT</span>
-            </div>
-            <div class="btn-row" style="margin-bottom:12px;">
-              <input id="fm-prof-name" type="text" class="grow" placeholder="Save current as (e.g. Filler Line 3)">
-              <button id="fm-prof-save" class="btn accent">Save</button>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Profile</th><th>Config</th><th></th></tr></thead>
-                <tbody id="fm-profiles-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- Krones NDC Line Upload & Parser -->
         <div class="card" style="margin-top:16px;">
           <div class="card-head">
             <div class="head-left">
@@ -767,14 +761,14 @@
 
             <div class="form-grid" style="margin-top:12px;">
               <div class="form-row">
-                <div class="field"><label>Profile Name</label><input id="ndc-name" type="text" maxlength="64" placeholder="Customer - Line Name"></div>
-                <div class="field"><label>Save As</label><select id="ndc-overwrite-sel"></select></div>
+                <div class="field"><label for="ndc-name">Profile Name</label><input id="ndc-name" type="text" maxlength="64" placeholder="Customer - Line Name"></div>
+                <div class="field"><label for="ndc-overwrite-sel">Save As</label><select id="ndc-overwrite-sel"></select></div>
               </div>
               <div class="form-row">
-                <div class="field"><label>Netmask</label><input id="ndc-mask" type="text" class="mono" placeholder="255.255.255.128"></div>
-                <div class="field"><label>Line Gateway</label><input id="ndc-gw" type="text" class="mono" placeholder="e.g. 10.245.16.129"></div>
+                <div class="field"><label for="ndc-mask">Netmask</label><input id="ndc-mask" type="text" class="mono" placeholder="255.255.255.128"></div>
+                <div class="field"><label for="ndc-gw">Line Gateway</label><input id="ndc-gw" type="text" class="mono" placeholder="e.g. 10.245.16.129"></div>
               </div>
-              <div class="field"><label>Extra Line Subnets (optional CIDR, space-separated)</label><input id="ndc-routes" type="text" class="mono" placeholder="e.g. 10.245.16.0/24"></div>
+              <div class="field"><label for="ndc-routes">Extra Line Subnets (optional CIDR, space-separated)</label><input id="ndc-routes" type="text" class="mono" placeholder="e.g. 10.245.16.0/24"></div>
             </div>
 
             <div style="margin-top:12px;">
@@ -831,6 +825,17 @@
             </table>
           </div>
         </div>
+        <!-- Live Interactive Mode Architecture Blueprint -->
+        <div class="card blueprint-card">
+          <div class="card-head">
+            <div class="head-left">
+              <h3>Live Mode Architecture Blueprint</h3>
+              <span id="bp-stage-badge" class="badge green">Active on Router</span>
+            </div>
+            <span id="bp-port-hint" class="badge blue mono">Port WAN (eth1) = External / OT</span>
+          </div>
+          <div id="mode-blueprint-wrap" class="unifi-canvas compact"></div>
+        </div>
       </section>
 
       <!-- TAB 4: VPN -->
@@ -852,7 +857,7 @@
 
             <div class="form-grid" style="margin-top:14px;">
               <div class="field">
-                <label>Exit Node</label>
+                <label for="ts-exit-sel">Exit Node</label>
                 <select id="ts-exit-sel"><option value="">None (Direct Internet)</option></select>
               </div>
               <div class="checks-2col">
@@ -897,13 +902,13 @@
             <input id="sdns-enabled" type="checkbox">
             <span>Auto-forward Homelab &amp; MagicDNS when Tailscale is up (paused on OT / Captive Portal)</span>
           </label>
-          <div class="form-grid">
-            <div class="field"><label>Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.example.net"></div>
-            <div class="field"><label>Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.0.50.11"></div>
-            <div class="field"><label>Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.example.net"></div>
-            <div class="field"><label>Site 2 DNS IP</label><input id="sdns-brato-dns" type="text" class="mono" placeholder="optional, e.g. 10.12.50.11"></div>
-            <div class="field"><label>MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
-            <div class="field"><label>MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
+          <div class="form-grid cols-2">
+            <div class="field"><label for="sdns-rov-domain">Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.example.net"></div>
+            <div class="field"><label for="sdns-rov-dns">Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.0.50.11"></div>
+            <div class="field"><label for="sdns-brato-domain">Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.example.net"></div>
+            <div class="field"><label for="sdns-brato-dns">Site 2 DNS IP</label><input id="sdns-brato-dns" type="text" class="mono" placeholder="optional, e.g. 10.12.50.11"></div>
+            <div class="field"><label for="sdns-ts-domain">MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
+            <div class="field"><label for="sdns-ts-dns">MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
           </div>
           <div class="btn-row" style="margin-top:12px;">
             <button id="sdns-save-btn" class="btn primary">Save &amp; Sync DNS</button>
@@ -952,8 +957,8 @@
               <button class="chip" data-tool="cloudflare.com||dns">DNS Check</button>
             </div>
             <div class="form-row">
-              <div class="field"><label>Host / IP / Domain</label><input id="tool-host" type="text" placeholder="1.1.1.1 or 192.168.0.2" class="mono"></div>
-              <div class="field" id="tool-port-wrap"><label>TCP Port</label><input id="tool-port" type="text" placeholder="102 or 5900" class="mono"></div>
+              <div class="field"><label for="tool-host">Host / IP / Domain</label><input id="tool-host" type="text" placeholder="1.1.1.1 or 192.168.0.2" class="mono"></div>
+              <div class="field" id="tool-port-wrap"><label for="tool-port">TCP Port</label><input id="tool-port" type="text" placeholder="102 or 5900" class="mono"></div>
             </div>
             <div class="btn-row" style="margin-top:12px;">
               <button id="tool-run-btn" class="btn primary">Run Diagnostic</button>
@@ -1100,7 +1105,7 @@
   </div>
 
   <!-- Toast Stack -->
-  <div id="toast-stack" class="toast-stack"></div>
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
 
   <script src="topo.js"></script>
   <script src="ndc.js"></script>

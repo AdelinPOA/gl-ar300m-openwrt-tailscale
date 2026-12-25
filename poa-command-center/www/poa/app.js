@@ -328,7 +328,10 @@ const TITLES = {
 
 window.switchTab = function(tab) {
   ACTIVE_TAB = tab;
-  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
   $('page-title').textContent = TITLES[tab][0];
   $('page-sub').textContent = TITLES[tab][1];
@@ -687,6 +690,10 @@ function renderOverviewMetrics(ov) {
   const spLabel = ov.smart_needs_action ? 'Smart Suggestion' : ('Smart: ' + (sp === 'auto' ? 'Auto' : (sp === 'suggest' ? 'Suggest' : 'Off')));
   $('top-smart-pill').textContent = spLabel;
   $('top-smart-pill').className = 'pill clickable ' + (ov.smart_needs_action ? 'amber' : (sp === 'auto' ? 'cyan' : (sp === 'suggest' ? 'blue' : 'gray')));
+  const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? (ov.last_error || '') : '';
+  $('ot-alert').classList.toggle('hidden', !otErr);
+  if ($('ot-alert-msg').textContent !== otErr) $('ot-alert-msg').textContent = otErr;
+
   const ban = $('smart-banner');
   if (ov.smart_needs_action && ov.smart_recommended) {
     $('smart-banner-title').textContent = 'Switch to ' + (MODE_NAMES[ov.smart_recommended] || ov.smart_recommended);
@@ -713,7 +720,7 @@ function renderClientsTable(q = '') {
           ? `${wifiBarsSvg(c.signal)}<span class="mono sm">${esc(c.signal)} dBm${c.rate ? ' · ' + Math.round(Number(c.rate)) + 'M' : ''}</span>`
           : `<span class="badge ${c.state === 'active' ? 'blue' : 'gray'}">Wired ${c.state === 'active' ? 'Active' : 'Idle'}</span>`;
         const traffic = isWifi && (Number(c.rx_bytes) > 0 || Number(c.tx_bytes) > 0)
-          ? `<span class="mono sm">↓${fmtBytes(c.tx_bytes)} ↑${fmtBytes(c.rx_bytes)}</span><div class="muted" style="font-size:10.5px;">${fmtUptime(c.connected_sec)}</div>`
+          ? `<div class="mono sm">↓${fmtBytes(c.tx_bytes)}</div><div class="mono sm">↑${fmtBytes(c.rx_bytes)}</div><div class="muted" style="font-size:10.5px;">${fmtUptime(c.connected_sec)}</div>`
           : `<span class="muted sm">—</span>`;
         return `<tr>
           <td><strong>${esc(c.host)}</strong><div class="muted mono" style="font-size:10.5px;">${esc(c.mac)}</div></td>
@@ -1098,6 +1105,10 @@ function updateOtFormVisibility() {
   $('l2-warn').classList.toggle('hidden', m !== 'krones_l2');
   $('ot-fields').classList.toggle('hidden', m === 'travel' || m === 'krones_l2');
   $('ot-line-fields').classList.toggle('hidden', m !== 'krones_line');
+  $('ot-none-hint').classList.toggle('hidden', m !== 'travel' && m !== 'krones_l2');
+  $('ot-none-hint').textContent = m === 'krones_l2'
+    ? 'L2 Bridge needs no IP on the router. Set a static IP on your laptop.'
+    : 'Travel Mode needs no OT settings. Pick a Krones mode above to set the technician IP.';
   updateOtPreview();
   validateOtInputs();
   renderBlueprintNow();
@@ -1125,7 +1136,7 @@ function renderKrones(fm) {
     $('fm-mask').value = fm.ot_netmask || '255.255.255.0';
     $('fm-gw').value = fm.ot_gateway || '';
     $('fm-routes').value = fm.ot_routes || '';
-    $('fm-arp').checked = fm.arp_check !== false;
+    $('fm-arp').checked = true; // skipping the IP check is a one-time choice, never remembered
     window._fmInit = true;
     window._lastActiveMode = fm.mode || 'travel';
     updateOtFormVisibility();
@@ -1136,7 +1147,7 @@ function renderKrones(fm) {
       $('fm-mask').value = fm.ot_netmask || '255.255.255.0';
       $('fm-gw').value = fm.ot_gateway || '';
       $('fm-routes').value = fm.ot_routes || '';
-      $('fm-arp').checked = fm.arp_check !== false;
+      $('fm-arp').checked = true;
       updateOtFormVisibility();
     }
     window._lastActiveMode = fm.mode || 'travel';
@@ -1148,6 +1159,7 @@ function renderKrones(fm) {
     const isLive = c.dataset.mode === ACTIVE_ROUTER_MODE;
     c.classList.toggle('selected', isSel);
     c.classList.toggle('live-active', isLive);
+    c.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     const liveTag = c.querySelector('.mode-live-tag');
     if (liveTag) liveTag.classList.toggle('hidden', !isLive);
   });
@@ -1894,7 +1906,7 @@ $('smart-banner-apply').onclick = applySmartRecommendation;
 document.querySelectorAll('.mode-card').forEach(c => {
   c.onclick = () => {
     SELECTED_MODE = c.dataset.mode;
-    document.querySelectorAll('.mode-card').forEach(x => x.classList.toggle('selected', x === c));
+    document.querySelectorAll('.mode-card').forEach(x => { x.classList.toggle('selected', x === c); x.setAttribute('aria-pressed', x === c ? 'true' : 'false'); });
     updateOtFormVisibility();
   };
 });
@@ -2759,4 +2771,7 @@ if (SID) {
 document.querySelectorAll('[data-goto]').forEach(b => { b.addEventListener('click', () => switchTab(b.dataset.goto)); });
 document.querySelectorAll('[data-tool]').forEach(b => {
   b.addEventListener('click', () => { const [h, p, m] = b.dataset.tool.split('|'); presetTool(h, p, m); });
+});
+document.querySelectorAll('.mode-card').forEach(c => {
+  c.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); } });
 });
