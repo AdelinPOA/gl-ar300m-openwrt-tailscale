@@ -137,7 +137,7 @@ return view.extend({
 					E('div', { 'class': 'cbi-value-field' }, exitSelect)
 				]),
 				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Accept Homelab Routes')),
+					E('label', { 'class': 'cbi-value-title' }, _('Accept Routes from the Tailnet')),
 					E('div', { 'class': 'cbi-value-field' }, cbAcceptRoutes)
 				]),
 				E('div', { 'class': 'cbi-value' }, [

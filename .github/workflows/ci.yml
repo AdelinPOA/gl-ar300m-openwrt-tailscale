@@ -28,6 +28,7 @@ jobs:
             files/etc/init.d/tailscale \
             files/etc/init.d/poa-split-dns \
             files/etc/init.d/poa-l2-guard \
+            files/etc/init.d/poa-uplink \
             files/etc/init.d/poa-lan-guard \
             files/usr/sbin/poa-lan-guard \
             files/lib/netifd/proto/otstatic.sh \
@@ -49,6 +50,7 @@ jobs:
           shellcheck -s bash \
             scripts/build-tailscale-slim.sh \
             scripts/build-firmware.sh \
+            scripts/make-release.sh \
             scripts/test-otstatic.sh \
             scripts/test-refactor.sh
 

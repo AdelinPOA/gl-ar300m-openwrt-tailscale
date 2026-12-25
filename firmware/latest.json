@@ -1,0 +1,14 @@
+{
+  "version": "4.0.0",
+  "file": "openwrt-25.12.7-gl-ar300m-nor-ultimate-tailscale-sysupgrade.bin",
+  "sha256": "5795145b346429cdb0628822300e8f09e54ec5f3d76064331d481ad8756f62ef",
+  "size": 12910906,
+  "notes": [
+    "The router's own Wi-Fi stays on when the saved Wi-Fi is out of range or refuses the password",
+    "Remembers networks and joins them by itself",
+    "First setup from a phone: passwords, Wi-Fi name, country",
+    "Plain status on the first page, with a button for hotel sign-in pages",
+    "Updates, backup and support report from the browser",
+    "Share line profiles with colleagues as a file"
+  ]
+}

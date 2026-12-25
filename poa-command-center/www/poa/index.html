@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
   <meta name="theme-color" content="#060911">
-  <title>POA-WRT v3 • Command Center</title>
+  <title>POA-WRT • Command Center</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233b82f6'/%3E%3Cpath d='M16 6L6 11l10 5 10-5-10-5zM6 21l10 5 10-5M6 16l10 5 10-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -20,11 +20,43 @@
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
         <div>
-          <div class="brand-badge">POA-WRT v3 • OPENWRT 25.12</div>
+          <div class="brand-badge">POA-WRT • GL-AR300M</div>
           <h1>Command Center</h1>
         </div>
       </div>
       <p class="muted sm" style="margin-bottom:22px;">Field Engineer, RF Turbo &amp; Tailscale Network Console</p>
+      <form id="setup-form" class="hidden" novalidate>
+        <p class="sm" style="margin-bottom:14px;">New router. Choose your passwords and it is ready to use.</p>
+        <div class="field">
+          <label for="setup-pass">Router password (to open this page)</label>
+          <div class="input-with-btn">
+            <input id="setup-pass" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters">
+            <button type="button" id="setup-pass-eye" class="eye-btn" aria-label="Show or hide the router password">👁</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="setup-ssid">Wi-Fi name</label>
+          <input id="setup-ssid" type="text" maxlength="32" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="setup-key">Wi-Fi password</label>
+          <div class="input-with-btn">
+            <input id="setup-key" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="At least 8 characters">
+            <button type="button" id="setup-key-eye" class="eye-btn" aria-label="Show or hide the Wi-Fi password">👁</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="setup-country">Country you are in (sets the legal Wi-Fi power)</label>
+          <select id="setup-country"></select>
+        </div>
+        <button id="setup-btn" type="submit" class="btn primary full lg">Finish setup</button>
+        <div id="setup-err" class="err-msg" role="alert"></div>
+      </form>
+      <div id="setup-done" class="hidden" role="status">
+        <p><strong>Setup finished.</strong></p>
+        <p id="setup-done-msg" class="sm" style="margin:8px 0 14px;"></p>
+        <button id="setup-login-btn" type="button" class="btn primary full lg">Sign in</button>
+      </div>
       <form id="login-form" novalidate>
         <div class="field">
           <label for="login-user">Username</label>
@@ -85,7 +117,7 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
         <div class="brand-text">
-          <div class="logo-title">POA-WRT <span class="ver-tag">v3</span></div>
+          <div class="logo-title">POA-WRT <span id="side-ver" class="ver-tag">v4</span></div>
           <div id="side-model" class="logo-sub mono">192.168.8.1</div>
         </div>
         <span id="live-dot" class="pulse-dot green" title="Live telemetry active"></span>
@@ -186,6 +218,19 @@
           </div>
         </div>
 
+        <!-- What is going on, in plain words -->
+        <div id="home-card" class="card home-card">
+          <span id="home-dot" class="home-dot gray"></span>
+          <div class="home-txt">
+            <h3 id="home-title">Checking the connection...</h3>
+            <p id="home-msg" class="muted sm"></p>
+          </div>
+          <div class="btn-row">
+            <button id="home-btn" class="btn primary hidden"></button>
+            <button id="home-btn2" class="btn ghost hidden"></button>
+          </div>
+        </div>
+
         <!-- Dynamic UniFi-Style SVG Topology Hero -->
         <div class="card hero-card">
           <div class="card-head">
@@ -223,7 +268,7 @@
           <div class="card kpi" id="kpi-rf-card">
             <div class="kpi-top">
               <span class="kpi-label">Wi-Fi RF &amp; Range</span>
-              <span id="kpi-rf-badge" class="badge green mono">TH</span>
+              <span id="kpi-rf-badge" class="badge green mono">—</span>
             </div>
             <div id="kpi-rf-val" class="kpi-val mono">— dBm</div>
             <div class="kpi-sub-row">
@@ -408,7 +453,7 @@
               <div class="rep-stat"><span class="rf-m-label">Channel &amp; Rate</span><strong id="rep-st-rate" class="mono">—</strong></div>
               <div class="rep-stat"><span class="rf-m-label">Security &amp; Uptime</span><strong id="rep-st-sec" class="mono">—</strong></div>
             </div>
-            <p id="rep-info" class="muted sm" style="margin-bottom:14px;">Repeater off — POA-WRT has 100% Wi-Fi airtime</p>
+            <p id="rep-info" class="muted sm" style="margin-bottom:14px;">Not connected to another Wi-Fi. Scan and pick one; it is remembered for next time.</p>
 
             <div id="rep-progress-box" class="rep-progress hidden" aria-live="polite">
               <div class="rep-prog-head">
@@ -444,6 +489,7 @@
               <button id="rep-disc-btn" class="btn danger ghost">Disconnect</button>
             </div>
 
+            <div id="rep-saved" class="saved-nets hidden"></div>
             <div id="rep-scan-results" class="table-wrap" style="margin-top:14px;"></div>
 
             <div class="divider"></div>
@@ -550,15 +596,6 @@
                 <div class="field">
                   <label for="ap-country">Regulatory Country</label>
                   <select id="ap-country">
-                    <option value="RO">RO — Romania (ETSI 20 dBm)</option>
-                    <option value="DE">DE — Germany (ETSI 20 dBm)</option>
-                    <option value="TH">TH — Thailand (20 dBm)</option>
-                    <option value="GB">GB — United Kingdom (20 dBm)</option>
-                    <option value="US">US — United States (30 dBm Ch 1–11)</option>
-                    <option value="AU">AU — Australia (36 dBm Ch 1–13)</option>
-                    <option value="JP">JP — Japan (20 dBm Ch 1–14)</option>
-                    <option value="00">00 — World Default (20 dBm)</option>
-                    <option value="PA">⚡ PA — Panama (TURBO 36 dBm Ch 1–13)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -683,6 +720,8 @@
             <div class="btn-row" style="margin-bottom:12px;">
               <input id="fm-prof-name" type="text" class="grow" placeholder="Save current as (e.g. Filler Line 3)">
               <button id="fm-prof-save" class="btn accent">Save</button>
+              <button id="prof-import-btn" class="btn ghost" title="Load a profile file from a colleague">Import</button>
+              <input id="prof-import-file" type="file" accept=".json,application/json" class="hidden" aria-label="Line profile file">
             </div>
             <div class="table-wrap">
               <table>
@@ -869,7 +908,7 @@
                 <select id="ts-exit-sel"><option value="">None (Direct Internet)</option></select>
               </div>
               <div class="checks-2col">
-                <label class="toggle-row"><input id="ts-routes" type="checkbox"><span>Accept Homelab Routes</span></label>
+                <label class="toggle-row"><input id="ts-routes" type="checkbox"><span>Accept Routes from the Tailnet</span></label>
                 <label class="toggle-row"><input id="ts-ssh" type="checkbox"><span>Tailscale SSH</span></label>
                 <label class="toggle-row"><input id="ts-adv-exit" type="checkbox"><span>Advertise Exit Node</span></label>
                 <label class="toggle-row"><input id="ts-dns" type="checkbox"><span>Accept Tailscale DNS</span></label>
@@ -888,11 +927,11 @@
               <h3>Kernel WireGuard</h3>
               <span id="wg-badge" class="badge blue">Standby</span>
             </div>
-            <p class="muted sm" style="margin-bottom:12px;">Break-glass backup to MikroTik <code>WG-Mikrotik-Rov</code> (<code>10.0.0.x</code> · UDP <code>13231</code> · MTU <code>1420</code>). Keys live only on this router and persist via <code>keep.d</code>.</p>
+            <p class="muted sm" style="margin-bottom:12px;">Optional second way home if Tailscale is down. Add your WireGuard peer in LuCI; the keys stay on this router and survive updates.</p>
             <div class="kv-list" style="margin-bottom:14px;">
               <div><span class="muted">Firewall Zone / MSS</span><code id="wg-zone">—</code></div>
               <div><span class="muted">Active Interfaces</span><code id="wg-list">none</code></div>
-              <div><span class="muted">Break-Glass Peer</span><span id="wg-peer" class="mono sm">—</span></div>
+              <div><span class="muted">Peer</span><span id="wg-peer" class="mono sm">—</span></div>
               <div><span class="muted">Last Handshake / Traffic</span><span id="wg-hs" class="mono sm">—</span></div>
               <div><span class="muted">Tunnel Traffic (TS)</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
             </div>
@@ -902,23 +941,21 @@
 
         <div class="card">
           <div class="card-head">
-            <h3>Dynamic Split-DNS &amp; MagicDNS</h3>
+            <h3>Names of remote networks (Split-DNS)</h3>
             <span id="sdns-badge" class="badge gray">—</span>
           </div>
           <div id="sdns-summary" class="mono sm muted" style="margin-bottom:10px;">—</div>
           <label class="toggle-row" style="margin-bottom:12px;">
             <input id="sdns-enabled" type="checkbox">
-            <span>Auto-forward Homelab &amp; MagicDNS when Tailscale is up (paused on OT / Captive Portal)</span>
+            <span>Use these DNS servers while Tailscale is up (paused on a line or a sign-in page)</span>
           </label>
           <div class="form-grid cols-2">
-            <div class="field"><label for="sdns-rov-domain">Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.example.net"></div>
-            <div class="field"><label for="sdns-rov-dns">Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.0.50.11"></div>
-            <div class="field"><label for="sdns-brato-domain">Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.example.net"></div>
-            <div class="field"><label for="sdns-brato-dns">Site 2 DNS IP</label><input id="sdns-brato-dns" type="text" class="mono" placeholder="optional, e.g. 10.12.50.11"></div>
-            <div class="field"><label for="sdns-ts-domain">MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
+            <div class="field"><label for="sdns-ts-domain">Tailnet name (filled in by itself)</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
             <div class="field"><label for="sdns-ts-dns">MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
           </div>
+          <div id="sdns-sites" class="form-grid" style="margin-top:12px;"></div>
           <div class="btn-row" style="margin-top:12px;">
+            <button id="sdns-add-btn" class="btn ghost">Add a domain</button>
             <button id="sdns-save-btn" class="btn primary">Save &amp; Sync DNS</button>
           </div>
           <div id="sdns-msg" class="action-banner hidden" aria-live="polite"></div>
@@ -988,8 +1025,32 @@
             <div class="btn-col">
               <a href="/cgi-bin/luci/admin/system/admin/password" target="_blank" class="btn ghost full">Change Root Password ↗</a>
               <a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost full">Manage SSH Authorized Keys ↗</a>
-              <a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost full">Backup Config / Sysupgrade ↗</a>
+              <a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost full">Restore backup / flash a file ↗</a>
               <button id="sys-reboot-btn" class="btn danger full">Reboot Router</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <h3>Updates</h3>
+              <span id="upd-badge" class="badge gray mono">—</span>
+            </div>
+            <p class="muted sm" style="margin-bottom:12px;">Checks the project's download page. Your settings, networks and line profiles are kept.</p>
+            <div class="btn-row">
+              <button id="upd-check-btn" class="btn primary">Check for updates</button>
+              <button id="upd-install-btn" class="btn accent hidden">Install</button>
+            </div>
+            <ul id="upd-notes" class="upd-notes sm hidden"></ul>
+            <div id="upd-msg" class="action-banner hidden" aria-live="polite"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Backup &amp; Support</h3></div>
+            <p class="muted sm" style="margin-bottom:12px;">The backup contains your passwords: keep it private. The support report has passwords, keys and customer names removed.</p>
+            <div class="btn-col">
+              <button id="bak-btn" class="btn ghost full">Download backup</button>
+              <button id="rpt-btn" class="btn ghost full">Download support report</button>
             </div>
           </div>
         </div>
@@ -1053,7 +1114,7 @@
         <div class="tspec-row"><span>Regulatory Domain</span><strong class="mono turbo-txt">PA (Panama — 36 dBm cap, Ch 1–13)</strong></div>
         <div class="tspec-row"><span>TX Power Limit</span><strong class="mono">Unlocked → Max Hardware PA Output</strong></div>
         <div class="tspec-row"><span>Long-Range Sensitivity</span><strong class="mono">cell_density=0 + legacy rates ON</strong></div>
-        <div class="tspec-row"><span>Rollback Saved</span><strong id="turbo-modal-prev" class="mono">Restores TH on disable</strong></div>
+        <div class="tspec-row"><span>Rollback Saved</span><strong id="turbo-modal-prev" class="mono">—</strong></div>
       </div>
 
       <div class="field" style="margin:12px 0;">
@@ -1130,5 +1191,7 @@
   <script src="topo.js"></script>
   <script src="ndc.js"></script>
   <script src="app.js"></script>
+  <script src="home.js"></script>
+  <script src="setup.js"></script>
 </body>
 </html>

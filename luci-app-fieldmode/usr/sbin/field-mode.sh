@@ -561,6 +561,8 @@ apply_mode() {
 
 	local lan_ip lan_mask
 	lan_ip=$(uci -q get network.lan.ipaddr || echo "192.168.8.1")
+	# Newer configurations store "address/prefix", possibly several
+	lan_ip="${lan_ip%% *}"; lan_ip="${lan_ip%%/*}"
 	lan_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
 
 	# Validate all user/profile parameters BEFORE announcing transition or touching UCI

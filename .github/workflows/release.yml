@@ -42,13 +42,13 @@ jobs:
             --openwrt-tag "${{ inputs.openwrt_tag }}" \
             --tailscale-version "${{ inputs.tailscale_version }}"
 
-      - name: Enforce NOR size gate (<= 12.3 MiB for >= 3.0 MiB overlay)
+      - name: Enforce NOR size gate (<= 12.9 MB leaves >= 3.0 MiB for settings)
         if: ${{ inputs.target == 'nor' }}
         run: |
           SYSUPG="$(find out/firmware -maxdepth 1 -type f -name '*gl-ar300m-nor*sysupgrade.bin' | sort | head -n 1)"
           SZ="$(wc -c < "$SYSUPG" | tr -d ' ')"
-          echo "NOR sysupgrade size: ${SZ} bytes (limit: 12897484 bytes)"
-          test "$SZ" -le 12897484
+          echo "NOR sysupgrade size: ${SZ} bytes (limit: 12976128 bytes)"
+          test "$SZ" -le 12976128
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

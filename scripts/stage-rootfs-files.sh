@@ -74,6 +74,10 @@ fi
 
 count="$(wc -l < "$SEEN_FILE" | tr -d ' ')"
 
+# Version shown in the UI and used by the update check
+cp "${REPO_ROOT}/VERSION" "${DEST}/etc/poa-version"
+chmod 0644 "${DEST}/etc/poa-version"
+
 # Normalize file modes inside staged rootfs
 for d in etc/init.d etc/uci-defaults etc/rc.button lib/netifd/proto usr/sbin usr/libexec/rpcd; do
 	if [ -d "${DEST}/${d}" ]; then
@@ -116,8 +120,11 @@ done
 # Verify all native ucode rpcd modules and shared poa.rpc module exist
 for ucmod in \
 	usr/share/ucode/poa/rpc.uc \
+	usr/share/ucode/poa/uplink.uc \
+	usr/share/ucode/poa/report.uc \
 	usr/share/rpcd/ucode/luci.poaui \
 	usr/share/rpcd/ucode/luci.poaui-diag \
+	usr/share/rpcd/ucode/luci.poaui-sys \
 	usr/share/rpcd/ucode/luci.fieldmode \
 	usr/share/rpcd/ucode/luci.repeater \
 	usr/share/rpcd/ucode/luci.tailscale; do
@@ -127,8 +134,10 @@ for ucmod in \
 	fi
 done
 
-# Verify Split-DNS boot init and WireGuard MSS nftables drop-ins exist
+# Verify the boot services and nftables files exist
 for req in \
+	etc/init.d/poa-uplink \
+	usr/sbin/poa-uplinkd \
 	etc/init.d/poa-split-dns \
 	etc/init.d/poa-l2-guard \
 	etc/init.d/poa-lan-guard \
@@ -139,7 +148,7 @@ for req in \
 	usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft \
 	usr/share/nftables.d/chain-post/mangle_postrouting/90-wireguard-mss.nft; do
 	if [ ! -f "${DEST}/${req}" ]; then
-		echo "ERROR: Missing required homelab integration file: ${req}" >&2
+		echo "ERROR: Missing required file: ${req}" >&2
 		exit 1
 	fi
 done

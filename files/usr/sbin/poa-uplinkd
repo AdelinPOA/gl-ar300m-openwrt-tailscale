@@ -1,0 +1,327 @@
+#!/usr/bin/ucode
+// Keeps the router reachable and online while travelling:
+//  - brings the router's own Wi-Fi back when the uplink Wi-Fi is gone or refuses the password
+//  - remembers networks that worked and rejoins them when they are in range
+//  - finds the hotel sign-in page and lets its address through dnsmasq
+//  - switches the setup Wi-Fi off if nobody finishes the first setup
+// Decisions live in /usr/share/ucode/poa/uplink.uc.
+'use strict';
+
+import { readfile, writefile, access, unlink, rename, mkdir, glob } from 'fs';
+import { cursor } from 'uci';
+import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_NOTICE } from 'log';
+import * as nl80211 from 'nl80211';
+import * as uloop from 'uloop';
+import * as rpc from 'poa.rpc';
+import * as up from 'poa.uplink';
+
+const STA = 'phy0-sta0';
+const AP = 'phy0-ap0';
+const STATE_FILE = '/tmp/run/poa-uplink.json';
+const KICK_FILE = '/tmp/run/poa-uplink.kick';
+const SETUP_FLAG = '/tmp/poa-setup.json';
+const SETUP_WIFI_SEC = 900;
+const TICK_MS = 5000;
+
+openlog('poa-uplink', LOG_PID, LOG_DAEMON);
+uloop.init();
+
+function now() { return clock(true)[0]; }
+function note(msg) { syslog(LOG_NOTICE, msg); }
+
+const st = up.newState(now());
+let captive = { url: '', active: false, busy: false, tried: 0 };
+let savedId = '';
+let scanning = false;
+let lastJson = '';
+let kicked = 0;
+
+function wpa(command) {
+	const r = rpc.ubCall(`wpa_supplicant.${STA}`, 'control', { command: command });
+	return type(r?.result) == 'string' ? r.result : null;
+}
+
+function wpaState() {
+	const m = match(wpa('STATUS') || '', /(^|\n)wpa_state=([A-Z0-9_]+)/);
+	return m ? m[2] : '';
+}
+
+function netId(n) { return `${n.ssid}\n${n.encryption}\n${n.key}`; }
+
+function currentNet(u) {
+	if (u.get('wireless', 'rep_sta') != 'wifi-iface') return null;
+	return {
+		ssid: u.get('wireless', 'rep_sta', 'ssid') || '',
+		encryption: u.get('wireless', 'rep_sta', 'encryption') || 'none',
+		key: u.get('wireless', 'rep_sta', 'key') || '',
+		macaddr: u.get('wireless', 'rep_sta', 'macaddr') || '',
+		enabled: u.get('wireless', 'rep_sta', 'disabled') != '1' && u.get('wireless', 'radio0', 'disabled') != '1'
+	};
+}
+
+function knownNets(u) {
+	const list = [];
+	u.foreach('uplinks', 'network', function(s) {
+		if (s.ssid) push(list, {
+			id: s['.name'], ssid: s.ssid, encryption: s.encryption || 'none',
+			key: s.key || '', macaddr: s.macaddr || ''
+		});
+	});
+	return list;
+}
+
+function openUci() {
+	const u = cursor();
+	u.load('wireless');
+	if (access('/etc/config/uplinks')) u.load('uplinks');
+	return u;
+}
+
+// Only networks that gave us an address are remembered, so a typo never gets saved
+function remember(net) {
+	const u = openUci();
+	const list = knownNets(u);
+	for (let n in list) {
+		if (n.ssid != net.ssid) continue;
+		if (netId(n) == netId(net) && n.macaddr == net.macaddr) return;
+		u.delete('uplinks', n.id);
+	}
+	if (!access('/etc/config/uplinks')) {
+		writefile('/etc/config/uplinks', '');
+		system([ 'chmod', '600', '/etc/config/uplinks' ]);
+		u.load('uplinks');
+	}
+	for (let i = 0; i <= length(list) - up.MAX_KNOWN; i++) u.delete('uplinks', list[i].id);
+	let id = `n${time()}`;
+	while (u.get('uplinks', id)) id += '_';
+	u.set('uplinks', id, 'network');
+	u.set('uplinks', id, 'ssid', net.ssid);
+	u.set('uplinks', id, 'encryption', net.encryption);
+	if (net.key) u.set('uplinks', id, 'key', net.key);
+	if (net.macaddr) u.set('uplinks', id, 'macaddr', net.macaddr);
+	u.commit('uplinks');
+	note(`Saved the network '${net.ssid}'`);
+}
+
+function apClients() {
+	try {
+		return length(nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, nl80211.const.NLM_F_DUMP, { dev: AP }) || []);
+	} catch (e) {
+		return 0;
+	}
+}
+
+function apIsUp() { return rpc.rf(`/sys/class/net/${AP}/carrier`, '0') == '1'; }
+
+// Park the uplink at runtime only: nothing is written to flash
+function rescue() {
+	wpa('DISABLE_NETWORK all');
+	// With no network left to look for, wpa_supplicant goes INACTIVE and hostapd starts the access point
+	wpa('REASSOCIATE');
+	note(`Uplink '${st.target}' ${st.reason == 'refused' ? 'refused the connection' : 'is not reachable'}; the router's own Wi-Fi stays on`);
+	uloop.timer(6000, function() {
+		if (st.phase != 'rescue' || apIsUp()) return;
+		rpc.ubCall('hostapd', 'apsta_state', { phy: 'phy0', up: true });
+	});
+}
+
+function join(net, current) {
+	note(`Joining the saved network '${net.ssid}'`);
+	if (current && net.ssid == current.ssid) {
+		wpa('ENABLE_NETWORK all');
+		wpa('REASSOCIATE');
+		return;
+	}
+	const u = openUci();
+	for (let o in [ 'bssid', 'key', 'macaddr' ]) u.delete('wireless', 'rep_sta', o);
+	u.set('wireless', 'rep_sta', 'ssid', net.ssid);
+	u.set('wireless', 'rep_sta', 'encryption', net.encryption);
+	if (net.key) u.set('wireless', 'rep_sta', 'key', net.key);
+	if (net.macaddr) u.set('wireless', 'rep_sta', 'macaddr', net.macaddr);
+	u.set('wireless', 'rep_sta', 'disabled', '0');
+	u.set('wireless', 'radio0', 'channel', 'auto');
+	u.commit('wireless');
+	st.cfg_id = netId(net);
+	system([ 'wifi', 'reload' ], 20000);
+}
+
+function scan() {
+	if (scanning) return;
+	scanning = true;
+	const task = uloop.task(
+		function() {
+			const r = rpc.ubCall('iwinfo', 'scan', { device: AP });
+			return type(r?.results) == 'array' ? r.results : [];
+		},
+		function(results) {
+			scanning = false;
+			if (st.phase != 'rescue') return;
+			const u = openUci();
+			const cur = currentNet(u);
+			const net = up.choose(st, knownNets(u), cur, results, apClients(), now());
+			if (net) join(net, cur);
+		}
+	);
+	if (!task) scanning = false;
+}
+
+// --- Captive portal -------------------------------------------------------
+
+function httpGet(ip, host, path) {
+	const sock = require('socket');
+	const s = sock.connect(ip, 80, { socktype: sock.SOCK_STREAM }, 4000);
+	if (!s) return '';
+	s.send(`GET ${path} HTTP/1.0\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+	let raw = '';
+	const end = now() + 6;
+	while (now() < end && length(raw) < 8192) {
+		const ev = sock.poll(2000, [ s, sock.POLLIN ]);
+		if (!ev || !ev[0] || !ev[0][1]) break;
+		const chunk = s.recv(2048);
+		if (!length(chunk)) break;
+		raw += chunk;
+	}
+	s.close();
+	return raw;
+}
+
+function dnsmasqConf() {
+	const dirs = glob('/tmp/dnsmasq*.d');
+	return length(dirs) ? `${dirs[0]}/poa-captive.conf` : '';
+}
+
+function allowPortal(url) {
+	const path = dnsmasqConf();
+	if (!path) return;
+	const text = url === null ? '' : join('', map(up.portalDomains(url), (d) => `rebind-domain-ok=/${d}/\n`));
+	if ((readfile(path) || '') == text) return;
+	if (text) writefile(path, text);
+	else unlink(path);
+	system([ '/etc/init.d/dnsmasq', 'restart' ], 15000);
+}
+
+function watchPortal(guard) {
+	const on = !!guard?.captive_portal && (guard?.mode ?? 'travel') == 'travel';
+	if (!on) {
+		if (captive.active) {
+			note('The sign-in page is gone; you are online');
+			allowPortal(null);
+		}
+		captive = { url: '', active: false, busy: captive.busy, tried: 0 };
+		return;
+	}
+	if (!captive.active) {
+		captive.active = true;
+		allowPortal('');
+		note('This network wants you to sign in on a web page first');
+	}
+	if (captive.url || captive.busy || captive.tried >= 5) return;
+	captive.busy = true;
+	captive.tried++;
+	const task = uloop.task(
+		function() {
+			// Same address the guard probes; portals intercept any plain HTTP request
+			for (let t in [ [ '1.1.1.1', '1.1.1.1', '/' ], [ 'connectivitycheck.gstatic.com', 'connectivitycheck.gstatic.com', '/generate_204' ] ]) {
+				let url = '';
+				try { url = up.portalUrl(httpGet(t[0], t[1], t[2])); } catch (e) {}
+				if (url && index(url, 'https://1.1.1.1') != 0) return url;
+			}
+			return '';
+		},
+		function(url) {
+			captive.busy = false;
+			if (!url || !captive.active) return;
+			captive.url = url;
+			allowPortal(url);
+		}
+	);
+	if (!task) captive.busy = false;
+}
+
+// --- Main loop ------------------------------------------------------------
+
+function publish(current) {
+	const t = now();
+	const out = {
+		phase: st.phase,
+		ssid: st.target,
+		reason: st.reason,
+		next_scan_in: st.phase == 'rescue' && st.next_scan > t ? st.next_scan - t : 0,
+		portal_url: captive.url
+	};
+	// next_scan_in changes every tick; only rewrite the file when something else changed
+	const key = sprintf('%J', [ out.phase, out.ssid, out.reason, st.next_scan, out.portal_url ]);
+	if (key == lastJson) return;
+	lastJson = key;
+	out.next_scan_at = time() + out.next_scan_in;
+	if (!access('/tmp/run')) mkdir('/tmp/run', 0755);
+	writefile(`${STATE_FILE}.tmp`, sprintf('%J\n', out));
+	rename(`${STATE_FILE}.tmp`, STATE_FILE);
+}
+
+let setupWifiOff = false;
+function watchSetup() {
+	if (setupWifiOff || !access(SETUP_FLAG)) return;
+	if (int(split(rpc.rf('/proc/uptime', '0'), '.')[0]) < SETUP_WIFI_SEC) return;
+	setupWifiOff = true;
+	note('First setup was not finished; the setup Wi-Fi is off until the next restart');
+	rpc.ubCall('network.wireless', 'down', {});
+}
+
+function tick() {
+	const guard = rpc.readGuardState().state || {};
+	const u = openUci();
+	const cur = currentNet(u);
+	const id = cur ? netId(cur) : '';
+	const state = cur?.enabled ? wpaState() : '';
+	const ot = (guard.mode ?? 'travel') != 'travel';
+	const searching = cur?.enabled && state && state != 'COMPLETED';
+
+	// Somebody pressed Connect: forget old failures and search again, even with unchanged settings
+	if (access(KICK_FILE)) {
+		unlink(KICK_FILE);
+		st.cfg_id = '';
+		lastJson = '';
+		kicked = now();
+	}
+	// New settings arrive with a wifi reload. With unchanged ones nothing reloads and the uplink is
+	// still parked; waking it any earlier would try the old password again.
+	if (kicked && now() - kicked >= 8) {
+		kicked = 0;
+		if (state == 'INACTIVE') {
+			wpa('ENABLE_NETWORK all');
+			wpa('REASSOCIATE');
+		}
+	}
+
+	const act = up.step(st, {
+		enabled: !!cur?.enabled && length(cur.ssid) > 0,
+		hold: !!guard.transition_in_progress,
+		cfg_id: id,
+		ssid: cur?.ssid ?? '',
+		wpa_state: state,
+		temp_disabled: searching && index(wpa('LIST_NETWORKS') || '', 'TEMP-DISABLED') >= 0,
+		verified: length(filter(knownNets(u), (n) => netId(n) == id)) > 0,
+		// Never interrupt somebody working on a line over the router's Wi-Fi
+		quiet: ot && apClients() > 0
+	}, now());
+
+	if (act == 'rescue') rescue();
+	else if (act == 'scan') scan();
+
+	if (st.phase == 'ok' && savedId != id) {
+		const wwan = rpc.ubCall('network.interface.trm_wwan', 'status', {});
+		if (wwan?.['ipv4-address']?.[0]) {
+			remember(cur);
+			savedId = id;
+		}
+	}
+
+	watchPortal(guard);
+	watchSetup();
+	publish(cur);
+	uloop.timer(TICK_MS, tick);
+}
+
+uloop.timer(3000, tick);
+uloop.run();
