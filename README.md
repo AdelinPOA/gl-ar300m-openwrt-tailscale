@@ -6,7 +6,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
 
 ## Highlights
 
-- **OpenWrt 25.12.7 / Linux 6.12.112** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.19 MiB` NOR image, `3.1 MiB` free `/overlay`).
+- **OpenWrt 25.12.7 / Linux 6.12.122** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.31 MiB` NOR image, `3.0 MiB` free `/overlay`).
 - **Tier 1 Flash Cleanup (~0.68 MiB saved, zero feature loss):**
   - `curl`/`libcurl4`/`libnghttp2-14` replaced by `ucode-mod-socket` (with `CONFIG_PACKAGE_ca-bundle=y` explicitly pinned for Tailscale's `ts_omit_bakedroots` and `zlib` retained for `apk-mbedtls`).
   - Untracked Argon overlay replaced by tracked **Bootstrap** for Classic LuCI (`/cgi-bin/luci/`).

@@ -147,10 +147,10 @@
 
 ---
 
-## Phase 9 — Audit 2026-12-25 (fixed in code on `fix/audit-2026-12-25`; router not flashed yet)
+## Phase 9 — Audit 2026-12-25 (fixed; router runs 25.12.7 since 2026-12-25, release v3.2.0)
 
 ### P0
-- [ ] `[P0]` Upgrade to OpenWrt `v25.12.7`: live `uhttpd 2026.08.24~373145f7` is affected by GHSA-788h-w5m4-j5xv (unauthenticated `/ubus` `list` heap corruption, root RCE). Bump the tag in `build-firmware.sh`, `release.yml`, README; replace the v3.1.0 release.
+- [x] `[P0]` Upgrade to OpenWrt `v25.12.7`: live `uhttpd 2026.08.24~373145f7` is affected by GHSA-788h-w5m4-j5xv (unauthenticated `/ubus` `list` heap corruption, root RCE). Bump the tag in `build-firmware.sh`, `release.yml`, README; replace the v3.1.0 release.
 - [x] `[P0]` `build-firmware.sh`: an existing `/build/openwrt/.git` is reused without checking out `OPENWRT_TAG`, and an existing `out/tailscale.combined` is reused whatever `--tailscale-version` says. Verify both, or fail.
 - [x] `[P0]` `field-mode.sh` `check_arp_conflict`: fails open when `arping` errors (rc=2) or is missing. Only rc=0 may mean "free". Same for `arp_alive` in `smart-mode.sh`.
 - [x] `[P0]` `check_arp_conflict` skips the check with no carrier, and nothing re-checks on link-up. Hold the OT IP until DAD passes after link-up.
@@ -168,7 +168,7 @@
 - [x] `[P1]` Commit the 14 modified files + `ndc.js`: the router already runs them, but they are in no commit or release.
 
 ### P2
-- [ ] `[P2]` Tailscale `CorpDNS=true` rewrites `/etc/resolv.conf` in flash; set `--accept-dns=false` (split-DNS already covers dnsmasq clients).
+- [x] `[P2]` Tailscale `CorpDNS=true` rewrites `/etc/resolv.conf` in flash; set `--accept-dns=false` (split-DNS already covers dnsmasq clients).
 - [x] `[P2]` `ar300m-guard` captive check runs only if TCP 443 and 53 both fail; portals that accept any TCP look online.
 - [x] `[P2]` `/poa/` has no CSP or frame protection.
 - [x] `[P2]` `withControlLock` in `save_profile`/`delete_profile` can block `rpcd` for up to 10 s.
@@ -180,7 +180,8 @@
 ### Notes on the fixes
 - `switch_pos` still reads `unknown` until the switch is moved: the button driver only reports changes. The saved `manual_override` covers the reboot case.
 - L2 mode entered with the cable out: the router's LAN IP is not checked when the cable is plugged in later (only OT NAT modes re-check).
-- The live router keeps `poaui.smart.policy='auto'` after an upgrade; change it to Suggest in the UI.
+- Live router: Smart Mode set to `suggest`, Tailscale `--accept-dns=false`.
+- [ ] Test on real OT hardware: `otstatic` with a cable, a real IP conflict, and L2 mode. So far only tested in a container.
 - Git history still contains the old homelab domains and DNS IP.
 - `scripts/test-otstatic.sh` runs the OT address handler on a real netifd (needs Docker `--privileged`).
 
