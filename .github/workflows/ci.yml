@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Ensure verification tools are installed
         run: |
@@ -27,6 +27,8 @@ jobs:
           shellcheck -s sh \
             files/etc/init.d/tailscale \
             files/etc/init.d/poa-split-dns \
+            files/etc/init.d/poa-l2-guard \
+            files/lib/netifd/proto/otstatic.sh \
             files/etc/uci-defaults/99-ar300m-ultimate \
             files/usr/lib/poa/control.sh \
             package/ar300m-guard/files/ar300m-guard.init \

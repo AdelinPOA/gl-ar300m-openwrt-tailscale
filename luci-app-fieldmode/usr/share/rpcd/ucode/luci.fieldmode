@@ -2,6 +2,7 @@
 // Zero shell interpolation: native uci/rtnl/ubus + parameterized argv arrays via uloop.task.
 'use strict';
 
+import { readfile, writefile, mkdir, rename, unlink, access } from 'fs';
 import { cursor } from 'uci';
 import * as rtnl from 'rtnl';
 import * as rpc from 'poa.rpc';
@@ -9,6 +10,139 @@ import * as rpc from 'poa.rpc';
 const jobs = rpc.createJobManager('fm');
 
 const VALID_MODES = [ 'travel', 'krones_line', 'krones_machine', 'krones_l2' ];
+const VALID_ROLES = [ 'switch', 'router', 'plc', 'hmi', 'ipc', 'drive', 'energy', 'oem', 'device' ];
+
+function linesDir() {
+	return getenv('POA_LINES_DIR') || '/etc/poa/lines';
+}
+
+function ensureLinesDir() {
+	const dir = linesDir();
+	if (access(dir)) return true;
+	const parts = split(dir, '/');
+	let cur = '';
+	for (let p in parts) {
+		if (!p) continue;
+		cur += '/' + p;
+		if (!access(cur)) {
+			try { mkdir(cur, 0755); } catch (e) {}
+		}
+	}
+	return !!access(dir);
+}
+
+function sanitizeText(s, maxLen) {
+	if (s == null) return '';
+	let out = '';
+	const str = `${s}`;
+	for (let i = 0; i < length(str); i++) {
+		const c = ord(str, i);
+		if (c == 0x0a || c == 0x0d || c == 0x09) out += ' ';
+		else if (c >= 0x20 && c != 0x7f) out += substr(str, i, 1);
+	}
+	out = trim(replace(out, /\s+/g, ' '));
+	if (maxLen > 0 && length(out) > maxLen) out = substr(out, 0, maxLen);
+	return out;
+}
+
+function parseUniqueIpv4List(raw, maxItems, otIp, otMask, otGw, requireSameSubnet, forbidGw) {
+	const res = [];
+	const seen = {};
+	const text = trim(`${raw ?? ''}`);
+	if (!text) return { ok: true, list: res };
+	const parts = split(text, /[ \t\r\n,;]+/);
+	for (let ip in parts) {
+		if (!ip) continue;
+		if (!rpc.validIpv4(ip)) {
+			return { ok: false, error: `Invalid IPv4 address '${ip}'` };
+		}
+		if (otMask && !rpc.validHostInSubnet(ip, otMask)) {
+			return { ok: false, error: `IP '${ip}' is not a valid host address inside ${otMask}` };
+		}
+		if (requireSameSubnet && otIp && otMask && !rpc.sameSubnet(ip, otIp, otMask)) {
+			return { ok: false, error: `IP '${ip}' is outside subnet ${otIp}/${otMask}` };
+		}
+		if (forbidGw && otGw && ip == otGw) {
+			return { ok: false, error: `Technician IP '${ip}' cannot equal Line Gateway '${otGw}'` };
+		}
+		if (seen[ip]) continue;
+		seen[ip] = true;
+		if (length(res) >= maxItems) break;
+		push(res, ip);
+	}
+	return { ok: true, list: res };
+}
+
+function sanitizeLineCatalog(id, rawJson, otIp, otMask, otGw, validTechIps) {
+	if (length(rawJson) > 49152) {
+		return { ok: false, error: 'Line catalog JSON exceeds 48 KiB limit' };
+	}
+	let parsed = null;
+	try {
+		parsed = json(rawJson);
+	} catch (e) {
+		return { ok: false, error: 'Invalid line catalog JSON' };
+	}
+	if (type(parsed) != 'object') {
+		return { ok: false, error: 'Line catalog JSON must be an object' };
+	}
+
+	const rawMeta = (type(parsed.meta) == 'object') ? parsed.meta : {};
+	const meta = {
+		customer: sanitizeText(rawMeta.customer, 96),
+		location: sanitizeText(rawMeta.location, 64),
+		customer_nr: sanitizeText(rawMeta.customer_nr, 32),
+		sap_order: sanitizeText(rawMeta.sap_order, 32),
+		plant_nr: sanitizeText(rawMeta.plant_nr, 32),
+		equipment: sanitizeText(rawMeta.equipment, 128),
+		description: sanitizeText(rawMeta.description, 128),
+		subnet_id: rpc.validIpv4(`${rawMeta.subnet_id ?? ''}`) ? `${rawMeta.subnet_id}` : '',
+		netmask: rpc.validNetmask(`${rawMeta.netmask ?? ''}`) ? `${rawMeta.netmask}` : otMask,
+		gateway: rpc.validIpv4(`${rawMeta.gateway ?? ''}`) ? `${rawMeta.gateway}` : otGw,
+		vlan_id: sanitizeText(rawMeta.vlan_id, 16),
+		ntp_server: sanitizeText(rawMeta.ntp_server, 64),
+		network_type: sanitizeText(rawMeta.network_type, 64),
+		last_changed: sanitizeText(rawMeta.last_changed, 32),
+		source_file: sanitizeText(rawMeta.source_file, 96)
+	};
+
+	const rawDevs = (type(parsed.devices) == 'array') ? parsed.devices : [];
+	if (length(rawDevs) > 300) {
+		return { ok: false, error: 'Line catalog exceeds 300 devices limit' };
+	}
+	const devices = [];
+	for (let d in rawDevs) {
+		if (type(d) != 'object') continue;
+		const ip = trim(`${d.ip ?? ''}`);
+		if (!rpc.validIpv4(ip)) continue;
+		const realIpRaw = trim(`${d.real_ip ?? ''}`);
+		const roleRaw = lc(trim(`${d.role ?? 'device'}`));
+		const role = (roleRaw in VALID_ROLES) ? roleRaw : 'device';
+		const entry = {
+			ip: ip,
+			eq: sanitizeText(d.eq, 32),
+			machine: sanitizeText(d.machine, 80),
+			desc: sanitizeText(d.desc, 96),
+			host: sanitizeText(d.host, 64),
+			role: role
+		};
+		if (realIpRaw && realIpRaw != ip && rpc.validIpv4(realIpRaw)) {
+			entry.real_ip = realIpRaw;
+		}
+		push(devices, entry);
+	}
+
+	return {
+		ok: true,
+		catalog: {
+			schema_version: 1,
+			id: id,
+			meta: meta,
+			tech_ips: validTechIps,
+			devices: devices
+		}
+	};
+}
 
 function getIfaceIpv4Map() {
 	const out = { eth1: '', lan: '' };
@@ -69,6 +203,7 @@ const methods = {
 			u.load('dhcp');
 
 			const mode = u.get('fieldmode', 'global', 'mode') || 'travel';
+			const activeProf = u.get('fieldmode', 'global', 'active_profile') || '';
 			const otIp = u.get('fieldmode', 'global', 'ot_ip') || '192.168.0.240';
 			const otMask = u.get('fieldmode', 'global', 'ot_netmask') || '255.255.255.0';
 			const otGw = u.get('fieldmode', 'global', 'ot_gateway') || '';
@@ -93,12 +228,21 @@ const methods = {
 					ot_ip: sec.ot_ip || '',
 					ot_netmask: sec.ot_netmask || '',
 					ot_gateway: sec.ot_gateway || '',
-					ot_routes: sec.ot_routes || ''
+					ot_routes: sec.ot_routes || '',
+					tech_ips: sec.tech_ips || '',
+					probe_ips: sec.probe_ips || '',
+					customer: sec.customer || '',
+					location: sec.location || '',
+					plant_nr: sec.plant_nr || '',
+					vlan_id: sec.vlan_id || '',
+					subnet_id: sec.subnet_id || '',
+					has_catalog: (sec.has_catalog == '1')
 				});
 			});
 
 			return {
 				mode: mode,
+				active_profile: activeProf,
 				ot_ip: otIp,
 				ot_netmask: otMask,
 				ot_gateway: otGw,
@@ -125,6 +269,7 @@ const methods = {
 			ot_gateway: '',
 			ot_routes: '',
 			arp_check: true,
+			profile_id: '',
 			async: false
 		},
 		call: function(req) {
@@ -135,16 +280,20 @@ const methods = {
 			const otGw = `${a.ot_gateway ?? ''}`;
 			const otRoutes = `${a.ot_routes ?? ''}`;
 			const arpChk = rpc.asBool(a.arp_check, true);
+			const profileId = trim(`${a.profile_id ?? ''}`);
 			const asyncOnly = rpc.asBool(a.async, false);
 
 			if (!(mode in VALID_MODES)) {
 				return { rc: 1, output: `ERROR: Unknown mode '${mode}'` };
 			}
+			if (profileId && (profileId == 'global' || !match(profileId, /^[a-zA-Z0-9_]+$/))) {
+				return { rc: 1, output: 'ERROR: Invalid profile_id' };
+			}
 
 			const fmBin = getenv('POA_FIELDMODE_BIN') || '/usr/sbin/field-mode.sh';
 			return jobs.run(req, 'apply', function() {
 				const res = rpc.execTaskCmd(
-					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, arpChk ? '1' : '0' ],
+					[ fmBin, 'apply', mode, otIp, otMask, otGw, otRoutes, arpChk ? '1' : '0', profileId ],
 					45000,
 					{ POA_SOURCE: 'ui' }
 				);
@@ -219,16 +368,34 @@ const methods = {
 			ot_ip: '',
 			ot_netmask: '',
 			ot_gateway: '',
-			ot_routes: ''
+			ot_routes: '',
+			tech_ips: '',
+			probe_ips: '',
+			customer: '',
+			location: '',
+			plant_nr: '',
+			vlan_id: '',
+			subnet_id: '',
+			line_json: '',
+			overwrite_id: ''
 		},
 		call: function(req) {
 			const a = req.args || {};
-			const name = `${a.name ?? ''}`;
+			const name = sanitizeText(a.name, 64);
 			const mode = a.mode ? `${a.mode}` : 'krones_machine';
-			const otIp = `${a.ot_ip ?? ''}`;
-			const otMask = a.ot_netmask ? `${a.ot_netmask}` : '255.255.255.0';
-			const otGw = `${a.ot_gateway ?? ''}`;
-			const otRoutes = `${a.ot_routes ?? ''}`;
+			const otIp = trim(`${a.ot_ip ?? ''}`);
+			const otMask = a.ot_netmask ? trim(`${a.ot_netmask}`) : '255.255.255.0';
+			const otGw = trim(`${a.ot_gateway ?? ''}`);
+			const otRoutes = trim(`${a.ot_routes ?? ''}`);
+			const techRaw = `${a.tech_ips ?? ''}`;
+			const probeRaw = `${a.probe_ips ?? ''}`;
+			const customer = sanitizeText(a.customer, 96);
+			const location = sanitizeText(a.location, 64);
+			const plantNr = sanitizeText(a.plant_nr, 32);
+			const vlanId = sanitizeText(a.vlan_id, 16);
+			const subnetIdRaw = trim(`${a.subnet_id ?? ''}`);
+			const lineJson = `${a.line_json ?? ''}`;
+			const overwriteId = trim(`${a.overwrite_id ?? ''}`);
 
 			if (!(mode in VALID_MODES)) {
 				return { rc: 1, output: 'Invalid mode' };
@@ -236,10 +403,17 @@ const methods = {
 			if (length(name) < 1 || length(name) > 64 || rpc.hasCtrl(name)) {
 				return { rc: 1, output: 'Invalid profile name (1-64 printable chars required)' };
 			}
+			if (overwriteId && (overwriteId == 'global' || !match(overwriteId, /^[a-zA-Z0-9_]+$/))) {
+				return { rc: 1, output: 'Invalid overwrite_id' };
+			}
+
 			let saveIp = '';
 			let saveMask = '';
 			let saveGw = '';
 			let saveRoutes = '';
+			let validTech = [];
+			let validProbes = [];
+			let subnetId = '';
 			if (mode == 'krones_line' || mode == 'krones_machine') {
 				if (!rpc.validIpv4(otIp)) {
 					return { rc: 1, output: 'Invalid OT IPv4 address' };
@@ -270,20 +444,69 @@ const methods = {
 					if (!validateRoutes(otRoutes)) {
 						return { rc: 1, output: 'Invalid CIDR in ot_routes' };
 					}
+					const techRes = parseUniqueIpv4List(techRaw, 64, otIp, otMask, otGw, true, true);
+					if (!techRes.ok) {
+						return { rc: 1, output: `Invalid tech_ips: ${techRes.error}` };
+					}
+					const probeRes = parseUniqueIpv4List(probeRaw, 8, otIp, otMask, otGw, true, false);
+					if (!probeRes.ok) {
+						return { rc: 1, output: `Invalid probe_ips: ${probeRes.error}` };
+					}
+					if (subnetIdRaw) {
+						if (!rpc.validIpv4(subnetIdRaw)) {
+							return { rc: 1, output: 'Invalid subnet_id IPv4 address' };
+						}
+						subnetId = subnetIdRaw;
+					}
+					validTech = techRes.list;
+					validProbes = probeRes.list;
 					saveGw = otGw;
 					saveRoutes = otRoutes;
 				}
 			}
 
-			const lockRes = rpc.withControlLock(10000, function() {
+			let catObj = null;
+			if (lineJson) {
+				if (mode != 'krones_line') {
+					return { rc: 1, output: 'line_json is supported only for krones_line profiles' };
+				}
+				const catCheck = sanitizeLineCatalog('_pending', lineJson, saveIp, saveMask, saveGw, validTech);
+				if (!catCheck.ok) {
+					return { rc: 1, output: catCheck.error };
+				}
+				catObj = catCheck.catalog;
+			}
+
+			const lockRes = rpc.withControlLock(1000, function() {
 				const u = cursor();
 				u.load('fieldmode');
-				let id = `p_${time()}`;
-				let suffix = 1;
-				while (u.get('fieldmode', id)) {
-					id = `p_${time()}_${suffix}`;
-					suffix++;
+				let id = '';
+				if (overwriteId) {
+					if (u.get('fieldmode', overwriteId) != 'profile') {
+						return { err: `Profile '${overwriteId}' not found for overwrite` };
+					}
+					id = overwriteId;
+				} else {
+					id = `p_${time()}`;
+					let suffix = 1;
+					while (u.get('fieldmode', id)) {
+						id = `p_${time()}_${suffix}`;
+						suffix++;
+					}
 				}
+
+				const prevHasCat = (u.get('fieldmode', id, 'has_catalog') == '1');
+				const catPath = `${linesDir()}/${id}.json`;
+				if (catObj) {
+					if (!ensureLinesDir()) {
+						return { err: 'Unable to create /etc/poa/lines directory' };
+					}
+					catObj.id = id;
+					const tmpPath = `${catPath}.tmp.${time()}`;
+					writefile(tmpPath, sprintf('%J\n', catObj));
+					rename(tmpPath, catPath);
+				}
+
 				u.set('fieldmode', id, 'profile');
 				u.set('fieldmode', id, 'name', name);
 				u.set('fieldmode', id, 'mode', mode);
@@ -291,8 +514,16 @@ const methods = {
 				u.set('fieldmode', id, 'ot_netmask', saveMask);
 				u.set('fieldmode', id, 'ot_gateway', saveGw);
 				u.set('fieldmode', id, 'ot_routes', saveRoutes);
+				u.set('fieldmode', id, 'tech_ips', join(' ', validTech));
+				u.set('fieldmode', id, 'probe_ips', join(' ', validProbes));
+				u.set('fieldmode', id, 'customer', customer);
+				u.set('fieldmode', id, 'location', location);
+				u.set('fieldmode', id, 'plant_nr', plantNr);
+				u.set('fieldmode', id, 'vlan_id', vlanId);
+				u.set('fieldmode', id, 'subnet_id', subnetId);
+				u.set('fieldmode', id, 'has_catalog', (catObj || (overwriteId && prevHasCat && access(catPath))) ? '1' : '0');
 				u.commit('fieldmode');
-				return id;
+				return { id: id, devices_count: catObj ? length(catObj.devices) : 0, tech_ips_count: length(validTech) };
 			});
 
 			if (!lockRes.locked) {
@@ -301,7 +532,40 @@ const methods = {
 			if (!lockRes.ok) {
 				return { rc: 1, output: lockRes.error || 'Failed to save profile' };
 			}
-			return { rc: 0, id: lockRes.value };
+			if (lockRes.value?.err) {
+				return { rc: 1, output: lockRes.value.err };
+			}
+			return {
+				rc: 0,
+				id: lockRes.value.id,
+				devices_count: lockRes.value.devices_count,
+				tech_ips_count: lockRes.value.tech_ips_count
+			};
+		}
+	},
+
+	get_line_catalog: {
+		args: { id: '' },
+		call: function(req) {
+			const id = trim(`${req.args?.id ?? ''}`);
+			if (!id || id == 'global' || !match(id, /^[a-zA-Z0-9_]+$/)) {
+				return { ok: false, error: 'Invalid profile id' };
+			}
+			const path = `${linesDir()}/${id}.json`;
+			const raw = readfile(path);
+			if (!raw) {
+				return { ok: false, error: 'Line catalog not found' };
+			}
+			let catalog = null;
+			try {
+				catalog = json(raw);
+			} catch (e) {
+				return { ok: false, error: 'Line catalog JSON corrupted' };
+			}
+			if (type(catalog) != 'object') {
+				return { ok: false, error: 'Invalid line catalog format' };
+			}
+			return { ok: true, id: id, catalog: catalog };
 		}
 	},
 
@@ -310,12 +574,16 @@ const methods = {
 		call: function(req) {
 			const id = `${req.args?.id ?? ''}`;
 			if (id && id != 'global' && match(id, /^[a-zA-Z0-9_]+$/)) {
-				const lockRes = rpc.withControlLock(10000, function() {
+				const lockRes = rpc.withControlLock(1000, function() {
 					const u = cursor();
 					u.load('fieldmode');
 					if (u.get('fieldmode', id) == 'profile') {
 						u.delete('fieldmode', id);
+						if (u.get('fieldmode', 'global', 'active_profile') == id) {
+							u.set('fieldmode', 'global', 'active_profile', '');
+						}
 						u.commit('fieldmode');
+						try { unlink(`${linesDir()}/${id}.json`); } catch (e) {}
 					}
 					return true;
 				});

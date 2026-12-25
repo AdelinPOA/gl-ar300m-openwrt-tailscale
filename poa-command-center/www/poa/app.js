@@ -1,5 +1,11 @@
 'use strict';
 
+// uhttpd cannot send frame headers for static files, so refuse to run inside a frame
+if (window.top !== window.self) {
+  document.documentElement.textContent = '';
+  throw new Error('POA-WRT does not run inside a frame');
+}
+
 let SID = sessionStorage.getItem('poa_sid') || '';
 let ACTIVE_TAB = 'overview';
 let SELECTED_MODE = 'travel';
@@ -22,7 +28,7 @@ let PEER_ONLINE_ONLY = false;
 let CMDK_IDX = 0;
 let CMDK_FILTERED = [];
 let LAST_AP = {};
-let LAST_SMART = { policy: 'auto', revert_unplug: true, daemon_running: false, state: {} };
+let LAST_SMART = { policy: 'suggest', revert_unplug: true, daemon_running: false, state: {} };
 let LAST_SEC_TS = 0;
 let LAST_STATE_EPOCH = null;
 let LAST_STATE = { ov: {}, fm: {}, ts: {}, bw: { rx: 0, tx: 0 } };
@@ -30,6 +36,15 @@ let PREV_CPU = null;
 let FAST_FAILS = 0;
 let REP_SELECTED_SSID = '';
 let REP_CONNECT = { active: false, targetSsid: '', startedAt: 0, hadReload: false, prevSsid: '', prevConnected: false, timer: null, tickTimer: null, collapseTimer: null };
+let SELECTED_PROFILE_ID = '';
+let NDC_PARSED = null;
+let NDC_SHEET_IDX = 0;
+let NDC_TECH_SELECTED = [];
+let NDC_TECH_POOL = [];
+let NDC_DIR_CATALOG = null;
+let NDC_DIR_PROFILE_ID = '';
+let NDC_DIR_ROLE = 'all';
+let NDC_LAST_LOADED_CAT_ID = '';
 
 // Throughput history (last 24 points = ~72s)
 const BW = { prevRx: null, prevTx: null, prevTs: null, rxHist: Array(24).fill(0), txHist: Array(24).fill(0), peak: 0 };
@@ -657,18 +672,18 @@ function renderOverviewMetrics(ov) {
     $('sdns-summary').textContent = activeSummary.length ? activeSummary.join(' • ') : 'No forwarding rules configured';
     if (!window._sdnsInit) {
       $('sdns-enabled').checked = sd.enabled !== false;
-      $('sdns-rov-domain').value = sd.rov_domain || 'rov.poa-srv.eu';
+      $('sdns-rov-domain').value = sd.rov_domain || '';
       $('sdns-rov-dns').value = sd.rov_dns || '';
-      $('sdns-brato-domain').value = sd.brato_domain || 'brato.poa-srv.eu';
+      $('sdns-brato-domain').value = sd.brato_domain || '';
       $('sdns-brato-dns').value = sd.brato_dns || '';
-      $('sdns-ts-domain').value = sd.ts_domain || 'tail75a8b2.ts.net';
+      $('sdns-ts-domain').value = sd.ts_domain || '';
       $('sdns-ts-dns').value = sd.ts_dns || '';
       window._sdnsInit = true;
     }
   }
 
   // Update topbar Smart pill & Overview advisory banner from overview
-  const sp = ov.smart_policy || 'auto';
+  const sp = ov.smart_policy || 'suggest';
   const spLabel = ov.smart_needs_action ? 'Smart Suggestion' : ('Smart: ' + (sp === 'auto' ? 'Auto' : (sp === 'suggest' ? 'Suggest' : 'Off')));
   $('top-smart-pill').textContent = spLabel;
   $('top-smart-pill').className = 'pill clickable ' + (ov.smart_needs_action ? 'amber' : (sp === 'auto' ? 'cyan' : (sp === 'suggest' ? 'blue' : 'gray')));
@@ -1138,23 +1153,59 @@ function renderKrones(fm) {
   });
 
   const profs = fm.profiles || [];
-  $('fm-profiles-tbody').innerHTML = profs.map((p, idx) => `
-    <tr>
-      <td><strong>${esc(p.name)}</strong></td>
-      <td><span class="badge blue">${esc(MODE_NAMES[p.mode] || p.mode)}</span> <code style="margin-left:4px;">${esc(p.ot_ip)}</code></td>
+  const activeProfId = fm.active_profile || '';
+  if (!SELECTED_PROFILE_ID && activeProfId) SELECTED_PROFILE_ID = activeProfId;
+  $('fm-profiles-tbody').innerHTML = profs.map((p, idx) => {
+    const techList = (p.tech_ips || '').trim().split(/\s+/).filter(Boolean);
+    const isLiveProf = activeProfId && p.id === activeProfId && fm.mode === 'krones_line';
+    const badges = [ `<span class="badge blue">${esc(MODE_NAMES[p.mode] || p.mode)}</span>` ];
+    if (p.has_catalog) badges.push(`<span class="badge cyan mono">NDC${techList.length ? ' • ' + techList.length + ' Tech' : ''}</span>`);
+    if (p.vlan_id) badges.push(`<span class="badge gray mono">V${esc(p.vlan_id)}</span>`);
+    if (isLiveProf) badges.push('<span class="badge green">ACTIVE</span>');
+    const cfgIp = p.ot_gateway ? `${p.ot_ip || ''} → GW ${p.ot_gateway}` : (p.ot_ip || '');
+    const inspectBtn = p.has_catalog ? `<button class="btn sm ghost" data-prof-inspect="${idx}">Devices</button>` : '';
+    return `
+    <tr class="${p.id === SELECTED_PROFILE_ID ? 'row-selected' : ''}">
+      <td><strong>${esc(p.name)}</strong>${p.plant_nr ? `<div class="muted sm mono">${esc(p.plant_nr)}${p.location ? ' • ' + esc(p.location) : ''}</div>` : ''}</td>
+      <td><div class="btn-row" style="gap:4px;">${badges.join('')}</div><code style="display:inline-block;margin-top:3px;">${esc(cfgIp)}</code></td>
       <td style="text-align:right;white-space:nowrap;">
+        ${inspectBtn}
         <button class="btn sm primary" data-prof-apply="${idx}">Apply</button>
         <button class="btn sm danger ghost" data-prof-del="${esc(p.id)}">✕</button>
       </td>
-    </tr>
-  `).join('') || '<tr><td colspan="3" class="muted">No saved profiles yet</td></tr>';
+    </tr>`;
+  }).join('') || '<tr><td colspan="3" class="muted">No saved profiles yet</td></tr>';
 
+  $('fm-profiles-tbody').querySelectorAll('[data-prof-inspect]').forEach(btn => {
+    btn.onclick = () => inspectLineProfile(profs[Number(btn.dataset.profInspect)]);
+  });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-apply]').forEach(btn => {
     btn.onclick = () => loadProfile(profs[Number(btn.dataset.profApply)]);
   });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-del]').forEach(btn => {
     btn.onclick = () => delProfile(btn.dataset.profDel);
   });
+
+  // Update NDC overwrite dropdown while keeping user selection
+  const owSel = $('ndc-overwrite-sel');
+  if (owSel) {
+    const prevOw = owSel.value;
+    const lineProfs = profs.filter(p => p.mode === 'krones_line');
+    owSel.innerHTML = '<option value="">New Line Profile</option>' + lineProfs.map(p =>
+      `<option value="${esc(p.id)}">Overwrite: ${esc(p.name)}</option>`
+    ).join('');
+    if (prevOw && lineProfs.some(p => p.id === prevOw)) owSel.value = prevOw;
+  }
+
+  // Auto-load active NDC catalog once when switching onto an active krones_line profile
+  if (fm.mode === 'krones_line' && activeProfId && activeProfId !== NDC_LAST_LOADED_CAT_ID) {
+    const ap = profs.find(p => p.id === activeProfId && p.has_catalog);
+    if (ap) {
+      NDC_LAST_LOADED_CAT_ID = activeProfId;
+      inspectLineProfile(ap, true);
+    }
+  }
+  updateDirDnsBadge(fm);
 }
 
 function renderVpn(ts) {
@@ -1732,7 +1783,7 @@ const SMART_TYPE_LABELS = {
 
 function renderSmartMode(sm) {
   if (!sm) return;
-  const pol = sm.policy || 'auto';
+  const pol = sm.policy || 'suggest';
   const st = sm.state || {};
   $('smart-daemon-badge').textContent = sm.daemon_running ? 'poa-smartd: ON' : 'poa-smartd: OFF';
   $('smart-daemon-badge').className = 'badge mono ' + (sm.daemon_running ? 'green' : 'gray');
@@ -1780,7 +1831,7 @@ $('smart-policy-ctrl').querySelectorAll('.seg-btn').forEach(b => {
   b.onclick = () => saveSmartConfig(b.dataset.spol, $('smart-revert-chk').checked);
 });
 $('smart-revert-chk').onchange = () => {
-  const activePol = $('smart-policy-ctrl').querySelector('.seg-btn.active')?.dataset.spol || 'auto';
+  const activePol = $('smart-policy-ctrl').querySelector('.seg-btn.active')?.dataset.spol || 'suggest';
   saveSmartConfig(activePol, $('smart-revert-chk').checked);
 };
 
@@ -1857,19 +1908,26 @@ $('fm-apply-btn').onclick = async () => {
   await withBusy($('fm-apply-btn'), 'Applying...', async () => {
     setBanner('fm-status-msg', `Applying ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE} (ARP conflict check)...`, 'info');
     try {
-      const r = await ubusPollJob('luci.fieldmode', 'apply', {
-        mode: SELECTED_MODE,
-        ot_ip: $('fm-ip').value.trim(),
-        ot_netmask: $('fm-mask').value.trim(),
-        ot_gateway: SELECTED_MODE === 'krones_line' ? $('fm-gw').value.trim() : '',
-        ot_routes: SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : '',
-        arp_check: $('fm-arp').checked
-      });
-      setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
-      toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 5000);
-      if (r.rc === 0) window._fmInit = false;
-      setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
-    } catch (e) {
+    const applyIp = $('fm-ip').value.trim();
+    const applyMask = $('fm-mask').value.trim();
+    const applyGw = SELECTED_MODE === 'krones_line' ? $('fm-gw').value.trim() : '';
+    const applyRoutes = SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : '';
+    const applyArp = $('fm-arp').checked;
+    const applyProfId = SELECTED_MODE === 'krones_line' ? SELECTED_PROFILE_ID : '';
+    const r = await ubusPollJob('luci.fieldmode', 'apply', {
+      mode: SELECTED_MODE,
+      ot_ip: applyIp,
+      ot_netmask: applyMask,
+      ot_gateway: applyGw,
+      ot_routes: applyRoutes,
+      arp_check: applyArp,
+      profile_id: applyProfId
+    });
+    setBanner('fm-status-msg', r.output || 'Applied', r.rc === 0 ? 'success' : 'error');
+    toast(r.output || 'Applied', r.rc === 0 ? 'success' : 'error', 5000);
+    if (r.rc === 0) window._fmInit = false;
+    setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
+  } catch (e) {
       setBanner('fm-status-msg', 'Apply failed: ' + e.message, 'error');
       toast('Apply error: ' + e.message, 'error');
     }
@@ -1900,8 +1958,14 @@ $('fm-probe-btn').onclick = async () => {
       <div class="probe-card">
         <div class="probe-head"><strong>HMI (VNC)</strong><code>${esc(r.hmi_ip)}</code></div>
         <div class="btn-row" style="margin-bottom:8px;">${pill(r.hmi_ping,'Ping')} ${pill(r.hmi_vnc,'VNC/5900')}</div>
-        <button class="btn sm ghost" id="copy-vnc-btn">Copy VNC Address</button>
+        <div class="btn-row">
+          <a class="btn sm accent" href="vnc://${esc(r.hmi_ip)}:5900">VNC ↗</a>
+          <button class="btn sm ghost" id="dl-vnc-btn">.vnc</button>
+          <button class="btn sm ghost" id="copy-vnc-btn">Copy</button>
+        </div>
       </div>`;
+      const dlBtn = $('dl-vnc-btn');
+      if (dlBtn) dlBtn.onclick = () => downloadVncFile(r.hmi_ip, 'Krones-HMI');
       const copyBtn = $('copy-vnc-btn');
       if (copyBtn) copyBtn.onclick = () => {
         navigator.clipboard?.writeText(r.hmi_ip + ':5900');
@@ -1922,39 +1986,482 @@ $('fm-scan-btn').onclick = async () => {
     try {
       const ip = $('fm-ip').value.trim() || '192.168.0.240';
       const sub = ip.split('.').slice(0, 3).join('.');
-      const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub });
+      const profs = (LAST_STATE.fm && LAST_STATE.fm.profiles) || [];
+      const curProf = profs.find(p => p.id === SELECTED_PROFILE_ID && p.mode === 'krones_line' && p.tech_ips);
+      const scanProfId = curProf ? curProf.id : '';
+      const scanIps = curProf ? curProf.tech_ips : '';
+      const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: scanProfId, ips: scanIps });
       if (!r || r.error) {
         out.textContent = (r && r.error) || 'Scan failed';
         return;
       }
-      const pDev = r.probe_dev || 'eth1';
-      const freeList = r.suggested_free || [];
-      let free;
-      if (r.carrier === 0) {
-        free = '<span class="muted">No Ethernet cable detected on eth1</span>';
-      } else {
-        free = freeList.map((x, idx) =>
-          `<button class="chip" style="color:var(--green);border-color:rgba(16,185,129,0.4);" data-free-ip="${idx}">${esc(x)}</button>`
-        ).join('') || '<span class="muted">All candidate IPs responded or probe errored</span>';
-      }
-      const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || `<span class="muted">None in ${esc(pDev)} ARP cache</span>`;
-      out.innerHTML = `<div><strong>Suggested Free IPs (${esc(r.prefix)}.x on ${esc(pDev)}):</strong><div class="chip-row" style="margin-top:6px;">${free}</div></div><div style="margin-top:10px;"><strong>Active ${esc(pDev)} Neighbors:</strong> ${neigh}</div>`;
-      out.querySelectorAll('[data-free-ip]').forEach(btn => {
-        btn.onclick = () => {
-          const chosen = freeList[Number(btn.dataset.freeIp)];
-          $('fm-ip').value = chosen;
-          updateOtPreview();
-          validateOtInputs();
-          renderBlueprintNow();
-          toast('Selected ' + chosen, 'success', 2200);
-        };
-      });
+      renderOtScanResult(out, r, curProf ? `Technician Pool (${curProf.name})` : `${r.prefix}.x`);
     } catch (e) {
       out.textContent = 'Scan error: ' + e.message;
       toast('Scan error: ' + e.message, 'error');
     }
   });
 };
+
+function renderOtScanResult(outEl, r, label) {
+  const pDev = r.probe_dev || 'eth1';
+  const freeList = r.suggested_free || [];
+  const results = Array.isArray(r.results) ? r.results : [];
+  let chipsHtml = '';
+  if (r.carrier === 0) {
+    chipsHtml = '<span class="muted">No Ethernet cable detected on eth1</span>';
+  } else if (results.length > 0) {
+    chipsHtml = results.map((item, idx) => {
+      if (item.free) {
+        return `<button class="chip ndc-chip-free mono" data-free-ip="${idx}">${esc(item.ip)} FREE</button>`;
+      }
+      return `<span class="chip ndc-chip-busy mono" title="${esc(item.mac ? 'MAC ' + item.mac : 'Responded to ARP')}">${esc(item.ip)} IN USE${item.mac ? ' (' + esc(item.mac) + ')' : ''}</span>`;
+    }).join('');
+  } else {
+    chipsHtml = freeList.map((x, idx) =>
+      `<button class="chip ndc-chip-free mono" data-free-ip-fb="${idx}">${esc(x)}</button>`
+    ).join('') || '<span class="muted">All candidate IPs responded or probe errored</span>';
+  }
+  const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || `<span class="muted">None in ${esc(pDev)} ARP cache</span>`;
+  outEl.innerHTML = `<div><strong>${esc(label)} on ${esc(pDev)}:</strong><div class="chip-row" style="margin-top:6px;">${chipsHtml}</div></div><div style="margin-top:10px;"><strong>Active ${esc(pDev)} Neighbors:</strong> ${neigh}</div>`;
+  outEl.querySelectorAll('[data-free-ip]').forEach(btn => {
+    btn.onclick = () => {
+      const chosen = results[Number(btn.dataset.freeIp)].ip;
+      $('fm-ip').value = chosen;
+      updateOtPreview();
+      validateOtInputs();
+      renderBlueprintNow();
+      toast('Selected ' + chosen, 'success', 2200);
+    };
+  });
+  outEl.querySelectorAll('[data-free-ip-fb]').forEach(btn => {
+    btn.onclick = () => {
+      const chosen = freeList[Number(btn.dataset.freeIpFb)];
+      $('fm-ip').value = chosen;
+      updateOtPreview();
+      validateOtInputs();
+      renderBlueprintNow();
+      toast('Selected ' + chosen, 'success', 2200);
+    };
+  });
+}
+
+function downloadVncFile(ip, hostLabel) {
+  const safeName = String(hostLabel || ip).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 48) || 'krones-hmi';
+  const content = `[Connection]\r\nHost=${ip}\r\nPort=5900\r\nFriendlyName=${hostLabel || ip}\r\n`;
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName + '.vnc';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Downloaded ' + safeName + '.vnc', 'success', 2200);
+}
+
+// --- Krones NDC Upload & Line Device Directory ---
+function currentNdcSheet() {
+  if (!NDC_PARSED || !NDC_PARSED.sheets.length) return null;
+  return NDC_PARSED.sheets[NDC_SHEET_IDX] || NDC_PARSED.sheets[0];
+}
+
+function renderNdcTechChips() {
+  const box = $('ndc-tech-chips');
+  if (!box) return;
+  if (!NDC_TECH_POOL.length) {
+    box.innerHTML = '<span class="muted sm">No technician IPs selected yet — add at least one IP in the subnet.</span>';
+    return;
+  }
+  box.innerHTML = NDC_TECH_POOL.map((ip, idx) => {
+    const active = NDC_TECH_SELECTED.includes(ip);
+    return `<button type="button" class="chip mono ${active ? 'ndc-chip-free' : ''}" data-ntech="${idx}">${active ? '✓ ' : ''}${esc(ip)}</button>`;
+  }).join('');
+  box.querySelectorAll('[data-ntech]').forEach(btn => {
+    btn.onclick = () => {
+      const ip = NDC_TECH_POOL[Number(btn.dataset.ntech)];
+      if (NDC_TECH_SELECTED.includes(ip)) NDC_TECH_SELECTED = NDC_TECH_SELECTED.filter(x => x !== ip);
+      else NDC_TECH_SELECTED.push(ip);
+      renderNdcTechChips();
+      const s = currentNdcSheet();
+      if (s) $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+    };
+  });
+}
+
+function renderNdcPreview() {
+  const s = currentNdcSheet();
+  const prev = $('ndc-preview');
+  if (!s || !prev) return;
+  prev.classList.remove('hidden');
+  const m = s.meta || {};
+  $('ndc-m-cust').textContent = [m.customer, m.location].filter(Boolean).join(' • ') || '—';
+  $('ndc-m-plant').textContent = [m.plant_nr, m.description].filter(Boolean).join(' • ') || '—';
+  const pfx = window.PoaNdc ? PoaNdc.maskToPrefix(s.netmask) : 0;
+  $('ndc-m-sub').textContent = `${s.subnet_id || '—'} / ${pfx ? '/' + pfx + ' (' + s.netmask + ')' : s.netmask}`;
+  $('ndc-m-gw').textContent = `${s.gateway || 'none'}${s.vlan_id ? ' • VLAN ' + s.vlan_id : ''}`;
+  $('ndc-name').value = s.suggested_name || '';
+  $('ndc-mask').value = s.netmask || '255.255.255.0';
+  $('ndc-gw').value = s.gateway || '';
+  $('ndc-routes').value = '';
+  NDC_TECH_POOL = (s.tech_candidates || []).slice();
+  NDC_TECH_SELECTED = (s.tech_ips || []).slice();
+  $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+  renderNdcTechChips();
+
+  const warnBox = $('ndc-warnings');
+  if (s.warnings && s.warnings.length) {
+    warnBox.innerHTML = s.warnings.map(w => `<div>• ${esc(w)}</div>`).join('');
+    warnBox.classList.remove('hidden');
+  } else {
+    warnBox.classList.add('hidden');
+  }
+  const stMsg = $('ndc-status-msg');
+  if (stMsg) stMsg.classList.add('hidden');
+}
+
+async function handleNdcFile(file) {
+  if (!file || !window.PoaNdc) return;
+  try {
+    setBanner('ndc-status-msg', `Parsing ${file.name}...`, 'info');
+    const buf = await file.arrayBuffer();
+    const parsed = await PoaNdc.parseFile(buf, file.name);
+    NDC_PARSED = parsed;
+    NDC_SHEET_IDX = parsed.primaryIndex || 0;
+
+    const shRow = $('ndc-sheet-row');
+    const shSel = $('ndc-sheet-sel');
+    if (parsed.sheets.length > 1) {
+      shSel.innerHTML = parsed.sheets.map((sh, i) => `<option value="${i}">${esc(sh.sheetName)} (${sh.devices.length} dev, ${sh.tech_ips.length} tech)</option>`).join('');
+      shSel.value = String(NDC_SHEET_IDX);
+      shRow.classList.remove('hidden');
+    } else {
+      shRow.classList.add('hidden');
+    }
+    renderNdcPreview();
+    toast(`Parsed ${file.name} (${parsed.sheets[NDC_SHEET_IDX].devices.length} devices, ${parsed.sheets[NDC_SHEET_IDX].tech_ips.length} tech IPs)`, 'success', 4200);
+  } catch (e) {
+    toast('NDC parse error: ' + (e.message || e), 'error', 6000);
+    setBanner('ndc-status-msg', 'Parse error: ' + (e.message || e), 'error');
+  }
+}
+
+async function saveNdcProfile(autoConnect) {
+  const s = currentNdcSheet();
+  if (!s) return toast('Upload a Krones NDC file first', 'warn');
+  const name = $('ndc-name').value.trim();
+  const mask = $('ndc-mask').value.trim();
+  const gw = $('ndc-gw').value.trim();
+  const routes = $('ndc-routes').value.trim();
+  const overwriteId = $('ndc-overwrite-sel').value || '';
+  if (!name) return toast('Enter a profile name', 'warn');
+  if (!validNetmask(mask)) return toast('Invalid netmask', 'error');
+  if (gw && (!validIpv4(gw) || !validHostInSubnet(gw, mask))) return toast('Invalid Line Gateway for netmask', 'error');
+  if (!NDC_TECH_SELECTED.length) return toast('Select or add at least one Technician IP', 'warn');
+  if (routes) {
+    const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
+    if (bad) return toast(`Invalid CIDR route: ${bad}`, 'error');
+  }
+
+  const primaryIp = NDC_TECH_SELECTED[0];
+  const techIpsStr = NDC_TECH_SELECTED.join(' ');
+  const probeIpsStr = (s.probe_ips || []).join(' ');
+  const subnetId = s.subnet_id || (window.PoaNdc ? PoaNdc.networkAddress(primaryIp, mask) : '');
+  const catObj = window.PoaNdc ? PoaNdc.buildCatalogPayload(s, { netmask: mask, gateway: gw, subnet_id: subnetId }) : { meta: s.meta || {}, devices: s.devices || [] };
+  const lineJson = JSON.stringify(catObj);
+  const cust = (s.meta && s.meta.customer) || '';
+  const loc = (s.meta && s.meta.location) || '';
+  const plantNr = (s.meta && s.meta.plant_nr) || '';
+  const vlanId = (s.meta && s.meta.vlan_id) || '';
+
+  const btn = autoConnect ? $('ndc-save-connect-btn') : $('ndc-save-btn');
+  await withBusy(btn, autoConnect ? 'Saving & Scanning...' : 'Saving...', async () => {
+    setBanner('ndc-status-msg', 'Saving Krones line profile & device catalog...', 'info');
+    const r = await ubus('luci.fieldmode', 'save_profile', {
+      name: name,
+      mode: 'krones_line',
+      ot_ip: primaryIp,
+      ot_netmask: mask,
+      ot_gateway: gw,
+      ot_routes: routes,
+      tech_ips: techIpsStr,
+      probe_ips: probeIpsStr,
+      customer: cust,
+      location: loc,
+      plant_nr: plantNr,
+      vlan_id: vlanId,
+      subnet_id: subnetId,
+      line_json: lineJson,
+      overwrite_id: overwriteId
+    });
+    if (!r || r.rc !== 0) {
+      const msg = (r && r.output) || 'Failed to save NDC profile';
+      setBanner('ndc-status-msg', msg, 'error');
+      toast(msg, 'error', 5500);
+      return;
+    }
+
+    const savedId = r.id;
+    SELECTED_PROFILE_ID = savedId;
+    NDC_DIR_PROFILE_ID = savedId;
+    NDC_DIR_CATALOG = { schema_version: 1, id: savedId, meta: catObj.meta, tech_ips: NDC_TECH_SELECTED.slice(), devices: catObj.devices };
+    NDC_LAST_LOADED_CAT_ID = savedId;
+    renderNdcDirectory();
+    setBanner('ndc-status-msg', `Saved '${name}' (${r.devices_count || 0} devices, ${r.tech_ips_count || 0} technician IPs).`, 'success');
+    toast(`Saved Krones line '${name}'`, 'success');
+
+    if (autoConnect) {
+      const sub = primaryIp.split('.').slice(0, 3).join('.');
+      setBanner('ndc-status-msg', `Scanning ${NDC_TECH_SELECTED.length} technician IPs on eth1...`, 'info');
+      const scanRes = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: savedId, ips: techIpsStr });
+      if (scanRes && scanRes.carrier === 0) {
+        setBanner('ndc-status-msg', `Saved '${name}'. Plug Ethernet cable into eth1 to auto-select a free Technician IP.`, 'warn');
+        refreshSecondary();
+        return;
+      }
+      const scanOutEl = $('ndc-dir-scan-out');
+      if (scanOutEl && scanRes) {
+        scanOutEl.classList.remove('hidden');
+        renderOtScanResult(scanOutEl, scanRes, `Technician Pool (${name})`);
+      }
+      const freeIps = (scanRes && scanRes.suggested_free) || [];
+      if (!freeIps.length) {
+        setBanner('ndc-status-msg', `CONFLICT: All ${NDC_TECH_SELECTED.length} Technician IPs responded on eth1! Line NOT applied.`, 'error');
+        toast('All Technician IPs are in use!', 'error', 6000);
+        refreshSecondary();
+        return;
+      }
+      const chosenIp = freeIps[0];
+      SELECTED_MODE = 'krones_line';
+      $('fm-ip').value = chosenIp;
+      $('fm-mask').value = mask;
+      $('fm-gw').value = gw;
+      $('fm-routes').value = routes;
+      updateOtFormVisibility();
+      setBanner('ndc-status-msg', `Applying '${name}' with free Technician IP ${chosenIp}...`, 'info');
+      const apRes = await ubusPollJob('luci.fieldmode', 'apply', {
+        mode: 'krones_line',
+        ot_ip: chosenIp,
+        ot_netmask: mask,
+        ot_gateway: gw,
+        ot_routes: routes,
+        arp_check: true,
+        profile_id: savedId
+      });
+      setBanner('ndc-status-msg', apRes.output || 'Applied', apRes.rc === 0 ? 'success' : 'error');
+      toast(apRes.rc === 0 ? `Connected to ${name} as ${chosenIp}` : (apRes.output || 'Apply failed'), apRes.rc === 0 ? 'success' : 'error', 5500);
+      if (apRes.rc === 0) window._fmInit = false;
+      setTimeout(() => { refreshFast(); refreshSecondary(); }, 1800);
+      return;
+    }
+
+    refreshSecondary();
+  });
+}
+
+function updateDirDnsBadge(fm) {
+  const b = $('ndc-dir-dns-badge');
+  if (!b) return;
+  const active = fm && fm.mode === 'krones_line' && fm.active_profile && fm.active_profile === NDC_DIR_PROFILE_ID;
+  b.textContent = active ? 'Local DNS: Active' : 'Local DNS: Standby';
+  b.className = 'badge mono ' + (active ? 'green' : 'gray');
+}
+
+async function inspectLineProfile(p, silent) {
+  if (!p || !p.id) return;
+  try {
+    const r = await ubus('luci.fieldmode', 'get_line_catalog', { id: p.id });
+    if (!r || !r.ok || !r.catalog) {
+      if (!silent) toast((r && r.error) || 'Catalog not found', 'warn');
+      return;
+    }
+    NDC_DIR_PROFILE_ID = p.id;
+    NDC_DIR_CATALOG = r.catalog;
+    NDC_DIR_ROLE = 'all';
+    document.querySelectorAll('#ndc-role-chips .chip').forEach(c => c.classList.toggle('active', c.dataset.nrole === 'all'));
+    renderNdcDirectory();
+    if (!silent) $('ndc-dir-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) {
+    if (!silent) toast('Load catalog error: ' + e.message, 'error');
+  }
+}
+
+function rolePorts(role) {
+  if (role === 'plc') return '102,80';
+  if (role === 'hmi') return '5900,80';
+  if (role === 'ipc') return '5900,3389,80';
+  if (role === 'switch' || role === 'router') return '80,443,22';
+  return '80';
+}
+
+function roleBadgeClass(role) {
+  if (role === 'plc') return 'green';
+  if (role === 'hmi') return 'cyan';
+  if (role === 'switch' || role === 'router') return 'blue';
+  if (role === 'ipc') return 'amber';
+  if (role === 'drive') return 'gray';
+  return 'gray';
+}
+
+function renderNdcDirectory() {
+  const card = $('ndc-dir-card');
+  if (!card || !NDC_DIR_CATALOG) return;
+  card.classList.remove('hidden');
+  const m = NDC_DIR_CATALOG.meta || {};
+  const tech = NDC_DIR_CATALOG.tech_ips || [];
+  const devs = NDC_DIR_CATALOG.devices || [];
+  $('ndc-dir-title').textContent = `${m.customer || m.source_file || NDC_DIR_PROFILE_ID} (${devs.length})`;
+  $('ndc-dir-meta').textContent = [
+    m.plant_nr ? 'Plant ' + m.plant_nr : '',
+    m.description || '',
+    m.subnet_id ? `${m.subnet_id} / ${m.netmask || ''}` : '',
+    m.gateway ? 'GW ' + m.gateway : '',
+    m.vlan_id ? 'VLAN ' + m.vlan_id : '',
+    tech.length ? `Tech Pool: ${tech[0]}..${tech[tech.length - 1]} (${tech.length})` : ''
+  ].filter(Boolean).join(' • ');
+  updateDirDnsBadge(LAST_STATE.fm);
+
+  const q = ($('ndc-dir-search').value || '').trim().toLowerCase();
+  const filtered = devs.filter(d => {
+    if (NDC_DIR_ROLE === 'net') { if (d.role !== 'switch' && d.role !== 'router') return false; }
+    else if (NDC_DIR_ROLE === 'oem') { if (d.role !== 'oem' && d.role !== 'energy' && d.role !== 'device') return false; }
+    else if (NDC_DIR_ROLE !== 'all' && d.role !== NDC_DIR_ROLE) return false;
+    if (!q) return true;
+    return [d.ip, d.eq, d.machine, d.desc, d.host, d.role].join(' ').toLowerCase().includes(q);
+  });
+
+  const tb = $('ndc-dir-tbody');
+  tb.innerHTML = filtered.map((d, idx) => {
+    const showVnc = (d.role === 'hmi' || d.role === 'ipc');
+    const vncBtns = showVnc
+      ? `<a class="btn xs accent" href="vnc://${esc(d.ip)}:5900">VNC ↗</a><button type="button" class="btn xs ghost" data-ndc-dlvnc="${idx}">.vnc</button><button type="button" class="btn xs ghost" data-ndc-copy="${idx}">Copy</button>`
+      : '';
+    return `
+      <tr>
+        <td><code class="mono">${esc(d.ip)}</code>${d.real_ip ? `<div class="muted sm mono">real ${esc(d.real_ip)}</div>` : ''}</td>
+        <td><span class="badge ${roleBadgeClass(d.role)} mono">${esc((d.role || 'device').toUpperCase())}</span></td>
+        <td><strong>${esc(d.machine || d.eq || '—')}</strong>${d.eq && d.machine ? `<div class="muted sm mono">${esc(d.eq)}</div>` : ''}</td>
+        <td>${esc(d.desc || '—')}${d.host ? `<div class="muted sm mono">${esc(d.host)}</div>` : ''}</td>
+        <td style="white-space:nowrap;">
+          <div class="btn-row" style="gap:4px;">
+            <button type="button" class="btn xs ghost" data-ndc-probe="${idx}">Probe</button>
+            <a class="btn xs ghost" href="http://${esc(d.ip)}" target="_blank" rel="noopener noreferrer">Web ↗</a>
+            ${vncBtns}
+          </div>
+          <div class="ndc-probe-inline" id="ndc-prb-${idx}"></div>
+        </td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">No matching devices</td></tr>';
+
+  tb.querySelectorAll('[data-ndc-dlvnc]').forEach(btn => {
+    btn.onclick = () => {
+      const d = filtered[Number(btn.dataset.ndcDlvnc)];
+      downloadVncFile(d.ip, d.host || d.machine || d.eq || d.ip);
+    };
+  });
+  tb.querySelectorAll('[data-ndc-copy]').forEach(btn => {
+    btn.onclick = () => {
+      const d = filtered[Number(btn.dataset.ndcCopy)];
+      navigator.clipboard?.writeText(d.ip + ':5900');
+      toast('Copied ' + d.ip + ':5900', 'success', 2000);
+    };
+  });
+  tb.querySelectorAll('[data-ndc-probe]').forEach(btn => {
+    btn.onclick = async () => {
+      const idx = Number(btn.dataset.ndcProbe);
+      const d = filtered[idx];
+      const outEl = $('ndc-prb-' + idx);
+      if (outEl) outEl.innerHTML = '<span class="muted sm">Probing...</span>';
+      await withBusy(btn, '...', async () => {
+        try {
+          const portsStr = rolePorts(d.role);
+          const pr = await ubusPollJob('luci.poaui-diag', 'device_probe', { ip: d.ip, ports: portsStr });
+          if (!outEl) return;
+          if (!pr || pr.error) {
+            outEl.innerHTML = `<span class="muted sm">${esc((pr && pr.error) || 'Failed')}</span>`;
+            return;
+          }
+          const pills = [ `<span class="badge ${pr.ping ? 'green' : 'gray'}">ICMP ${pr.ping ? 'OK' : '—'}</span>` ];
+          const pMap = pr.ports || {};
+          Object.keys(pMap).forEach(port => {
+            pills.push(`<span class="badge ${pMap[port] ? 'green' : 'gray'}">:${esc(port)} ${pMap[port] ? 'OPEN' : '—'}</span>`);
+          });
+          outEl.innerHTML = pills.join('');
+        } catch (e) {
+          if (outEl) outEl.innerHTML = `<span class="muted sm">${esc(e.message)}</span>`;
+        }
+      });
+    };
+  });
+}
+
+(function bindNdcUi() {
+  const dz = $('ndc-dropzone');
+  const inp = $('ndc-file-input');
+  if (inp) inp.onchange = (e) => { if (e.target.files && e.target.files[0]) handleNdcFile(e.target.files[0]); inp.value = ''; };
+  if (dz) {
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('dragover'); };
+    dz.ondragleave = () => dz.classList.remove('dragover');
+    dz.ondrop = (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) handleNdcFile(e.dataTransfer.files[0]);
+    };
+  }
+  const shSel = $('ndc-sheet-sel');
+  if (shSel) shSel.onchange = () => { NDC_SHEET_IDX = Number(shSel.value) || 0; renderNdcPreview(); };
+  const addBtn = $('ndc-tech-add-btn');
+  if (addBtn) addBtn.onclick = () => {
+    const ip = $('ndc-tech-add-ip').value.trim();
+    const mask = $('ndc-mask').value.trim() || '255.255.255.0';
+    const gw = $('ndc-gw').value.trim();
+    if (!validIpv4(ip) || !validHostInSubnet(ip, mask)) return toast('Enter a valid host IPv4 in the line subnet', 'error');
+    if (gw && ip === gw) return toast('Technician IP cannot equal Gateway', 'error');
+    const s = currentNdcSheet();
+    if (s && s.subnet_id && !sameSubnet(ip, s.subnet_id, mask)) return toast('IP is outside line subnet ' + s.subnet_id + '/' + mask, 'error');
+    if (!NDC_TECH_POOL.includes(ip)) NDC_TECH_POOL.push(ip);
+    if (!NDC_TECH_SELECTED.includes(ip)) NDC_TECH_SELECTED.push(ip);
+    $('ndc-tech-add-ip').value = '';
+    renderNdcTechChips();
+    if (s) $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+  };
+  const saveBtn = $('ndc-save-btn');
+  if (saveBtn) saveBtn.onclick = () => saveNdcProfile(false);
+  const saveConnBtn = $('ndc-save-connect-btn');
+  if (saveConnBtn) saveConnBtn.onclick = () => saveNdcProfile(true);
+  const clrBtn = $('ndc-clear-btn');
+  if (clrBtn) clrBtn.onclick = () => {
+    NDC_PARSED = null;
+    NDC_TECH_POOL = [];
+    NDC_TECH_SELECTED = [];
+    $('ndc-preview').classList.add('hidden');
+    $('ndc-sheet-row').classList.add('hidden');
+  };
+  const dirSearch = $('ndc-dir-search');
+  if (dirSearch) dirSearch.oninput = renderNdcDirectory;
+  document.querySelectorAll('#ndc-role-chips .chip').forEach(btn => {
+    btn.onclick = () => {
+      NDC_DIR_ROLE = btn.dataset.nrole;
+      document.querySelectorAll('#ndc-role-chips .chip').forEach(x => x.classList.toggle('active', x === btn));
+      renderNdcDirectory();
+    };
+  });
+  const dirScanBtn = $('ndc-dir-scan-btn');
+  if (dirScanBtn) dirScanBtn.onclick = async () => {
+    if (!NDC_DIR_CATALOG || !(NDC_DIR_CATALOG.tech_ips || []).length) return toast('No technician IPs in this line catalog', 'warn');
+    const outEl = $('ndc-dir-scan-out');
+    outEl.classList.remove('hidden');
+    outEl.textContent = 'Scanning technician pool on eth1...';
+    await withBusy(dirScanBtn, 'Scanning...', async () => {
+      const ipsStr = NDC_DIR_CATALOG.tech_ips.join(' ');
+      const sub = NDC_DIR_CATALOG.tech_ips[0].split('.').slice(0, 3).join('.');
+      const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: NDC_DIR_PROFILE_ID, ips: ipsStr });
+      if (!r || r.error) { outEl.textContent = (r && r.error) || 'Scan failed'; return; }
+      renderOtScanResult(outEl, r, 'Technician Pool');
+    });
+  };
+})();
 
 $('fm-prof-save').onclick = async () => {
   const name = $('fm-prof-name').value.trim();
@@ -1981,20 +2488,59 @@ $('fm-prof-save').onclick = async () => {
   }
 };
 
-function loadProfile(p) {
+async function loadProfile(p) {
   SELECTED_MODE = p.mode || 'krones_machine';
-  $('fm-ip').value = p.ot_ip || '';
+  SELECTED_PROFILE_ID = p.id || '';
+  let chosenIp = p.ot_ip || '';
+  $('fm-ip').value = chosenIp;
   $('fm-mask').value = p.ot_netmask || '255.255.255.0';
   $('fm-gw').value = p.ot_gateway || '';
   $('fm-routes').value = p.ot_routes || '';
   updateOtFormVisibility();
+
+  if (p.has_catalog) inspectLineProfile(p, true);
+
+  // For NDC profiles with a tech pool and cable plugged in, scan tech IPs first and pick the first free IP
+  if (p.mode === 'krones_line' && p.tech_ips && LAST_STATE.ov && LAST_STATE.ov.eth1_link === 1) {
+    setBanner('fm-status-msg', `Scanning technician IP pool for '${p.name}'...`, 'info');
+    try {
+      const sub = (p.ot_ip || '192.168.0.240').split('.').slice(0, 3).join('.');
+      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: p.id, ips: p.tech_ips });
+      const scanOut = $('fm-scan-out');
+      if (scanOut && sr) {
+        scanOut.classList.remove('hidden');
+        renderOtScanResult(scanOut, sr, `Technician Pool (${p.name})`);
+      }
+      const freeIps = (sr && sr.suggested_free) || [];
+      if (sr && sr.carrier === 1 && !freeIps.length) {
+        setBanner('fm-status-msg', `CONFLICT: All Technician IPs for '${p.name}' are in use on eth1!`, 'error');
+        toast('All Technician IPs are in use!', 'error', 6000);
+        return;
+      }
+      if (freeIps.length) {
+        chosenIp = freeIps[0];
+        $('fm-ip').value = chosenIp;
+        updateOtPreview();
+        renderBlueprintNow();
+      }
+    } catch (e) {}
+  }
+
   $('fm-apply-btn').click();
 }
 
 async function delProfile(id) {
-  const ok = await showConfirm('Delete Profile?', 'Remove this saved Krones profile permanently?');
+  const ok = await showConfirm('Delete Profile?', 'Remove this saved Krones profile and any uploaded NDC catalog permanently?');
   if (!ok) return;
   await ubus('luci.fieldmode', 'delete_profile', { id });
+  if (SELECTED_PROFILE_ID === id) SELECTED_PROFILE_ID = '';
+  if (NDC_DIR_PROFILE_ID === id) {
+    NDC_DIR_PROFILE_ID = '';
+    NDC_DIR_CATALOG = null;
+    NDC_LAST_LOADED_CAT_ID = '';
+    const card = $('ndc-dir-card');
+    if (card) card.classList.add('hidden');
+  }
   toast('Profile removed', 'info');
   refreshSecondary();
 }
@@ -2209,3 +2755,8 @@ $('sys-reboot-btn').onclick = async () => {
 if (SID) {
   ubus('luci.poaui', 'overview').then(showApp).catch(logout);
 }
+
+document.querySelectorAll('[data-goto]').forEach(b => { b.addEventListener('click', () => switchTab(b.dataset.goto)); });
+document.querySelectorAll('[data-tool]').forEach(b => {
+  b.addEventListener('click', () => { const [h, p, m] = b.dataset.tool.split('|'); presetTool(h, p, m); });
+});

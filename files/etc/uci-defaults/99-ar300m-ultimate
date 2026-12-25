@@ -12,7 +12,11 @@ if [ -z "$cur_zone" ] || [ "$cur_zone" = "UTC" ]; then
   uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
 fi
 
-[ -n "$(uci -q get system.@system[0].log_size || echo "")" ] || uci set system.@system[0].log_size='64'
+cur_log_size="$(uci -q get system.@system[0].log_size || echo "")"
+case "$cur_log_size" in
+  ''|*[!0-9]*) uci set system.@system[0].log_size='256' ;;
+  *) [ "$cur_log_size" -lt 256 ] && uci set system.@system[0].log_size='256' || true ;;
+esac
 
 cur_zram="$(uci -q get system.@system[0].zram_comp_algo || echo "")"
 if [ -z "$cur_zram" ] || [ "$cur_zram" = "lz4" ]; then
@@ -115,13 +119,17 @@ if ! uci -q get firewall.wg_to_lan >/dev/null 2>&1; then
 fi
 uci commit firewall
 
-# DNS: balanced cache defaults + idempotent rebind allow for Tailscale MagicDNS & poa-srv.eu
+# DNS: balanced cache defaults + idempotent rebind allow for Tailscale MagicDNS and the split-DNS sites
 [ -n "$(uci -q get dhcp.@dnsmasq[0].cachesize || echo "")" ] || uci set dhcp.@dnsmasq[0].cachesize='1500'
 [ -n "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl || echo "")" ] || uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
-uci -q del_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
-uci add_list dhcp.@dnsmasq[0].rebind_domain='poa-srv.eu'
+for key in rov_domain brato_domain; do
+  dom="$(uci -q get "poaui.split_dns.${key}" || echo "")"
+  [ -n "$dom" ] || continue
+  uci -q del_list dhcp.@dnsmasq[0].rebind_domain="$dom" || true
+  uci add_list dhcp.@dnsmasq[0].rebind_domain="$dom"
+done
 mkdir -p /tmp/poa-dns
 chmod 755 /tmp/poa-dns
 if [ ! -f /tmp/poa-dns/split.servers ]; then
@@ -139,11 +147,11 @@ uci commit dhcp
 if ! uci -q get poaui.split_dns >/dev/null 2>&1; then
   uci set poaui.split_dns=split_dns
   uci set poaui.split_dns.enabled='1'
-  uci set poaui.split_dns.rov_domain='rov.poa-srv.eu'
-  uci set poaui.split_dns.rov_dns='10.10.50.11'
-  uci set poaui.split_dns.brato_domain='brato.poa-srv.eu'
+  uci set poaui.split_dns.rov_domain=''
+  uci set poaui.split_dns.rov_dns=''
+  uci set poaui.split_dns.brato_domain=''
   uci set poaui.split_dns.brato_dns=''
-  uci set poaui.split_dns.ts_domain='tail75a8b2.ts.net'
+  uci set poaui.split_dns.ts_domain=''
   uci set poaui.split_dns.ts_dns='100.100.100.100'
   uci commit poaui
 fi
@@ -165,10 +173,32 @@ esac
 [ -n "$(uci -q get uhttpd.main.redirect_https || echo "")" ] || uci set uhttpd.main.redirect_https='1'
 uci commit uhttpd
 
+# Wireless (ath9k AR9531): safe defaults for single-radio AP+STA stability without clobbering SSID/key/country
+if uci -q get wireless.radio0 >/dev/null 2>&1; then
+  cur_ht="$(uci -q get wireless.radio0.htmode || echo "")"
+  rep_dis="$(uci -q get wireless.rep_sta.disabled || echo "1")"
+  if [ -z "$cur_ht" ]; then
+    uci set wireless.radio0.htmode='HT20'
+  elif [ "$rep_dis" = "0" ]; then
+    case "$cur_ht" in
+      HT40|HT40+|HT40-) uci set wireless.radio0.htmode='HT20' ;;
+    esac
+  fi
+fi
+if uci -q get wireless.default_radio0 >/dev/null 2>&1; then
+  [ -n "$(uci -q get wireless.default_radio0.uapsd || echo "")" ] || uci set wireless.default_radio0.uapsd='0'
+  [ -n "$(uci -q get wireless.default_radio0.wpa_group_rekey || echo "")" ] || uci set wireless.default_radio0.wpa_group_rekey='86400'
+  [ -n "$(uci -q get wireless.default_radio0.disassoc_low_ack || echo "")" ] || uci set wireless.default_radio0.disassoc_low_ack='1'
+fi
+if uci -q get wireless.radio0 >/dev/null 2>&1 || uci -q get wireless.default_radio0 >/dev/null 2>&1; then
+  uci commit wireless
+fi
+
 # Enable tailscale, ar300m-guard, and poa-smartmode on boot
 /etc/init.d/tailscale enable
 /etc/init.d/ar300m-guard enable
 [ -x /etc/init.d/poa-smartmode ] && /etc/init.d/poa-smartmode enable || true
+[ -x /etc/init.d/poa-l2-guard ] && /etc/init.d/poa-l2-guard enable || true
 [ -x /etc/init.d/poa-split-dns ] && /etc/init.d/poa-split-dns enable || true
 [ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true
 

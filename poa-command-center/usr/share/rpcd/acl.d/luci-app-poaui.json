@@ -5,8 +5,8 @@
 			"ubus": {
 				"poa.guard": [ "status" ],
 				"luci.poaui": [ "overview", "ap_get", "net_inspect", "logs", "smart_status" ],
-				"luci.poaui-diag": [ "ot_scan", "tool_test", "job_status" ],
-				"luci.fieldmode": [ "status", "probe", "job_status" ],
+				"luci.poaui-diag": [ "ot_scan", "device_probe", "tool_test", "job_status" ],
+				"luci.fieldmode": [ "status", "probe", "get_line_catalog", "job_status" ],
 				"luci.repeater": [ "status", "scan", "job_status" ],
 				"luci.tailscale": [ "status", "job_status" ]
 			}

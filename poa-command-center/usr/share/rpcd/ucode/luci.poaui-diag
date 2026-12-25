@@ -50,11 +50,13 @@ function getIfaceNeighbors(devName) {
 
 const methods = {
 	ot_scan: {
-		args: { subnet: '', async: false },
+		args: { subnet: '', ips: '', profile_id: '', async: false },
 		call: function(req) {
 			const a = req.args || {};
 			const asyncOnly = rpc.asBool(a.async, false);
 			let sub = trim(`${a.subnet ?? ''}`);
+			const ipsRaw = trim(`${a.ips ?? ''}`);
+			const profileId = trim(`${a.profile_id ?? ''}`);
 			const u = cursor();
 			u.load('fieldmode');
 			const curMode = u.get('fieldmode', 'global', 'mode') || 'travel';
@@ -63,8 +65,44 @@ const methods = {
 				const p = split(oip, '.');
 				sub = length(p) >= 3 ? `${p[0]}.${p[1]}.${p[2]}` : '192.168.0';
 			}
-			if (!rpc.validPrefix3(sub)) {
-				return { error: 'Invalid subnet prefix' };
+
+			let candidates = [];
+			if (ipsRaw) {
+				const seen = {};
+				for (let c in split(ipsRaw, /[ \t\r\n,;]+/)) {
+					if (!c) continue;
+					if (!rpc.validIpv4(c)) continue;
+					if (seen[c]) continue;
+					seen[c] = true;
+					push(candidates, c);
+					if (length(candidates) >= 32) break;
+				}
+				if (length(candidates) == 0) {
+					return { error: 'No valid IPv4 addresses in scan list' };
+				}
+			} else if (profileId && profileId != 'global' && match(profileId, /^[a-zA-Z0-9_]+$/)) {
+				const ptech = trim(`${u.get('fieldmode', profileId, 'tech_ips') ?? ''}`);
+				if (ptech) {
+					const seen = {};
+					for (let c in split(ptech, /[ \t\r\n,;]+/)) {
+						if (!c || !rpc.validIpv4(c) || seen[c]) continue;
+						seen[c] = true;
+						push(candidates, c);
+						if (length(candidates) >= 32) break;
+					}
+				}
+			}
+
+			if (length(candidates) == 0) {
+				if (!rpc.validPrefix3(sub)) {
+					return { error: 'Invalid subnet prefix' };
+				}
+				for (let h in [ 235, 240, 241, 245, 249 ]) {
+					push(candidates, `${sub}.${h}`);
+				}
+			} else if (!rpc.validPrefix3(sub)) {
+				const p0 = split(candidates[0], '.');
+				sub = `${p0[0]}.${p0[1]}.${p0[2]}`;
 			}
 
 			const carrierPath = getenv('POA_CARRIER_FILE') || '/sys/class/net/eth1/carrier';
@@ -79,24 +117,73 @@ const methods = {
 				}
 				const carrier = int(rpc.rf(carrierPath, '0'));
 				if (carrier != 1) {
-					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: neighbors, suggested_free: [] };
+					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: neighbors, suggested_free: [], results: [] };
 				}
 				const suggested = [];
-				for (let h in [ 235, 240, 241, 245, 249 ]) {
-					const cand = `${sub}.${h}`;
+				const results = [];
+				for (let cand in candidates) {
 					const ar = rpc.execTaskCmd([ 'arping', '-D', '-I', probeDev, '-c', '1', '-w', '1', '--', cand ], 3000, null);
-					const busy = (ar.rc == 1) || !!match(ar.out || '', /Unicast reply|Broadcast reply|Broadcast request|Received [1-9]/i);
-					if (!busy && ar.rc === 0) {
-						push(suggested, cand);
+					const outTxt = ar.out || '';
+					const busy = (ar.rc == 1) || !!match(outTxt, /Unicast reply|Broadcast reply|Broadcast request|Received [1-9]/i);
+					let mac = '';
+					if (busy) {
+						const mm = match(outTxt, /\[([0-9a-fA-F:]{17})\]/);
+						if (mm) mac = lc(mm[1]);
 					}
+					const isFree = (!busy && ar.rc === 0);
+					if (isFree) push(suggested, cand);
+					push(results, { ip: cand, free: isFree, mac: mac });
 				}
-				return { prefix: sub, carrier: carrier, probe_dev: probeDev, neighbors: neighbors, suggested_free: suggested };
+				return { prefix: sub, carrier: carrier, probe_dev: probeDev, neighbors: neighbors, suggested_free: suggested, results: results };
 			}, {
 				asyncOnly: asyncOnly,
 				waitMs: 12000,
-				dedupKey: `ot_scan_${sub}`,
+				dedupKey: `ot_scan_${sub}_${join(',', candidates)}`,
 				pendingPayload: function() {
-					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: [], suggested_free: [] };
+					return { prefix: sub, carrier: 0, probe_dev: probeDev, neighbors: [], suggested_free: [], results: [] };
+				}
+			});
+		}
+	},
+
+	device_probe: {
+		args: { ip: '', ports: '', async: false },
+		call: function(req) {
+			const a = req.args || {};
+			const ip = trim(`${a.ip ?? ''}`);
+			const portsRaw = trim(`${a.ports ?? ''}`);
+			const asyncOnly = rpc.asBool(a.async, false);
+
+			if (!rpc.validIpv4(ip)) {
+				return { error: 'Invalid IP' };
+			}
+
+			const portList = [];
+			const seen = {};
+			if (portsRaw) {
+				for (let ps in split(portsRaw, /[ \t\r\n,;]+/)) {
+					if (!ps || !match(ps, /^[0-9]+$/) || length(ps) > 5) continue;
+					const pn = int(ps);
+					if (pn < 1 || pn > 65535 || seen[pn]) continue;
+					seen[pn] = true;
+					push(portList, pn);
+					if (length(portList) >= 5) break;
+				}
+			}
+			if (length(portList) == 0) push(portList, 80);
+
+			return jobs.run(req, 'dev_probe', function() {
+				const pingOk = system([ 'ping', '-c', '1', '-W', '1', '--', ip ], 2500) == 0 ? 1 : 0;
+				const portRes = {};
+				for (let p in portList) {
+					portRes[`${p}`] = rpc.tcpProbe(ip, p, 1200) ? 1 : 0;
+				}
+				return { ip: ip, ping: pingOk, ports: portRes };
+			}, {
+				asyncOnly: asyncOnly,
+				waitMs: 12000,
+				pendingPayload: function() {
+					return { ip: ip, ping: 0, ports: {} };
 				}
 			});
 		}

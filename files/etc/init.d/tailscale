@@ -25,9 +25,12 @@ start_service() {
 		TS_NO_LOGS_NO_SUPPORT=true \
 		TS_DEBUG_FIREWALL_MODE=nftables
 
+	# Suppress tailscaled stdout/stderr: [v1] magicsock/netcheck chatter every ~6s
+	# evicts Wi-Fi and system events from logd. Health is monitored via tailscaled.sock
+	# and ar300m-guard.
 	procd_set_param respawn 3600 5 5
-	procd_set_param stdout 1
-	procd_set_param stderr 1
+	procd_set_param stdout 0
+	procd_set_param stderr 0
 	procd_close_instance
 }
 

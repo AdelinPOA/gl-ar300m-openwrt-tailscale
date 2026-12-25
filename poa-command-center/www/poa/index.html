@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
   <meta name="theme-color" content="#060911">
   <title>POA-WRT v3 • Command Center</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233b82f6'/%3E%3Cpath d='M16 6L6 11l10 5 10-5-10-5zM6 21l10 5 10-5M6 16l10 5 10-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -150,10 +151,10 @@
         </div>
         <div class="topbar-right">
           <span id="top-conn-pill" class="pill amber hidden">Reconnecting...</span>
-          <button id="top-turbo-pill" class="pill turbo clickable hidden" onclick="switchTab('wifi')" title="Turbo RF Regulatory Unlock Active">⚡ TURBO RF</button>
-          <button id="top-smart-pill" class="pill cyan clickable" onclick="switchTab('krones')" title="Smart Auto-Mode status">Smart: Auto</button>
-          <button id="top-mode-pill" class="pill blue clickable" onclick="switchTab('krones')">Travel Mode</button>
-          <button id="top-ts-pill" class="pill gray clickable" onclick="switchTab('vpn')">Tailscale</button>
+          <button id="top-turbo-pill" class="pill turbo clickable hidden" data-goto="wifi" title="Turbo RF Regulatory Unlock Active">⚡ TURBO RF</button>
+          <button id="top-smart-pill" class="pill cyan clickable" data-goto="krones" title="Smart Auto-Mode status">Smart: Auto</button>
+          <button id="top-mode-pill" class="pill blue clickable" data-goto="krones">Travel Mode</button>
+          <button id="top-ts-pill" class="pill gray clickable" data-goto="vpn">Tailscale</button>
           <button id="refresh-btn" class="btn ghost sm" title="Refresh now">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <span>Refresh</span>
@@ -172,7 +173,7 @@
           </div>
           <div class="btn-row">
             <button id="smart-banner-apply" class="btn sm accent">Apply Recommended</button>
-            <button class="btn sm ghost" onclick="switchTab('krones')">Inspect →</button>
+            <button class="btn sm ghost" data-goto="krones">Inspect →</button>
           </div>
         </div>
 
@@ -198,7 +199,7 @@
               <span class="badge blue" id="kpi-mode-tag">WAN</span>
             </div>
             <div id="kpi-mode" class="kpi-val">—</div>
-            <button class="btn sm ghost full" onclick="switchTab('krones')">Switch Mode →</button>
+            <button class="btn sm ghost full" data-goto="krones">Switch Mode →</button>
           </div>
 
           <div class="card kpi">
@@ -218,7 +219,7 @@
             <div id="kpi-rf-val" class="kpi-val mono">— dBm</div>
             <div class="kpi-sub-row">
               <span id="kpi-rf-sub" class="muted sm mono">Ch — • HT20</span>
-              <button class="btn xs ghost" onclick="switchTab('wifi')">RF / Turbo →</button>
+              <button class="btn xs ghost" data-goto="wifi">RF / Turbo →</button>
             </div>
           </div>
 
@@ -731,6 +732,105 @@
             </div>
           </div>
         </div>
+
+        <!-- Krones NDC Line Upload & Parser -->
+        <div class="card" style="margin-top:16px;">
+          <div class="card-head">
+            <div class="head-left">
+              <h3>Upload Krones Line Network (NDC Export)</h3>
+              <span class="badge blue mono">.xlsx / .csv</span>
+            </div>
+            <span class="muted sm">100% offline parser • EN &amp; DE templates</span>
+          </div>
+
+          <label id="ndc-dropzone" class="ndc-dropzone" for="ndc-file-input">
+            <input id="ndc-file-input" type="file" accept=".xlsx,.csv,.tsv" hidden>
+            <strong>Drop Krones NDC Excel (.xlsx) or CSV here</strong>
+            <span class="muted sm">Extracts subnet, mask, gateway, VLAN, technician IP pool &amp; full device directory (LAN stays 192.168.8.x + NAT; zero rogue DHCP on the line)</span>
+          </label>
+
+          <div id="ndc-sheet-row" class="btn-row hidden" style="margin-top:10px;">
+            <label class="muted sm" for="ndc-sheet-sel">Worksheet:</label>
+            <select id="ndc-sheet-sel" class="select-sm"></select>
+          </div>
+
+          <div id="ndc-preview" class="ndc-preview hidden">
+            <div class="rf-metrics-strip" id="ndc-meta-strip">
+              <div class="rf-metric"><span class="rf-m-label">Customer / Location</span><strong id="ndc-m-cust" class="sm">—</strong></div>
+              <div class="rf-metric"><span class="rf-m-label">Plant / Description</span><strong id="ndc-m-plant" class="sm">—</strong></div>
+              <div class="rf-metric"><span class="rf-m-label">Subnet / Mask</span><strong id="ndc-m-sub" class="mono sm">—</strong></div>
+              <div class="rf-metric"><span class="rf-m-label">Gateway / VLAN</span><strong id="ndc-m-gw" class="mono sm">—</strong></div>
+              <div class="rf-metric"><span class="rf-m-label">Devices / Tech IPs</span><strong id="ndc-m-cnt" class="mono sm">—</strong></div>
+            </div>
+
+            <div id="ndc-warnings" class="alert warn hidden" style="margin-top:10px;"></div>
+
+            <div class="form-grid" style="margin-top:12px;">
+              <div class="form-row">
+                <div class="field"><label>Profile Name</label><input id="ndc-name" type="text" maxlength="64" placeholder="Customer - Line Name"></div>
+                <div class="field"><label>Save As</label><select id="ndc-overwrite-sel"></select></div>
+              </div>
+              <div class="form-row">
+                <div class="field"><label>Netmask</label><input id="ndc-mask" type="text" class="mono" placeholder="255.255.255.128"></div>
+                <div class="field"><label>Line Gateway</label><input id="ndc-gw" type="text" class="mono" placeholder="e.g. 10.245.16.129"></div>
+              </div>
+              <div class="field"><label>Extra Line Subnets (optional CIDR, space-separated)</label><input id="ndc-routes" type="text" class="mono" placeholder="e.g. 10.245.16.0/24"></div>
+            </div>
+
+            <div style="margin-top:12px;">
+              <div class="card-head" style="margin-bottom:6px;">
+                <span class="sm"><strong>Technician IP Pool</strong> <span class="muted">(strict auto-selection — click to toggle)</span></span>
+                <div class="btn-row">
+                  <input id="ndc-tech-add-ip" type="text" class="search-sm mono" placeholder="Add tech IP...">
+                  <button type="button" id="ndc-tech-add-btn" class="btn xs ghost">+ Add</button>
+                </div>
+              </div>
+              <div id="ndc-tech-chips" class="ndc-tech-chips"></div>
+            </div>
+
+            <div class="btn-row" style="margin-top:14px;">
+              <button type="button" id="ndc-save-btn" class="btn primary">Save Line Profile</button>
+              <button type="button" id="ndc-save-connect-btn" class="btn accent">Save &amp; Auto-Connect (Scan Free IP)</button>
+              <button type="button" id="ndc-clear-btn" class="btn ghost">Clear</button>
+            </div>
+            <div id="ndc-status-msg" class="action-banner hidden" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <!-- Krones Line Device Directory -->
+        <div id="ndc-dir-card" class="card hidden" style="margin-top:16px;">
+          <div class="card-head">
+            <div class="head-left">
+              <h3>Line Device Directory</h3>
+              <span id="ndc-dir-title" class="badge blue">—</span>
+              <span id="ndc-dir-dns-badge" class="badge gray mono">Local DNS: Inactive</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="ndc-dir-scan-btn" class="btn sm accent">Scan Technician Pool</button>
+              <input id="ndc-dir-search" type="text" class="search-sm" placeholder="Filter machine, IP, host...">
+            </div>
+          </div>
+
+          <div id="ndc-dir-meta" class="muted sm mono" style="margin-bottom:10px;">—</div>
+          <div id="ndc-dir-scan-out" class="probe-panel hidden" style="margin-bottom:10px;"></div>
+
+          <div class="chip-row" id="ndc-role-chips" style="margin-bottom:10px;">
+            <button type="button" class="chip active" data-nrole="all">All</button>
+            <button type="button" class="chip" data-nrole="plc">PLC</button>
+            <button type="button" class="chip" data-nrole="hmi">HMI</button>
+            <button type="button" class="chip" data-nrole="net">Switch / Router</button>
+            <button type="button" class="chip" data-nrole="ipc">IPC</button>
+            <button type="button" class="chip" data-nrole="drive">Drive</button>
+            <button type="button" class="chip" data-nrole="oem">OEM / Energy</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="ndc-dir-table">
+              <thead><tr><th>IP</th><th>Role</th><th>Equipment / Machine</th><th>Description / Hostname</th><th>Actions</th></tr></thead>
+              <tbody id="ndc-dir-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 4: VPN -->
@@ -798,11 +898,11 @@
             <span>Auto-forward Homelab &amp; MagicDNS when Tailscale is up (paused on OT / Captive Portal)</span>
           </label>
           <div class="form-grid">
-            <div class="field"><label>Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.poa-srv.eu"></div>
-            <div class="field"><label>Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.10.50.11"></div>
-            <div class="field"><label>Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.poa-srv.eu"></div>
+            <div class="field"><label>Site 1 Domain (rov)</label><input id="sdns-rov-domain" type="text" class="mono" placeholder="rov.example.net"></div>
+            <div class="field"><label>Site 1 DNS IP</label><input id="sdns-rov-dns" type="text" class="mono" placeholder="10.0.50.11"></div>
+            <div class="field"><label>Site 2 Domain (brato)</label><input id="sdns-brato-domain" type="text" class="mono" placeholder="brato.example.net"></div>
             <div class="field"><label>Site 2 DNS IP</label><input id="sdns-brato-dns" type="text" class="mono" placeholder="optional, e.g. 10.12.50.11"></div>
-            <div class="field"><label>MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="tail75a8b2.ts.net"></div>
+            <div class="field"><label>MagicDNS Domain</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
             <div class="field"><label>MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
           </div>
           <div class="btn-row" style="margin-top:12px;">
@@ -845,11 +945,11 @@
               </div>
             </div>
             <div class="chip-row" style="margin-bottom:10px;">
-              <button class="chip" onclick="presetTool('1.1.1.1','','ping')">Ping 1.1.1.1</button>
-              <button class="chip" onclick="presetTool('100.100.100.100','','ping')">Ping MagicDNS</button>
-              <button class="chip" onclick="presetTool('192.168.0.2','102','tcp')">PLC S7 :102</button>
-              <button class="chip" onclick="presetTool('192.168.0.250','5900','tcp')">HMI VNC :5900</button>
-              <button class="chip" onclick="presetTool('cloudflare.com','','dns')">DNS Check</button>
+              <button class="chip" data-tool="1.1.1.1||ping">Ping 1.1.1.1</button>
+              <button class="chip" data-tool="100.100.100.100||ping">Ping MagicDNS</button>
+              <button class="chip" data-tool="192.168.0.2|102|tcp">PLC S7 :102</button>
+              <button class="chip" data-tool="192.168.0.250|5900|tcp">HMI VNC :5900</button>
+              <button class="chip" data-tool="cloudflare.com||dns">DNS Check</button>
             </div>
             <div class="form-row">
               <div class="field"><label>Host / IP / Domain</label><input id="tool-host" type="text" placeholder="1.1.1.1 or 192.168.0.2" class="mono"></div>
@@ -1003,6 +1103,7 @@
   <div id="toast-stack" class="toast-stack"></div>
 
   <script src="topo.js"></script>
+  <script src="ndc.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

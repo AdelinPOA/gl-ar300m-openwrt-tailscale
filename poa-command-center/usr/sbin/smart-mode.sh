@@ -2,7 +2,7 @@
 # POA-WRT Smart Auto-Mode Detection & Safe Switching Engine
 # Safely classifies eth1 (WAN/OT):
 #   1. no_cable          -> travel (optional auto-revert when unplugged)
-#   2. wan_dhcp          -> travel (DHCP server responded; zero rogue DHCP)
+#   2. wan_dhcp          -> travel (DHCP server responded; advisory only if it belongs to a saved line)
 #   3. krones_line       -> matching saved krones_line profile (RFC 5227 arping -D)
 #   4. krones_machine    -> krones_machine (PROFINET PLC .2 / HMI .250 replied)
 #   5. unknown_ot_silent -> advisory ONLY (suggests krones_l2; NEVER auto-applies!)
@@ -48,6 +48,96 @@ valid_ipv4() {
 	'
 }
 
+valid_netmask() {
+	printf '%s' "$1" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			val = 0
+			for (i = 1; i <= 4; i++) {
+				if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 < 0 || $i + 0 > 255) exit 1
+				val = val * 256 + ($i + 0)
+			}
+			seen_zero = 0
+			ones = 0
+			for (b = 31; b >= 0; b--) {
+				pow2 = 2 ^ b
+				bit = int(val / pow2) % 2
+				if (bit == 1) {
+					if (seen_zero) exit 1
+					ones++
+				} else {
+					seen_zero = 1
+				}
+			}
+			if (ones < 1 || ones > 30) exit 1
+		}
+		END { if (NR != 1) exit 1 }
+	'
+}
+
+valid_host_in_subnet() {
+	awk -v ip="$1" -v m="$2" '
+		function to_int(s,   a, n, v, i) {
+			n = split(s, a, ".")
+			if (n != 4) return -1
+			v = 0
+			for (i = 1; i <= 4; i++) v = v * 256 + (a[i] + 0)
+			return v
+		}
+		function prefix_len(ms,   v, b, pow2, bit, ones) {
+			v = to_int(ms)
+			ones = 0
+			for (b = 31; b >= 0; b--) {
+				pow2 = 2 ^ b
+				bit = int(v / pow2) % 2
+				if (bit == 1) ones++
+				else break
+			}
+			return ones
+		}
+		BEGIN {
+			a = to_int(ip)
+			p = prefix_len(m)
+			if (a < 0 || p < 1 || p > 30) exit 1
+			block = 2 ^ (32 - p)
+			host = a - int(a / block) * block
+			if (host > 0 && host < block - 1) exit 0
+			exit 1
+		}
+	'
+}
+
+same_subnet() {
+	awk -v ip1="$1" -v ip2="$2" -v m="$3" '
+		function to_int(s,   a, n, v, i) {
+			n = split(s, a, ".")
+			if (n != 4) return -1
+			v = 0
+			for (i = 1; i <= 4; i++) v = v * 256 + (a[i] + 0)
+			return v
+		}
+		function prefix_len(ms,   v, b, pow2, bit, ones) {
+			v = to_int(ms)
+			ones = 0
+			for (b = 31; b >= 0; b--) {
+				pow2 = 2 ^ b
+				bit = int(v / pow2) % 2
+				if (bit == 1) ones++
+				else break
+			}
+			return ones
+		}
+		BEGIN {
+			a1 = to_int(ip1); a2 = to_int(ip2)
+			p = prefix_len(m)
+			if (a1 < 0 || a2 < 0 || p < 1 || p > 30) exit 1
+			block = 2 ^ (32 - p)
+			if (int(a1 / block) == int(a2 / block)) exit 0
+			exit 1
+		}
+	'
+}
+
 arp_alive() {
 	ip_t="$1"
 	valid_ipv4 "$ip_t" || return 1
@@ -59,18 +149,114 @@ arp_alive() {
 	printf '%s' "$out" | grep -qiE "Unicast reply|Broadcast reply|Broadcast request|Received [1-9]"
 }
 
-# Echoes a free IP and returns 0, or returns 1 if every candidate is busy
-find_free_ip() {
-	pfx="$1"
-	pref="$2"
-	if [ -n "$pref" ] && valid_ipv4 "$pref" && ! arp_alive "$pref"; then
-		printf '%s' "$pref"
-		return 0
+# True only when the probe itself worked and nobody answered (arping errors are not "free").
+arp_free() {
+	local _out="" _rc=0
+	valid_ipv4 "$1" || return 1
+	_out=$(poa_run_nolock arping -D -I eth1 -c 1 -w 1 -- "$1" 2>&1) || _rc=$?
+	[ "$_rc" -eq 0 ] || return 1
+	! printf '%s' "$_out" | grep -qiE "Unicast reply|Broadcast reply|Broadcast request|Received [1-9]"
+}
+
+# Prints the saved Krones Line profile whose subnet contains a DHCP address ($1).
+line_profile_for_ip() {
+	local _sec="" _gw="" _mask=""
+	for _sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/^fieldmode\.[^.=]+=profile$/{print $2}'); do
+		[ "$(uci -q get "fieldmode.${_sec}.mode" || echo "")" = "krones_line" ] || continue
+		_gw=$(uci -q get "fieldmode.${_sec}.ot_gateway" || echo "")
+		_mask=$(uci -q get "fieldmode.${_sec}.ot_netmask" || echo "255.255.255.0")
+		valid_ipv4 "$_gw" && valid_netmask "$_mask" || continue
+		if same_subnet "$1" "$_gw" "$_mask"; then
+			printf '%s' "$_sec"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# A plant network can run its own DHCP server. If the lease belongs to a saved line,
+# only advise: switching either way without the technician could be wrong.
+report_dhcp_on_line() {
+	local _sec="$1" _ip="$2" _name="" _act=""
+	_name=$(uci -q get "fieldmode.${_sec}.name" || echo "$_sec")
+	if [ "$CUR_MODE" = "krones_line" ]; then
+		_act="Keeping Krones Line"
+	else
+		_act="Select profile $_name manually"
 	fi
-	for h in 240 241 245 249 235; do
-		cand="${pfx}.${h}"
-		if valid_ipv4 "$cand" && ! arp_alive "$cand"; then
-			printf '%s' "$cand"
+	write_state "1" "krones_line" "krones_line" "$_name" "advisory" \
+		"DHCP on eth1 ($_ip) is inside saved line $_name: plant network, not an internet uplink" "$_act" \
+		"$(uci -q get "fieldmode.${_sec}.ot_ip" || echo "")" \
+		"$(uci -q get "fieldmode.${_sec}.ot_netmask" || echo "255.255.255.0")" \
+		"$(uci -q get "fieldmode.${_sec}.ot_gateway" || echo "")" \
+		"$(uci -q get "fieldmode.${_sec}.ot_routes" || echo "")" "$CUR_MODE"
+}
+
+# Echoes a free technician IP and returns 0, or returns 1 if every candidate is busy.
+# Strict NDC mode: when $4 (tech_ips) is non-empty, ONLY IPs listed in tech_ips are ever tried.
+find_free_tech_ip() {
+	local _mask="$1"
+	local _gw="$2"
+	local _pref="$3"
+	local _tech_ips="$4"
+	local _cand="" _anchor="" _pfx="" _h="" _ordered="" _seen=" "
+
+	valid_netmask "$_mask" || _mask="255.255.255.0"
+
+	if [ -n "$_tech_ips" ]; then
+		if [ -n "$_pref" ]; then
+			case " ${_tech_ips} " in
+				*" ${_pref} "*)
+					_ordered="$_pref"
+					_seen=" ${_pref} "
+					;;
+			esac
+		fi
+		for _cand in $_tech_ips; do
+			case "$_seen" in
+				*" ${_cand} "*) continue ;;
+			esac
+			_seen="${_seen}${_cand} "
+			_ordered="${_ordered}${_ordered:+ }${_cand}"
+		done
+		for _cand in $_ordered; do
+			valid_ipv4 "$_cand" || continue
+			valid_host_in_subnet "$_cand" "$_mask" || continue
+			if valid_ipv4 "$_gw"; then
+				[ "$_cand" = "$_gw" ] && continue
+				same_subnet "$_cand" "$_gw" "$_mask" || continue
+			fi
+			if arp_free "$_cand"; then
+				printf '%s' "$_cand"
+				return 0
+			fi
+		done
+		return 1
+	fi
+
+	# Legacy manual profile mode (no NDC tech_ips list)
+	_anchor="$_gw"
+	valid_ipv4 "$_anchor" || _anchor="$_pref"
+	if [ -n "$_pref" ] && valid_ipv4 "$_pref" && valid_host_in_subnet "$_pref" "$_mask"; then
+		if ! valid_ipv4 "$_gw" || { [ "$_pref" != "$_gw" ] && same_subnet "$_pref" "$_gw" "$_mask"; }; then
+			if arp_free "$_pref"; then
+				printf '%s' "$_pref"
+				return 0
+			fi
+		fi
+	fi
+	valid_ipv4 "$_anchor" || return 1
+	_pfx=$(printf '%s' "$_anchor" | awk -F. '{print $1"."$2"."$3}')
+	for _h in 240 241 245 249 235; do
+		_cand="${_pfx}.${_h}"
+		valid_ipv4 "$_cand" || continue
+		valid_host_in_subnet "$_cand" "$_mask" || continue
+		same_subnet "$_cand" "$_anchor" "$_mask" || continue
+		if valid_ipv4 "$_gw" && [ "$_cand" = "$_gw" ]; then
+			continue
+		fi
+		if arp_free "$_cand"; then
+			printf '%s' "$_cand"
 			return 0
 		fi
 	done
@@ -100,7 +286,7 @@ write_state() {
 FIELDMODE_BIN="${POA_FIELDMODE_BIN:-/usr/sbin/field-mode.sh}"
 CARRIER_FILE="${POA_CARRIER_FILE:-/sys/class/net/eth1/carrier}"
 
-POLICY=$(uci -q get poaui.smart.policy || echo "auto")
+POLICY=$(uci -q get poaui.smart.policy || echo "suggest")
 REVERT=$(uci -q get poaui.smart.revert_unplug || echo "1")
 DO_APPLY=0
 if [ "$MODE_FLAG" = "--apply" ]; then
@@ -157,6 +343,10 @@ fi
 # 2. Check for DHCP server on eth1 (non-disruptive read-only JSON probe)
 ETH1_IP=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
 if [ "$CUR_MODE" = "travel" ] && [ -n "$ETH1_IP" ]; then
+	if line_sec="$(line_profile_for_ip "${ETH1_IP%%/*}")"; then
+		report_dhcp_on_line "$line_sec" "${ETH1_IP%%/*}"
+		exit 0
+	fi
 	write_state "1" "wan_dhcp" "travel" "" "high" "Active DHCP WAN lease on eth1 ($ETH1_IP)" "Already in Travel Mode" "" "" "" "" "$CUR_MODE"
 	exit 0
 fi
@@ -178,6 +368,10 @@ if [ -s "$DHCP_OUT" ]; then
 	if [ -n "$DHCP_IP" ] && valid_ipv4 "$DHCP_IP"; then
 		if [ -n "$DHCP_ROUTER" ] && ! valid_ipv4 "$DHCP_ROUTER"; then
 			DHCP_ROUTER=""
+		fi
+		if line_sec="$(line_profile_for_ip "$DHCP_IP")"; then
+			report_dhcp_on_line "$line_sec" "$DHCP_IP"
+			exit 0
 		fi
 		EVID="DHCP server responded on eth1 (Offer: $DHCP_IP${DHCP_ROUTER:+, GW: $DHCP_ROUTER})"
 		ACT="Already in Travel Mode"
@@ -205,48 +399,127 @@ if [ -s "$DHCP_OUT" ]; then
 fi
 
 # 3A. No DHCP -> Check saved Krones Line profiles via RFC 5227 arping -D (zero-IP!)
+MATCHED_PROFS=""
+MATCHED_COUNT=0
+FIRST_HIT=""
 for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/^fieldmode\.[^.=]+=profile$/{print $2}'); do
 	pmode=$(uci -q get "fieldmode.${sec}.mode" || echo "")
 	[ "$pmode" = "krones_line" ] || continue
 	pgw=$(uci -q get "fieldmode.${sec}.ot_gateway" || echo "")
-	if [ -z "$pgw" ] || ! valid_ipv4 "$pgw"; then
-		continue
+	pprobes=$(uci -q get "fieldmode.${sec}.probe_ips" || echo "")
+	hit=""
+	if [ -n "$pgw" ] && valid_ipv4 "$pgw" && arp_alive "$pgw"; then
+		hit="$pgw"
+	elif [ -n "$pprobes" ]; then
+		pcnt=0
+		for pip_c in $pprobes; do
+			[ "$pip_c" = "$pgw" ] && continue
+			valid_ipv4 "$pip_c" || continue
+			pcnt=$((pcnt + 1))
+			if arp_alive "$pip_c"; then
+				hit="$pip_c"
+				break
+			fi
+			[ "$pcnt" -ge 2 ] && break
+		done
 	fi
-	if arp_alive "$pgw"; then
-		pname=$(uci -q get "fieldmode.${sec}.name" || echo "$sec")
-		pip=$(uci -q get "fieldmode.${sec}.ot_ip" || echo "")
-		pmask=$(uci -q get "fieldmode.${sec}.ot_netmask" || echo "255.255.255.0")
-		proutes=$(uci -q get "fieldmode.${sec}.ot_routes" || echo "")
-		pfx=$(printf '%s' "$pgw" | awk -F. '{print $1"."$2"."$3}')
-		if ! free_ip="$(find_free_ip "$pfx" "$pip")"; then
-			EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname), but all candidate technician IPs are in use!"
-			write_state "1" "krones_line" "krones_line" "$pname" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
-			exit 0
-		fi
-		EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname). Free IP: $free_ip"
-		ACT="Already in matching Krones Line profile"
-		if [ "$DO_APPLY" = "1" ] && { [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; }; then
-			logger -t poa-smart "$EVID — auto-switching to Krones Line ($pname)"
-			fm_out="$(POA_SOURCE=smart POA_MANUAL_OVERRIDE=0 "$FIELDMODE_BIN" apply krones_line "$free_ip" "$pmask" "$pgw" "$proutes" "1" 2>&1)"
-			fm_rc=$?
-			if [ "$fm_rc" -eq 0 ]; then
-				CUR_MODE="krones_line"
-				ACT="Auto-switched to Krones Line ($pname)"
-			else
-				logger -t poa-smart "Auto-switch to Krones Line failed: $fm_out"
-				ACT="Auto-switch failed: $fm_out"
-			fi
-		elif [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; then
-			if [ "$MANUAL_OVR" = "1" ]; then
-				ACT="Kept manual mode ($CUR_MODE); suggested Krones Line ($pname)"
-			else
-				ACT="Suggested Krones Line ($pname)"
-			fi
-		fi
-		write_state "1" "krones_line" "krones_line" "$pname" "high" "$EVID" "$ACT" "$free_ip" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
-		exit 0
+	if [ -n "$hit" ]; then
+		MATCHED_PROFS="${MATCHED_PROFS}${MATCHED_PROFS:+ }${sec}"
+		MATCHED_COUNT=$((MATCHED_COUNT + 1))
+		[ -z "$FIRST_HIT" ] && FIRST_HIT="$hit"
 	fi
 done
+
+if [ "$MATCHED_COUNT" -gt 0 ]; then
+	WIN_SEC=""
+	WIN_HIT="$FIRST_HIT"
+	if [ "$MATCHED_COUNT" -eq 1 ]; then
+		WIN_SEC="$MATCHED_PROFS"
+	else
+		# Disambiguate multiple line profiles sharing a gateway via up to 2 non-GW probe_ips
+		BEST_SCORE=-1
+		for sec in $MATCHED_PROFS; do
+			pgw=$(uci -q get "fieldmode.${sec}.ot_gateway" || echo "")
+			pprobes=$(uci -q get "fieldmode.${sec}.probe_ips" || echo "")
+			score=0
+			last_hit="$pgw"
+			pcnt=0
+			for pip_c in $pprobes; do
+				[ "$pip_c" = "$pgw" ] && continue
+				valid_ipv4 "$pip_c" || continue
+				pcnt=$((pcnt + 1))
+				if arp_alive "$pip_c"; then
+					score=$((score + 1))
+					last_hit="$pip_c"
+				fi
+				[ "$pcnt" -ge 2 ] && break
+			done
+			if [ "$score" -gt "$BEST_SCORE" ]; then
+				BEST_SCORE="$score"
+				WIN_SEC="$sec"
+				[ -n "$last_hit" ] && WIN_HIT="$last_hit"
+			fi
+		done
+	fi
+
+	pname=$(uci -q get "fieldmode.${WIN_SEC}.name" || echo "$WIN_SEC")
+	pip=$(uci -q get "fieldmode.${WIN_SEC}.ot_ip" || echo "")
+	pmask=$(uci -q get "fieldmode.${WIN_SEC}.ot_netmask" || echo "255.255.255.0")
+	pgw=$(uci -q get "fieldmode.${WIN_SEC}.ot_gateway" || echo "")
+	proutes=$(uci -q get "fieldmode.${WIN_SEC}.ot_routes" || echo "")
+	ptech=$(uci -q get "fieldmode.${WIN_SEC}.tech_ips" || echo "")
+
+	CUR_ETH1_IP=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+	KEEP_CUR=0
+	if [ "$CUR_MODE" = "krones_line" ] && [ "$CUR_GW" = "$pgw" ] && [ -n "$CUR_ETH1_IP" ]; then
+		if [ -z "$ptech" ]; then
+			KEEP_CUR=1
+		else
+			case " ${ptech} " in
+				*" ${CUR_ETH1_IP} "*) KEEP_CUR=1 ;;
+			esac
+		fi
+	fi
+
+	if [ "$KEEP_CUR" = "1" ]; then
+		EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Keeping active Technician IP: $CUR_ETH1_IP"
+		write_state "1" "krones_line" "krones_line" "$pname" "high" "$EVID" "Already in matching Krones Line profile" "$CUR_ETH1_IP" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
+		exit 0
+	fi
+
+	if ! free_ip="$(find_free_tech_ip "$pmask" "$pgw" "$pip" "$ptech")"; then
+		if [ -n "$ptech" ]; then
+			EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname), but all NDC technician IPs are in use!"
+		else
+			EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname), but all candidate technician IPs are in use!"
+		fi
+		write_state "1" "krones_line" "krones_line" "$pname" "advisory" "$EVID" "Conflict: all technician IPs in use!" "" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
+		exit 0
+	fi
+
+	EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Free Technician IP: $free_ip"
+	ACT="Already in matching Krones Line profile"
+	if [ "$DO_APPLY" = "1" ] && { [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; }; then
+		logger -t poa-smart "$EVID — auto-switching to Krones Line ($pname)"
+		fm_out="$(POA_SOURCE=smart POA_MANUAL_OVERRIDE=0 "$FIELDMODE_BIN" apply krones_line "$free_ip" "$pmask" "$pgw" "$proutes" "1" "$WIN_SEC" 2>&1)"
+		fm_rc=$?
+		if [ "$fm_rc" -eq 0 ]; then
+			CUR_MODE="krones_line"
+			ACT="Auto-switched to Krones Line ($pname • $free_ip)"
+		else
+			logger -t poa-smart "Auto-switch to Krones Line failed: $fm_out"
+			ACT="Auto-switch failed: $fm_out"
+		fi
+	elif [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; then
+		if [ "$MANUAL_OVR" = "1" ]; then
+			ACT="Kept manual mode ($CUR_MODE); suggested Krones Line ($pname)"
+		else
+			ACT="Suggested Krones Line ($pname)"
+		fi
+	fi
+	write_state "1" "krones_line" "krones_line" "$pname" "high" "$EVID" "$ACT" "$free_ip" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
+	exit 0
+fi
 
 # 3B. No DHCP -> Check standard Krones Machine PROFINET (192.168.0.x) then up to 4 saved machine profile /24 prefixes
 probe_machine_prefix() {
@@ -261,7 +534,7 @@ probe_machine_prefix() {
 	fi
 	[ -n "$_hits" ] || return 1
 
-	if ! free_ip="$(find_free_ip "$_pfx" "$_pref_ip")"; then
+	if ! free_ip="$(find_free_tech_ip "$_pmask" "" "$_pref_ip" "")"; then
 		EVID="No DHCP; PROFINET machine detected ($_hits), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
 		write_state "1" "krones_machine" "krones_machine" "$_pname" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "$_pmask" "" "" "$CUR_MODE"
 		return 0

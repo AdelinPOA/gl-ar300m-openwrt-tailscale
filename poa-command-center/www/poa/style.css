@@ -783,3 +783,30 @@ tr.row-selected { background: rgba(59,130,246,0.14) !important; }
 .spec-swatch { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
 .spec-swatch.orange { background: #f97316; }
 .spec-swatch.green { background: #10b981; }
+
+/* Krones NDC Upload & Line Device Directory */
+.ndc-dropzone {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  text-align: center; padding: 20px 16px; border-radius: 11px;
+  border: 1.5px dashed rgba(59,130,246,0.45);
+  background: rgba(59,130,246,0.05);
+  cursor: pointer; transition: border-color 0.15s, background 0.15s;
+}
+.ndc-dropzone:hover, .ndc-dropzone.dragover {
+  border-color: var(--blue);
+  background: rgba(59,130,246,0.12);
+}
+.ndc-preview { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.ndc-tech-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; }
+.ndc-chip-free {
+  color: var(--green) !important;
+  border-color: rgba(16,185,129,0.45) !important;
+  background: rgba(16,185,129,0.10) !important;
+}
+.ndc-chip-busy {
+  color: var(--red) !important;
+  border-color: rgba(239,68,68,0.45) !important;
+  background: rgba(239,68,68,0.10) !important;
+}
+.ndc-dir-table td { vertical-align: middle; }
+.ndc-probe-inline { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }

@@ -351,7 +351,7 @@ function scheduleProcess(delayMs, argv, envMap) {
 function withControlLock(timeoutMs, fn) {
 	const lockPath = getenv('POA_CONTROL_LOCK') || '/var/lock/poa-control.lock';
 	const envT = getenv('POA_LOCK_TIMEOUT');
-	let maxMs = timeoutMs ?? 10000;
+	let maxMs = timeoutMs ?? 1000;
 	if (envT != null && match(envT, /^[0-9]+$/)) {
 		maxMs = int(envT) * 1000;
 	}
@@ -461,6 +461,9 @@ function createJobManager(prefix) {
 		if (msg && msg.ok) {
 			job.status = 'done';
 			job.result = (msg.result && type(msg.result) == 'object') ? msg.result : { rc: 0 };
+			if (job.onResult) {
+				try { job.onResult(job.result); } catch (e) {}
+			}
 			const replyObj = mergePayload(job.result, {
 				job_id: job.job_id,
 				status: 'done',
@@ -550,6 +553,7 @@ function createJobManager(prefix) {
 				result: null,
 				error: '',
 				waiters: [],
+				onResult: o.onResult,
 				task: null
 			};
 			jobs[id] = job;

@@ -144,3 +144,42 @@
 - [x] `[P1]` Add dynamic, `procd-ujail`-safe Split-DNS & MagicDNS forwarding (`files/etc/init.d/poa-split-dns`, `poaui.split_dns`, `dhcp.@dnsmasq[0].serversfile='/tmp/poa-dns/split.servers'`, `addnmount='/tmp/poa-dns'`, and in-place inode-preserving updates + `SIGHUP` reload in `ar300m-guard.c` with `poa.guard.sync_dns` and `luci.poaui.split_dns_set`). Auto-activates only when Tailscale is `Running` in Travel mode without a captive portal; auto-clears in Krones OT modes, captive portals, transitions, or manual stop.
 - [x] `[P1]` Add break-glass WireGuard (`WG-Mikrotik-Rov`, `10.0.0.x`, `UDP/13231`, `MTU 1420`) readiness: idempotent `firewall.wireguard` zone (`wg+`, `masq=1`, `mtu_fix=1`) + `lan_to_wg`/`wg_to_lan` forwardings in `99-ar300m-ultimate`, automatic `fw4` `1380` TCP MSS ceiling drop-ins under `files/usr/share/nftables.d/`, and zero-secret read-only `wg show all dump` telemetry + Split-DNS controls in POA Command Center.
 - [x] `[P1]` Expand `ar300m-guard --self-test`, `99-ar300m-ultimate` sysupgrade-preservation tests, `ucode` VM mock runtime tests (zero-secret WireGuard leak check + Split-DNS validation), `stage-rootfs-files.sh`, and `.github/workflows/ci.yml`.
+
+---
+
+## Phase 9 — Audit 2026-12-25 (fixed in code on `fix/audit-2026-12-25`; router not flashed yet)
+
+### P0
+- [ ] `[P0]` Upgrade to OpenWrt `v25.12.7`: live `uhttpd 2026.08.24~373145f7` is affected by GHSA-788h-w5m4-j5xv (unauthenticated `/ubus` `list` heap corruption, root RCE). Bump the tag in `build-firmware.sh`, `release.yml`, README; replace the v3.1.0 release.
+- [x] `[P0]` `build-firmware.sh`: an existing `/build/openwrt/.git` is reused without checking out `OPENWRT_TAG`, and an existing `out/tailscale.combined` is reused whatever `--tailscale-version` says. Verify both, or fail.
+- [x] `[P0]` `field-mode.sh` `check_arp_conflict`: fails open when `arping` errors (rc=2) or is missing. Only rc=0 may mean "free". Same for `arp_alive` in `smart-mode.sh`.
+- [x] `[P0]` `check_arp_conflict` skips the check with no carrier, and nothing re-checks on link-up. Hold the OT IP until DAD passes after link-up.
+- [ ] `[P0]` Rotate the `root` password (see Phase 0), then set dropbear `PasswordAuth`/`RootPasswordAuth` to `off`.
+
+### P1
+- [x] `[P1]` OT modes: Tailscale table 52 (rule 5270) wins over `main`, so an accepted subnet route overlapping the OT subnet sends PLC traffic to the tailnet. Add an `ip rule` below 5200 for OT CIDRs, or refuse on overlap.
+- [x] `[P1]` `krones_l2` puts OT devices in the `lan` zone (router admin, WAN and tailnet access). Restrict traffic entering through `eth1`.
+- [x] `[P1]` Default `poaui.smart.policy` to `suggest`; `auto` claims an OT IP after a few ARP probes with no confirmation.
+- [x] `[P1]` `smart-mode.sh`: any DHCP offer means Travel, before line profiles are checked. A plant with DHCP becomes the default route (metric 10 beats Wi-Fi 20).
+- [x] `[P1]` `ar300m-guard`: `manual_override` and `switch_pos` are lost on reboot (live: `switch_pos=unknown`), so unplugging can auto-revert a manual OT mode.
+- [x] `[P1]` `ar300m-guard`: queued detects run `dispatch_detect(NULL)`, so a queued `--suggest` becomes a policy run that may apply. Keep the flag.
+- [x] `[P1]` `ap_set`: open → `psk2` with no key is accepted; netifd rejects it (`INVALID_WPA_PSK`) and the AP goes down. Require a key.
+- [x] `[P1]` `luci.repeater connect`: WPA with an empty password silently becomes an open network. Return an error.
+- [x] `[P1]` Commit the 14 modified files + `ndc.js`: the router already runs them, but they are in no commit or release.
+
+### P2
+- [ ] `[P2]` Tailscale `CorpDNS=true` rewrites `/etc/resolv.conf` in flash; set `--accept-dns=false` (split-DNS already covers dnsmasq clients).
+- [x] `[P2]` `ar300m-guard` captive check runs only if TCP 443 and 53 both fail; portals that accept any TCP look online.
+- [x] `[P2]` `/poa/` has no CSP or frame protection.
+- [x] `[P2]` `withControlLock` in `save_profile`/`delete_profile` can block `rpcd` for up to 10 s.
+- [x] `[P2]` `luci.repeater` scan sets `_lastScanResults` in the forked child, so the parent cache stays empty. `ot_scan` dedup key uses only the candidate count.
+- [x] `[P2]` Public defaults contain the tailnet name, homelab domains and internal DNS IP.
+- [x] `[P2]` Pin the Docker base image and GitHub Actions by digest; `flash-preflight.sh` should warn when no checksum file is found.
+- [x] `[P2]` Tests to add: `arping` rc=2, no carrier then link-up, `ap_set` without key, repeater without password.
+
+### Notes on the fixes
+- `switch_pos` still reads `unknown` until the switch is moved: the button driver only reports changes. The saved `manual_override` covers the reboot case.
+- L2 mode entered with the cable out: the router's LAN IP is not checked when the cable is plugged in later (only OT NAT modes re-check).
+- The live router keeps `poaui.smart.policy='auto'` after an upgrade; change it to Suggest in the UI.
+- Git history still contains the old homelab domains and DNS IP.
+- `scripts/test-otstatic.sh` runs the OT address handler on a real netifd (needs Docker `--privileged`).
