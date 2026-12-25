@@ -316,11 +316,11 @@ function readSplitDnsConfig(u, gSt) {
 		active: !!(gSt && gSt.split_dns_active),
 		rules_count: int((gSt && gSt.split_dns_rules) ?? 0),
 		reason: (gSt && gSt.split_dns_reason) ? gSt.split_dns_reason : (enabled ? 'ts_stopped' : 'disabled'),
-		rov_domain: rovDomain != null && rovDomain != '' ? rovDomain : 'rov.poa-srv.eu',
-		rov_dns: rovDns != null ? rovDns : '10.10.50.11',
-		brato_domain: bratoDomain != null && bratoDomain != '' ? bratoDomain : 'brato.poa-srv.eu',
+		rov_domain: rovDomain != null && rovDomain != '' ? rovDomain : '',
+		rov_dns: rovDns != null ? rovDns : '',
+		brato_domain: bratoDomain != null && bratoDomain != '' ? bratoDomain : '',
 		brato_dns: bratoDns != null ? bratoDns : '',
-		ts_domain: tsDomain != null && tsDomain != '' ? tsDomain : 'tail75a8b2.ts.net',
+		ts_domain: tsDomain != null && tsDomain != '' ? tsDomain : '',
 		ts_dns: tsDns != null ? tsDns : '100.100.100.100'
 	};
 }
@@ -543,7 +543,7 @@ const methods = {
 			const wTurbo = (u.get('poaui', 'rf', 'turbo') == '1') || (wCc == 'PA');
 			const curMode = u.get('fieldmode', 'global', 'mode') || 'travel';
 			const curGw = u.get('fieldmode', 'global', 'ot_gateway') || '';
-			const smartPolicy = u.get('poaui', 'smart', 'policy') || 'auto';
+			const smartPolicy = u.get('poaui', 'smart', 'policy') || 'suggest';
 
 			// LED & TCP CC
 			const trigRaw = rf('/sys/class/leds/green:status/trigger', '');
@@ -650,6 +650,7 @@ const methods = {
 				led_pattern: gSt.led_pattern || '',
 				switch_pos: gSt.switch_pos || 'unknown',
 				manual_override: !!gSt.manual_override,
+				last_error: gSt.last_error || '',
 				captive_portal: !!gSt.captive_portal,
 				transition_in_progress: !!gSt.transition_in_progress,
 				state_epoch: int(gSt.epoch ?? 0),
@@ -796,6 +797,9 @@ const methods = {
 
 			const u = cursor();
 			u.load('wireless');
+			// netifd refuses WPA without a key, which would take the AP down
+			if (enc && enc != 'none' && !key && !u.get('wireless', 'default_radio0', 'key'))
+				return { rc: 1, output: 'A Wi-Fi passphrase is required for WPA (8-63 characters)' };
 			if (ssid) u.set('wireless', 'default_radio0', 'ssid', ssid);
 			if (enc) {
 				u.set('wireless', 'default_radio0', 'encryption', enc);
@@ -933,7 +937,7 @@ const methods = {
 		call: function() {
 			const u = cursor();
 			u.load('poaui');
-			const policy = u.get('poaui', 'smart', 'policy') || 'auto';
+			const policy = u.get('poaui', 'smart', 'policy') || 'suggest';
 			const rev = (u.get('poaui', 'smart', 'revert_unplug') ?? '1') == '1';
 			const procs = findProcs(['poa-smartd']);
 			let running = !!procs['poa-smartd'];
@@ -958,10 +962,10 @@ const methods = {
 	},
 
 	smart_config: {
-		args: { policy: 'auto', revert_unplug: true },
+		args: { policy: 'suggest', revert_unplug: true },
 		call: function(req) {
 			const a = req.args || {};
-			const policy = a.policy || 'auto';
+			const policy = a.policy || 'suggest';
 			if (!(policy in ['auto', 'suggest', 'off']))
 				return { rc: 1, output: 'Invalid policy (must be auto, suggest, or off)' };
 			const rev = (a.revert_unplug === true || a.revert_unplug === 1 || a.revert_unplug === '1' || a.revert_unplug === 'true');
@@ -1028,11 +1032,11 @@ const methods = {
 			u.load('poaui');
 			u.set('poaui', 'split_dns', 'split_dns');
 			u.set('poaui', 'split_dns', 'enabled', enabled ? '1' : '0');
-			u.set('poaui', 'split_dns', 'rov_domain', rovDomain || 'rov.poa-srv.eu');
+			u.set('poaui', 'split_dns', 'rov_domain', rovDomain || '');
 			u.set('poaui', 'split_dns', 'rov_dns', rovDns);
-			u.set('poaui', 'split_dns', 'brato_domain', bratoDomain || 'brato.poa-srv.eu');
+			u.set('poaui', 'split_dns', 'brato_domain', bratoDomain || '');
 			u.set('poaui', 'split_dns', 'brato_dns', bratoDns);
-			u.set('poaui', 'split_dns', 'ts_domain', tsDomain || 'tail75a8b2.ts.net');
+			u.set('poaui', 'split_dns', 'ts_domain', tsDomain || '');
 			u.set('poaui', 'split_dns', 'ts_dns', tsDns);
 			u.commit('poaui');
 

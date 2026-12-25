@@ -75,13 +75,13 @@ fi
 count="$(wc -l < "$SEEN_FILE" | tr -d ' ')"
 
 # Normalize file modes inside staged rootfs
-for d in etc/init.d etc/uci-defaults etc/rc.button usr/sbin usr/libexec/rpcd; do
+for d in etc/init.d etc/uci-defaults etc/rc.button lib/netifd/proto usr/sbin usr/libexec/rpcd; do
 	if [ -d "${DEST}/${d}" ]; then
 		find "${DEST}/${d}" -type f -exec chmod 0755 {} +
 	fi
 done
 
-for d in usr/lib/poa usr/share/ucode usr/share/nftables.d usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
+for d in usr/lib/poa usr/share/poa usr/share/ucode usr/share/nftables.d usr/share/rpcd/ucode usr/share/rpcd/acl.d usr/share/luci/menu.d etc/config etc/sysctl.d lib/upgrade/keep.d; do
 	if [ -d "${DEST}/${d}" ]; then
 		find "${DEST}/${d}" -type f -exec chmod 0644 {} +
 	fi
@@ -130,6 +130,9 @@ done
 # Verify Split-DNS boot init and WireGuard MSS nftables drop-ins exist
 for req in \
 	etc/init.d/poa-split-dns \
+	etc/init.d/poa-l2-guard \
+	lib/netifd/proto/otstatic.sh \
+	usr/share/poa/l2-guard.nft \
 	usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft \
 	usr/share/nftables.d/chain-post/mangle_postrouting/90-wireguard-mss.nft; do
 	if [ ! -f "${DEST}/${req}" ]; then

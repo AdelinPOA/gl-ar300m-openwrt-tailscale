@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# Load the bridge filter for the Krones L2 mode before the network starts.
+# Kept outside fw4 so that a failure here can never block the main firewall.
+# shellcheck disable=SC2034
+START=18
+
+start() {
+	nft -f /usr/share/poa/l2-guard.nft || logger -t poa-l2-guard "Unable to load the L2 bridge filter"
+}

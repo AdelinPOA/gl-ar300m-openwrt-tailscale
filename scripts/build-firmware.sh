@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Reproducible Docker-based OpenWrt firmware build orchestrator for GL-AR300M (NOR / NAND).
-# Usage: ./scripts/build-firmware.sh [--target nor|nand] [--openwrt-tag v25.12.6] [--tailscale-version v1.106.6] [--jobs N]
+# Usage: ./scripts/build-firmware.sh [--target nor|nand] [--openwrt-tag v25.12.7] [--tailscale-version v1.106.6] [--jobs N]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 TARGET="nor"
-OPENWRT_TAG="v25.12.6"
+OPENWRT_TAG="v25.12.7"
 TS_VERSION="v1.106.6"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 BUILDER_IMAGE="openwrt-builder:25.12"
@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "ERROR: --jobs requires a number" >&2; exit 1; }
       JOBS="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--target nor|nand] [--openwrt-tag v25.12.6] [--tailscale-version v1.106.6] [--jobs N]"
+      echo "Usage: $0 [--target nor|nand] [--openwrt-tag v25.12.7] [--tailscale-version v1.106.6] [--jobs N]"
       exit 0 ;;
     *)
       echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
@@ -52,7 +52,8 @@ if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || [ "$JOBS" -lt 1 ]; then
 fi
 
 OUT_DIR="${REPO_ROOT}/out"
-BUILD_WORK="${OUT_DIR}/openwrt-work-${TARGET}"
+# One tree per release, so an old checkout can never be rebuilt under a new tag
+BUILD_WORK="${OUT_DIR}/openwrt-work-${TARGET}-${OPENWRT_TAG}"
 FW_OUT="${OUT_DIR}/firmware"
 mkdir -p "$OUT_DIR" "$FW_OUT"
 
@@ -68,12 +69,15 @@ fi
 
 # 2. Build (or reuse) ultra-slim Tailscale binary
 TS_BIN="${OUT_DIR}/tailscale.combined"
-if [ ! -f "$TS_BIN" ]; then
+if [ ! -f "$TS_BIN" ] || ! grep -qaF "${TS_VERSION#v}-openwrt-slim" "$TS_BIN"; then
   echo "==> Building Tailscale ${TS_VERSION} (ultra-slim MIPS)..."
   "${SCRIPT_DIR}/build-tailscale-slim.sh" "$TS_VERSION" "$OUT_DIR"
 else
-  echo "==> Reusing existing ${TS_BIN} (delete it to rebuild)"
+  echo "==> Reusing existing ${TS_BIN} (${TS_VERSION})"
 fi
+grep -qaF "${TS_VERSION#v}-openwrt-slim" "$TS_BIN" || {
+  echo "ERROR: ${TS_BIN} is not Tailscale ${TS_VERSION}" >&2; exit 1
+}
 
 # 3. Stage collision-free rootfs files/ overlay
 STAGED_FILES="${OUT_DIR}/files"
@@ -106,6 +110,10 @@ docker run --rm \
       git clone --depth 1 --branch "${OPENWRT_TAG}" https://git.openwrt.org/openwrt/openwrt.git /build/openwrt
     fi
     cd /build/openwrt
+    if [ "$(git describe --tags --exact-match 2>/dev/null)" != "${OPENWRT_TAG}" ]; then
+      echo "ERROR: /build/openwrt is not checked out at ${OPENWRT_TAG}" >&2
+      exit 1
+    fi
     ./scripts/feeds update -a
     ./scripts/feeds install -a
     rm -rf files package/ar300m-guard
@@ -118,6 +126,7 @@ docker run --rm \
       CONFIG_PACKAGE_ca-bundle=y \
       CONFIG_PACKAGE_ar300m-guard=y \
       CONFIG_PACKAGE_iputils-arping=y \
+      CONFIG_PACKAGE_kmod-nft-bridge=y \
       CONFIG_PACKAGE_zram-swap=y \
       CONFIG_PACKAGE_luci-ssl=y; do
       if ! grep -qx "$sym" .config; then

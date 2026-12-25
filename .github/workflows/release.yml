@@ -15,7 +15,7 @@ on:
         description: 'OpenWrt release tag'
         type: string
         required: true
-        default: 'v25.12.6'
+        default: 'v25.12.7'
       tailscale_version:
         description: 'Tailscale release tag'
         type: string
@@ -33,7 +33,7 @@ jobs:
           df -h
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build firmware inside Docker
         run: |
@@ -51,7 +51,7 @@ jobs:
           test "$SZ" -le 12897484
 
       - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gl-ar300m-${{ inputs.target }}-${{ inputs.openwrt_tag }}
           path: out/firmware/*

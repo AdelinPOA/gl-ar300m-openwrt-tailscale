@@ -72,6 +72,7 @@
 #define CONFLICT_HOLD_SEC       8
 #define BTN_DEBOUNCE_MS         400
 #define PROBE_TIMEOUT_MS        1500
+#define CAPTIVE_RECHECK_SEC     60
 #define SMART_HIST_MAX          8
 
 enum led_pattern {
@@ -333,6 +334,23 @@ static void read_fieldmode_cfg(char *mode_out, size_t mode_sz, char *lastk_out, 
     fclose(f);
 }
 
+static int read_saved_override(void) {
+    FILE *f = fopen(cfg_path("POA_FIELDMODE_CFG", DEFAULT_FIELDMODE_CFG), "r");
+    if (!f) return 0;
+    char line[256], key[64], val[64];
+    int in_global = 0, ovr = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, " config %63s", key) == 1) {
+            in_global = (strcmp(key, "global") == 0);
+        } else if (in_global && sscanf(line, " option %63s %63s", key, val) == 2 &&
+                   strcmp(key, "manual_override") == 0) {
+            ovr = (strcmp(val, "'1'") == 0 || strcmp(val, "1") == 0);
+        }
+    }
+    fclose(f);
+    return ovr;
+}
+
 static bool read_smart_policy_off(void) {
     FILE *f = fopen(cfg_path("POA_POAUI_CFG", DEFAULT_POAUI_CFG), "r");
     if (!f) return false;
@@ -403,11 +421,6 @@ static bool is_valid_ipv4_str(const char *s) {
 static void read_split_dns_cfg(struct split_dns_cfg *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->enabled = 1;
-    copy_str(cfg->rov_domain, sizeof(cfg->rov_domain), "rov.poa-srv.eu");
-    copy_str(cfg->rov_dns, sizeof(cfg->rov_dns), "10.10.50.11");
-    copy_str(cfg->brato_domain, sizeof(cfg->brato_domain), "brato.poa-srv.eu");
-    cfg->brato_dns[0] = '\0';
-    copy_str(cfg->ts_domain, sizeof(cfg->ts_domain), "tail75a8b2.ts.net");
     copy_str(cfg->ts_dns, sizeof(cfg->ts_dns), "100.100.100.100");
 
     FILE *f = fopen(cfg_path("POA_POAUI_CFG", DEFAULT_POAUI_CFG), "r");
@@ -919,6 +932,7 @@ static void init_state(void) {
 
     read_fieldmode_cfg(g_state.mode, sizeof(g_state.mode),
                        g_state.last_krones_mode, sizeof(g_state.last_krones_mode));
+    g_state.manual_override = is_ot_mode_str(g_state.mode) ? read_saved_override() : 0;
     copy_str(g_state.smart.current_mode, sizeof(g_state.smart.current_mode), g_state.mode);
     g_state.eth1_carrier = read_eth1_carrier();
     g_state.smart.eth1_carrier = g_state.eth1_carrier;
@@ -1076,30 +1090,50 @@ static int run_self_test(void) {
     CHECK(read_smart_policy_off() == false, "policy 'auto' not off");
     (void)unlink(tmp_poaui);
 
+    /* Manual override survives a reboot */
+    setenv("POA_FIELDMODE_CFG", tmp_poaui, 1);
+    pf = fopen(tmp_poaui, "w");
+    if (pf) {
+        fputs("\nconfig global 'global'\n\toption mode 'krones_l2'\n\toption manual_override '1'\n"
+              "\nconfig profile 'x'\n\toption manual_override '0'\n", pf);
+        fclose(pf);
+    }
+    init_state();
+    CHECK(g_state.manual_override == 1, "saved manual override restored in OT mode");
+    pf = fopen(tmp_poaui, "w");
+    if (pf) {
+        fputs("config global 'global'\n\toption mode 'travel'\n\toption manual_override '1'\n", pf);
+        fclose(pf);
+    }
+    init_state();
+    CHECK(g_state.manual_override == 0, "no manual override in travel mode");
+    (void)unlink(tmp_poaui);
+    unsetenv("POA_FIELDMODE_CFG");
+
     /* Split-DNS validators, decision matrix, content builder, and in-place inode write */
-    CHECK(is_valid_dns_domain("rov.poa-srv.eu") == true, "valid rov domain");
-    CHECK(is_valid_dns_domain("tail75a8b2.ts.net") == true, "valid ts domain");
+    CHECK(is_valid_dns_domain("rov.example.net") == true, "valid rov domain");
+    CHECK(is_valid_dns_domain("example-tailnet.ts.net") == true, "valid ts domain");
     CHECK(is_valid_dns_domain("bad/domain") == false, "reject slash in domain");
     CHECK(is_valid_dns_domain("a..b.eu") == false, "reject double dot domain");
     CHECK(is_valid_dns_domain("-bad.com") == false, "reject leading dash domain");
     CHECK(is_valid_dns_domain("nodot") == false, "reject domain without dot");
     CHECK(is_valid_dns_domain("a b.com") == false, "reject whitespace in domain");
 
-    CHECK(is_valid_ipv4_str("10.10.50.11") == true, "valid rov dns ip");
+    CHECK(is_valid_ipv4_str("10.0.50.11") == true, "valid rov dns ip");
     CHECK(is_valid_ipv4_str("100.100.100.100") == true, "valid magicdns ip");
     CHECK(is_valid_ipv4_str("0.0.0.0") == false, "reject 0.0.0.0");
     CHECK(is_valid_ipv4_str("255.255.255.255") == false, "reject 255.255.255.255");
     CHECK(is_valid_ipv4_str("999.1.1.1") == false, "reject 999.1.1.1");
-    CHECK(is_valid_ipv4_str("10.10.50.11\n") == false, "reject trailing newline ip");
+    CHECK(is_valid_ipv4_str("10.0.50.11\n") == false, "reject trailing newline ip");
 
     struct split_dns_cfg scfg;
     memset(&scfg, 0, sizeof(scfg));
     scfg.enabled = 1;
-    copy_str(scfg.rov_domain, sizeof(scfg.rov_domain), "rov.poa-srv.eu");
-    copy_str(scfg.rov_dns, sizeof(scfg.rov_dns), "10.10.50.11");
-    copy_str(scfg.brato_domain, sizeof(scfg.brato_domain), "brato.poa-srv.eu");
+    copy_str(scfg.rov_domain, sizeof(scfg.rov_domain), "rov.example.net");
+    copy_str(scfg.rov_dns, sizeof(scfg.rov_dns), "10.0.50.11");
+    copy_str(scfg.brato_domain, sizeof(scfg.brato_domain), "brato.example.net");
     scfg.brato_dns[0] = '\0';
-    copy_str(scfg.ts_domain, sizeof(scfg.ts_domain), "tail75a8b2.ts.net");
+    copy_str(scfg.ts_domain, sizeof(scfg.ts_domain), "example-tailnet.ts.net");
     copy_str(scfg.ts_dns, sizeof(scfg.ts_dns), "100.100.100.100");
 
     struct poa_state sst;
@@ -1136,11 +1170,11 @@ static int run_self_test(void) {
     char sbuf[512];
     int srules = 0;
     build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
-    CHECK(srules == 2 && strstr(sbuf, "server=/rov.poa-srv.eu/10.10.50.11\n") != NULL &&
-          strstr(sbuf, "server=/tail75a8b2.ts.net/100.100.100.100\n") != NULL, "split-dns builds 2 rules without brato_dns");
+    CHECK(srules == 2 && strstr(sbuf, "server=/rov.example.net/10.0.50.11\n") != NULL &&
+          strstr(sbuf, "server=/example-tailnet.ts.net/100.100.100.100\n") != NULL, "split-dns builds 2 rules without brato_dns");
     copy_str(scfg.brato_dns, sizeof(scfg.brato_dns), "10.12.50.11");
     build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
-    CHECK(srules == 3 && strstr(sbuf, "server=/brato.poa-srv.eu/10.12.50.11\n") != NULL, "split-dns builds 3 rules with brato_dns");
+    CHECK(srules == 3 && strstr(sbuf, "server=/brato.example.net/10.12.50.11\n") != NULL, "split-dns builds 3 rules with brato_dns");
     build_split_dns_content(false, &scfg, sbuf, sizeof(sbuf), &srules);
     CHECK(srules == 0 && strcmp(sbuf, "# poa-split-dns inactive\n") == 0, "split-dns inactive header");
 
@@ -1154,11 +1188,11 @@ static int run_self_test(void) {
     if (pf) {
         fputs("config split_dns 'split_dns'\n"
               "\toption enabled '1'\n"
-              "\toption rov_domain 'rov.poa-srv.eu'\n"
-              "\toption rov_dns '10.10.50.11'\n"
-              "\toption brato_domain 'brato.poa-srv.eu'\n"
+              "\toption rov_domain 'rov.example.net'\n"
+              "\toption rov_dns '10.0.50.11'\n"
+              "\toption brato_domain 'brato.example.net'\n"
               "\toption brato_dns '10.12.50.11'\n"
-              "\toption ts_domain 'tail75a8b2.ts.net'\n"
+              "\toption ts_domain 'example-tailnet.ts.net'\n"
               "\toption ts_dns '100.100.100.100'\n", pf);
         fclose(pf);
     }
@@ -1222,6 +1256,8 @@ static struct uloop_process g_dns_proc;
 static enum probe_stage g_probe_stage = PROBE_IDLE;
 static char g_probe_buf[1024];
 static size_t g_probe_buf_len = 0;
+static bool g_probe_tcp_ok = false;
+static int64_t g_last_captive_check = 0;
 
 static enum btn_desired g_btn_desired = BTN_DESIRED_NONE;
 static enum btn_desired g_btn_last_dispatched = BTN_DESIRED_NONE;
@@ -1229,7 +1265,9 @@ static bool g_btn_proc_running = false;
 static bool g_btn_pending = false;
 
 static bool g_detect_proc_running = false;
-static bool g_detect_pending = false;
+/* Queued detection request; the numerically largest one wins */
+enum detect_req { DETECT_NONE = 0, DETECT_SUGGEST, DETECT_POLICY, DETECT_APPLY };
+static enum detect_req g_detect_pending = DETECT_NONE;
 static bool g_ts_proc_running = false;
 static bool g_dns_proc_running = false;
 
@@ -1239,7 +1277,8 @@ static int64_t g_last_mem_warn = 0;
 
 static void start_probe(void);
 static void dispatch_btn_if_ready(void);
-static void dispatch_detect(const char *flag_arg);
+static void dispatch_detect(enum detect_req want);
+static void dispatch_pending_detect(void);
 static void run_watchdog_and_led(void);
 
 static int64_t blob_get_i64_def(struct blob_attr *attr, int64_t def) {
@@ -1348,6 +1387,24 @@ static int start_tcp_connect(const char *ip, uint16_t port) {
     return fd;
 }
 
+static void captive_finish(int captive) {
+    probe_finish((g_probe_tcp_ok && !captive) ? 1 : 0, captive);
+}
+
+static bool start_captive_check(bool tcp_ok) {
+    g_probe_tcp_ok = tcp_ok;
+    int fd = start_tcp_connect("1.1.1.1", 80);
+    if (fd < 0) return false;
+    g_last_captive_check = monotonic_sec();
+    g_probe_stage = PROBE_CAPTIVE_CONN_80;
+    g_probe_buf_len = 0;
+    g_probe_buf[0] = '\0';
+    g_probe_ufd.fd = fd;
+    uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
+    uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
+    return true;
+}
+
 static void probe_advance_after_fail(void) {
     enum probe_stage failed = g_probe_stage;
     if (g_probe_ufd.fd >= 0) {
@@ -1370,15 +1427,7 @@ static void probe_advance_after_fail(void) {
     }
 
     if (failed == PROBE_FALLBACK_53 && !is_ot_mode_str(g_state.mode) && g_state.wan_up) {
-        int fd = start_tcp_connect("1.1.1.1", 80);
-        if (fd >= 0) {
-            g_probe_stage = PROBE_CAPTIVE_CONN_80;
-            g_probe_buf_len = 0;
-            g_probe_ufd.fd = fd;
-            uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
-            uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
-            return;
-        }
+        if (start_captive_check(false)) return;
     }
 
     probe_finish(0, 0);
@@ -1392,6 +1441,13 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
         int err = 0;
         socklen_t len = sizeof(err);
         if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+            /* Some portals accept every TCP connection, so confirm over HTTP now and then */
+            bool due = !g_state.internet_ok || g_last_captive_check == 0 ||
+                       (monotonic_sec() - g_last_captive_check) >= CAPTIVE_RECHECK_SEC;
+            if (due) {
+                probe_cancel();
+                if (start_captive_check(true)) return;
+            }
             probe_finish(1, 0);
         } else {
             probe_advance_after_fail();
@@ -1403,7 +1459,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
         int err = 0;
         socklen_t len = sizeof(err);
         if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
-            probe_finish(0, 0);
+            captive_finish(0);
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_SEND_80;
@@ -1414,7 +1470,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
         static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
         ssize_t n = send(u->fd, req, sizeof(req) - 1, MSG_NOSIGNAL);
         if (n <= 0) {
-            probe_finish(0, 0);
+            captive_finish(0);
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_RECV_80;
@@ -1440,7 +1496,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
             }
         }
         g_probe_buf[g_probe_buf_len] = '\0';
-        probe_finish(0, is_captive_http_response(g_probe_buf));
+        captive_finish(is_captive_http_response(g_probe_buf));
     }
 }
 
@@ -1449,7 +1505,7 @@ static void on_probe_timeout(struct uloop_timeout *t) {
     if (g_probe_stage == PROBE_CAPTIVE_CONN_80 ||
         g_probe_stage == PROBE_CAPTIVE_SEND_80 ||
         g_probe_stage == PROBE_CAPTIVE_RECV_80) {
-        probe_finish(0, g_probe_buf_len > 0 ? is_captive_http_response(g_probe_buf) : 0);
+        captive_finish(g_probe_buf_len > 0 ? is_captive_http_response(g_probe_buf) : 0);
         return;
     }
     probe_advance_after_fail();
@@ -1508,22 +1564,28 @@ static void on_detect_proc_exit(struct uloop_process *p, int ret) {
     (void)ret;
     g_detect_proc_running = false;
     if (g_detect_pending && !g_state.transition_in_progress && !g_btn_proc_running) {
-        g_detect_pending = false;
-        dispatch_detect(NULL);
+        dispatch_pending_detect();
     }
 }
 
-static void dispatch_detect(const char *flag_arg) {
+static void dispatch_pending_detect(void) {
+    enum detect_req want = g_detect_pending;
+    g_detect_pending = DETECT_NONE;
+    if (want != DETECT_NONE) dispatch_detect(want);
+}
+
+static void dispatch_detect(enum detect_req want) {
     if (read_smart_policy_off()) return;
     if (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running) {
-        g_detect_pending = true;
+        if (want > g_detect_pending) g_detect_pending = want;
         return;
     }
+    const char *flag_arg = (want == DETECT_APPLY) ? "--apply" : (want == DETECT_SUGGEST) ? "--suggest" : NULL;
     const char *bin = cfg_path("POA_SMARTMODE_BIN", DEFAULT_SMARTMODE_BIN);
     char *argv[4];
     argv[0] = (char *)bin;
     argv[1] = (char *)"detect";
-    if (flag_arg && flag_arg[0] != '\0') {
+    if (flag_arg) {
         argv[2] = (char *)flag_arg;
         argv[3] = NULL;
     } else {
@@ -1548,8 +1610,7 @@ static void on_btn_proc_exit(struct uloop_process *p, int ret) {
     }
     g_btn_pending = false;
     if (g_detect_pending && !g_state.transition_in_progress) {
-        g_detect_pending = false;
-        dispatch_detect(NULL);
+        dispatch_pending_detect();
     }
 }
 
@@ -1798,8 +1859,25 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         emit_state_changed("transition_commit");
         if (!is_ot_mode_str(g_state.mode)) start_probe();
         if (g_detect_pending && !g_btn_proc_running) {
-            g_detect_pending = false;
-            dispatch_detect(NULL);
+            dispatch_pending_detect();
+        }
+    } else if (strcmp(phase, "ot_error") == 0) {
+        /* From the otstatic protocol handler: the mode is unchanged, the IP was not claimed */
+        copy_str(g_state.last_error, sizeof(g_state.last_error), err);
+        g_state.error_until_mono = now + CONFLICT_HOLD_SEC;
+        uloop_timeout_set(&g_err_timer, (CONFLICT_HOLD_SEC + 1) * 1000);
+        g_state.epoch++;
+        sync_led(now);
+        persist_state();
+        emit_state_changed("ot_error");
+    } else if (strcmp(phase, "ot_ok") == 0) {
+        if (g_state.last_error[0] != '\0') {
+            g_state.last_error[0] = '\0';
+            g_state.error_until_mono = 0;
+            g_state.epoch++;
+            sync_led(now);
+            persist_state();
+            emit_state_changed("ot_ok");
         }
     } else if (strcmp(phase, "abort") == 0) {
         g_state.transition_in_progress = 0;
@@ -1975,11 +2053,11 @@ static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *o
         g_state.eth1_carrier = (int)blob_get_i64_def(tb[RD_CARRIER], g_state.eth1_carrier) ? 1 : 0;
     }
     const char *mode = tb[RD_MODE] ? blobmsg_get_string(tb[RD_MODE]) : "policy";
-    const char *flag = NULL;
-    if (strcmp(mode, "apply") == 0) flag = "--apply";
-    else if (strcmp(mode, "suggest") == 0) flag = "--suggest";
+    enum detect_req want = DETECT_POLICY;
+    if (strcmp(mode, "apply") == 0) want = DETECT_APPLY;
+    else if (strcmp(mode, "suggest") == 0) want = DETECT_SUGGEST;
 
-    if (read_smart_policy_off() && !flag) {
+    if (read_smart_policy_off() && want == DETECT_POLICY) {
         blob_buf_init(&g_bb, 0);
         blobmsg_add_u32(&g_bb, "rc", 0);
         blobmsg_add_u8(&g_bb, "queued", 0);
@@ -1989,7 +2067,7 @@ static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *o
     }
 
     bool busy = (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running);
-    dispatch_detect(flag);
+    dispatch_detect(want);
 
     blob_buf_init(&g_bb, 0);
     blobmsg_add_u32(&g_bb, "rc", 0);
@@ -2042,6 +2120,11 @@ static int handle_set_override(struct ubus_context *ctx, struct ubus_object *obj
         return UBUS_STATUS_OK;
     }
     g_state.manual_override = blobmsg_get_bool(tb[SO_OVR]) ? 1 : 0;
+    char *save_argv[] = { (char *)"sh", (char *)"-c",
+        g_state.manual_override
+            ? (char *)"uci -q set fieldmode.global.manual_override=1 && uci commit fieldmode"
+            : (char *)"uci -q set fieldmode.global.manual_override=0 && uci commit fieldmode", NULL };
+    (void)spawn_cmd("/bin/sh", save_argv, NULL, NULL);
     g_state.epoch++;
     persist_state();
     emit_state_changed("set_override");
@@ -2283,6 +2366,7 @@ static int run_daemon(void) {
     int ts_missing_streak = 0;
     int64_t last_ts_restart = 0;
     int64_t last_mem_warn = 0;
+    int64_t last_captive_check = 0;
 
     while (g_running) {
         int64_t now = monotonic_sec();
@@ -2304,9 +2388,12 @@ static int run_daemon(void) {
             ts_missing_streak = 0;
         } else if (probe_tcp_blocking("1.1.1.1", 443, PROBE_TIMEOUT_MS) ||
                    probe_tcp_blocking("8.8.8.8", 53, PROBE_TIMEOUT_MS)) {
-            g_state.internet_ok = 1;
-            g_state.captive_portal = 0;
-            if (g_state.ts_state == 0 && !g_state.ts_user_stopped) {
+            if (!g_state.internet_ok || (now - last_captive_check) >= CAPTIVE_RECHECK_SEC) {
+                last_captive_check = now;
+                g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
+            }
+            g_state.internet_ok = g_state.captive_portal ? 0 : 1;
+            if (g_state.internet_ok && g_state.ts_state == 0 && !g_state.ts_user_stopped) {
                 ts_missing_streak++;
                 if (ts_missing_streak >= 3 && (last_ts_restart == 0 || (now - last_ts_restart) >= 60)) {
                     last_ts_restart = now;

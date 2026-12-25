@@ -169,6 +169,8 @@ fi
 for f in \
   files/etc/init.d/tailscale \
   files/etc/init.d/poa-split-dns \
+  files/etc/init.d/poa-l2-guard \
+  files/lib/netifd/proto/otstatic.sh \
   files/etc/uci-defaults/99-ar300m-ultimate \
   package/ar300m-guard/files/ar300m-guard.init \
   luci-app-fieldmode/etc/rc.button/BTN_0 \
@@ -192,6 +194,7 @@ done
 
 # 3. JavaScript syntax checks
 for js in \
+  poa-command-center/www/poa/ndc.js \
   poa-command-center/www/poa/app.js \
   poa-command-center/www/poa/topo.js \
   luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js \
@@ -204,6 +207,130 @@ for js in \
   fi
 done
 
+# 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
+if python3 - "$UCTEST_DIR" <<'PY'
+import os, sys, zipfile
+tmp = sys.argv[1]
+
+def write_xlsx(path, shared_strings, rows_data):
+    ss_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    for s in shared_strings:
+        esc = s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        ss_xml += f"<si><t>{esc}</t></si>"
+    ss_xml += "</sst>"
+    s_idx = {s: i for i, s in enumerate(shared_strings)}
+    sh_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    for r_num, vals in rows_data:
+        sh_xml += f'<row r="{r_num}">'
+        for c_i, v in enumerate(vals):
+            if v == "":
+                continue
+            col = chr(ord("A") + c_i)
+            idx = s_idx[v]
+            sh_xml += f'<c r="{col}{r_num}" t="s"><v>{idx}</v></c>'
+        sh_xml += "</row>"
+    sh_xml += "</sheetData></worksheet>"
+    wb_xml = '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Export" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    rels_xml = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", wb_xml)
+        z.writestr("xl/_rels/workbook.xml.rels", rels_xml)
+        z.writestr("xl/sharedStrings.xml", ss_xml)
+        z.writestr("xl/worksheets/sheet1.xml", sh_xml)
+
+en_rows = [
+    (1, ["Customername", "PJSC TEST BREWERY", "", ""]),
+    (2, ["Location", "Kyiv", "", ""]),
+    (3, ["Plant nr", "C123456", "", ""]),
+    (4, ["Description", "Can Line 1", "", ""]),
+    (6, ["Subnet ID", "10.245.16.128", "", ""]),
+    (7, ["Subnet mask", "255.255.255.128", "", ""]),
+    (8, ["Default gateway", "10.245.16.129", "", ""]),
+    (9, ["VLAN ID", "16", "", ""]),
+    (11, ["Virtual IP", "Real IP", "Equipment", "Machine description", "Description", "Hostname"]),
+    (12, ["10.245.16.129", "10.245.16.129", "K1", "Cisco IE3300", "Switch - Ethernet", "K1-SWI01"]),
+    (13, ["10.245.16.130", "10.245.16.130", "K1", "Cisco R1111", "VPN-Router", "K1-ROU01"]),
+    (14, ["10.245.16.143", "10.245.16.143", "K2", "Can filler", "main control", "K2-PLC01"]),
+    (15, ["10.245.16.144", "10.245.16.144", "K2", "Can filler", "Touch-PC", "K2-HMI01"]),
+    (16, ["10.245.16.156", "10.245.16.156", "K3", "Special machine filling tech. (secondary) OEM", "main control", ""]),
+    (17, ["10.245.16.230", "10.245.16.230", "", "", "OEM10-CIP-Plant", ""]),
+    (18, ["10.245.16.245", "10.245.16.245", "", "", "Service technician", ""]),
+    (19, ["10.245.16.246", "10.245.16.246", "", "", "Service technician", ""]),
+]
+en_ss = sorted({v for _, vals in en_rows for v in vals if v != ""})
+write_xlsx(os.path.join(tmp, "ndc_en.xlsx"), en_ss, en_rows)
+
+de_rows = [
+    (1, ["Kundenname", "Brauerei Test GmbH"]),
+    (2, ["Werk", "W999"]),
+    (3, ["Subnetz ID", "10.50.20.0/24"]),
+    (4, ["Standardgateway", "10.50.20.1"]),
+    (5, ["VLAN", "20"]),
+    (7, ["IP-Adresse", "Maschine", "Beschreibung", "Hostname"]),
+    (8, ["10.50.20.10", "Fueller", "Hauptsteuerung", "F1-PLC01"]),
+    (9, ["10.50.20.11", "Fueller", "Panel-PC", "F1-HMI01"]),
+    (10, ["10.50.20.240", "", "Servicetechniker", ""]),
+    (11, ["10.50.20.241", "", "Inbetriebnahme", ""]),
+]
+de_ss = sorted({v for _, vals in de_rows for v in vals if v != ""})
+write_xlsx(os.path.join(tmp, "ndc_de.xlsx"), de_ss, de_rows)
+
+with open(os.path.join(tmp, "ndc_test.csv"), "w", encoding="utf-8") as f:
+    f.write("Customername;Demo CSV\nSubnet ID;10.60.0.0\nSubnet mask;/24\nDefault gateway;10.60.0.1\n\n")
+    f.write("Real IP;Equipment;Machine description;Description;Hostname\n")
+    f.write("10.60.0.10;K9;Packer;main control;K9-PLC01\n")
+    f.write("10.60.0.250;;;Service technician;\n")
+PY
+then
+  if node - "$UCTEST_DIR" <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const ndc = require('./poa-command-center/www/poa/ndc.js');
+const tmp = process.argv[2];
+const opts = { inflateRaw: (c) => zlib.inflateRawSync(c) };
+
+(async () => {
+  const en = await ndc.parseFile(fs.readFileSync(path.join(tmp, 'ndc_en.xlsx')), 'ndc_en.xlsx', opts);
+  const es = en.sheets[0];
+  assert.strictEqual(es.meta.customer, 'PJSC TEST BREWERY');
+  assert.strictEqual(es.meta.plant_nr, 'C123456');
+  assert.strictEqual(es.subnet_id, '10.245.16.128');
+  assert.strictEqual(es.netmask, '255.255.255.128');
+  assert.strictEqual(es.gateway, '10.245.16.129');
+  assert.strictEqual(es.vlan_id, '16');
+  assert.deepStrictEqual(es.tech_ips, ['10.245.16.245', '10.245.16.246']);
+  assert.ok(es.devices.some(d => d.ip === '10.245.16.156' && d.role === 'plc'), 'filling tech. must stay PLC device');
+  assert.ok(es.devices.some(d => d.ip === '10.245.16.230' && d.role === 'oem'), 'OEM10 must classify as oem');
+  assert.ok(es.probe_ips.includes('10.245.16.129') && es.probe_ips.includes('10.245.16.143'));
+
+  const de = await ndc.parseFile(fs.readFileSync(path.join(tmp, 'ndc_de.xlsx')), 'ndc_de.xlsx', opts);
+  const ds = de.sheets[0];
+  assert.strictEqual(ds.subnet_id, '10.50.20.0');
+  assert.strictEqual(ds.netmask, '255.255.255.0');
+  assert.strictEqual(ds.gateway, '10.50.20.1');
+  assert.strictEqual(ds.vlan_id, '20');
+  assert.deepStrictEqual(ds.tech_ips, ['10.50.20.240', '10.50.20.241']);
+  assert.ok(ds.devices.some(d => d.ip === '10.50.20.10' && d.role === 'plc'));
+  assert.ok(ds.devices.some(d => d.ip === '10.50.20.11' && d.role === 'hmi'));
+
+  const cv = await ndc.parseFile(fs.readFileSync(path.join(tmp, 'ndc_test.csv')), 'ndc_test.csv', opts);
+  const cs = cv.sheets[0];
+  assert.strictEqual(cs.subnet_id, '10.60.0.0');
+  assert.strictEqual(cs.netmask, '255.255.255.0');
+  assert.deepStrictEqual(cs.tech_ips, ['10.60.0.250']);
+})().catch(e => { console.error(e); process.exit(1); });
+NODE
+  then
+    pass "Krones NDC parser tests passed (EN /25 xlsx, DE /24 xlsx, CSV)"
+  else
+    fail "Krones NDC parser Node.js unit test failed"
+  fi
+else
+  fail "Failed to generate synthetic Krones NDC test fixtures"
+fi
+
 # 4. JSON validation
 while IFS= read -r jf; do
   if jq empty "$jf" >/dev/null 2>&1; then
@@ -214,7 +341,7 @@ while IFS= read -r jf; do
 done < <(find . -not -path './.git/*' -not -path './out/*' -name '*.json' | sort)
 
 # 5. Bash syntax checks for bash scripts
-for bs in scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
+for bs in scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
   [ -f "$bs" ] || continue
   if bash -n "$bs"; then
     pass "bash -n OK: $bs"
@@ -227,6 +354,9 @@ done
 SH_FILES=(
   files/etc/init.d/tailscale
   files/etc/init.d/poa-split-dns
+  files/etc/init.d/poa-l2-guard
+  files/lib/netifd/proto/otstatic.sh
+  scripts/test-otstatic-inner.sh
   files/etc/uci-defaults/99-ar300m-ultimate
   files/usr/lib/poa/control.sh
   package/ar300m-guard/files/ar300m-guard.init
@@ -240,6 +370,16 @@ SH_FILES=(
 )
 [ -f scripts/flash-preflight.sh ] && SH_FILES+=(scripts/flash-preflight.sh)
 
+run_otstatic_tests() {
+  if "$SCRIPT_DIR/test-otstatic.sh"; then
+    pass "otstatic, OT rules and L2 filter work on a real OpenWrt netifd"
+  else
+    fail "otstatic / L2 filter container test failed"
+  fi
+  return "$FAIL"
+}
+
+run_ash_tests() {
 if docker run --rm -v "$REPO_ROOT:/repo:ro" "$ALPINE_IMAGE" sh -eu -c '
   for f in "$@"; do
     sh -n "/repo/$f"
@@ -332,6 +472,9 @@ case "$cmd" in
     if [ "$1" = "network" ]; then
       echo "network.cfgbrlan=device"
       echo "network.cfgbrlan.name='\''br-lan'\''"
+      for f in "$DB"/network_ot_rule_[0-9] "$DB"/network_ot_route_[0-9]; do
+        [ -f "$f" ] && { n="${f##*/network_}"; echo "network.${n}=$(cat "$f")"; }
+      done
     elif [ "$1" = "fieldmode" ] && [ -f /tmp/mockdb/fieldmode_show ]; then
       cat /tmp/mockdb/fieldmode_show
     fi
@@ -378,9 +521,16 @@ if [ -f /tmp/mockdb/arping_busy_ips ]; then
     exit 1
   fi
 fi
+[ -f /tmp/mockdb/arping_rc ] && exit "$(cat /tmp/mockdb/arping_rc)"
 exit 0
 EOF
   chmod +x /tmp/mockbin/arping
+  cat > /tmp/mockbin/nft <<'"'"'EOF'"'"'
+#!/bin/sh
+echo "NFT:$*" >> /tmp/mockdb/calls.log
+[ ! -f /tmp/mockdb/nft_fail ]
+EOF
+  chmod +x /tmp/mockbin/nft
   cat > /tmp/mockbin/logger <<'"'"'EOF'"'"'
 #!/bin/sh
 echo "LOG:$*" >> /tmp/mockdb/calls.log
@@ -720,30 +870,153 @@ EOF
   POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
   [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: smart-mode switched to krones_line despite all IPs busy"; exit 1; }
   grep -q "\"suggested_ip\":\"\"" /tmp/run/poa-state.json || { echo "FAIL: expected empty suggested_ip on conflict: $(cat /tmp/run/poa-state.json)"; exit 1; }
-  rm -f /tmp/mockdb/arping_busy_ips /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
-  echo "[PASS] smart-mode.sh handles machine/custom-machine/silent-OT/L2-skip/line-conflict safely"
+
+  # NDC /25 strict tech_ips: .245 busy -> MUST choose .246 (never .240/.241 outside pool), and BOTH busy -> refuse!
+  rm -f /tmp/mockdb/uci/fieldmode_line1_*
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "fieldmode.ndc1=profile\n" > /tmp/mockdb/fieldmode_show
+  printf "krones_line" > /tmp/mockdb/uci/fieldmode_ndc1_mode
+  printf "NDC Line 25" > /tmp/mockdb/uci/fieldmode_ndc1_name
+  printf "10.245.16.245" > /tmp/mockdb/uci/fieldmode_ndc1_ot_ip
+  printf "255.255.255.128" > /tmp/mockdb/uci/fieldmode_ndc1_ot_netmask
+  printf "10.245.16.129" > /tmp/mockdb/uci/fieldmode_ndc1_ot_gateway
+  printf "10.245.16.245 10.245.16.246" > /tmp/mockdb/uci/fieldmode_ndc1_tech_ips
+  printf "10.245.16.129 10.245.16.143" > /tmp/mockdb/uci/fieldmode_ndc1_probe_ips
+  printf "10.245.16.129\n10.245.16.245\n" > /tmp/mockdb/arping_busy_ips
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "krones_line" ] || { echo "FAIL: smart-mode did not switch on NDC /25 line"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_ip)" = "10.245.16.246" ] || { echo "FAIL: expected strict NDC tech IP .246, got $(uci get fieldmode.global.ot_ip)"; exit 1; }
+  [ "$(uci get fieldmode.global.active_profile)" = "ndc1" ] || { echo "FAIL: active_profile not set to ndc1"; exit 1; }
+
+  # Both NDC tech IPs busy -> refuse switch (never fall back to .240/.241!)
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "10.245.16.129\n10.245.16.245\n10.245.16.246\n" > /tmp/mockdb/arping_busy_ips
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: smart-mode switched despite all NDC tech IPs busy!"; exit 1; }
+  grep -q "\"suggested_ip\":\"\"" /tmp/run/poa-state.json || { echo "FAIL: expected empty suggested_ip on NDC pool exhaustion"; exit 1; }
+
+  # Disambiguation when two line profiles share the same gateway via probe_ips
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "fieldmode.ndcA=profile\nfieldmode.ndcB=profile\n" > /tmp/mockdb/fieldmode_show
+  printf "krones_line" > /tmp/mockdb/uci/fieldmode_ndcA_mode
+  printf "Line A" > /tmp/mockdb/uci/fieldmode_ndcA_name
+  printf "10.50.10.245" > /tmp/mockdb/uci/fieldmode_ndcA_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_ndcA_ot_netmask
+  printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_ndcA_ot_gateway
+  printf "10.50.10.245" > /tmp/mockdb/uci/fieldmode_ndcA_tech_ips
+  printf "10.50.10.1 10.50.10.11 10.50.10.12" > /tmp/mockdb/uci/fieldmode_ndcA_probe_ips
+  printf "krones_line" > /tmp/mockdb/uci/fieldmode_ndcB_mode
+  printf "Line B" > /tmp/mockdb/uci/fieldmode_ndcB_name
+  printf "10.50.10.250" > /tmp/mockdb/uci/fieldmode_ndcB_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_ndcB_ot_netmask
+  printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_ndcB_ot_gateway
+  printf "10.50.10.250" > /tmp/mockdb/uci/fieldmode_ndcB_tech_ips
+  printf "10.50.10.1 10.50.10.21 10.50.10.22" > /tmp/mockdb/uci/fieldmode_ndcB_probe_ips
+  printf "10.50.10.1\n10.50.10.21\n10.50.10.22\n" > /tmp/mockdb/arping_busy_ips
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.active_profile)" = "ndcB" ] || { echo "FAIL: disambiguation picked $(uci get fieldmode.global.active_profile) instead of ndcB"; exit 1; }
+  [ "$(uci get fieldmode.global.ot_ip)" = "10.50.10.250" ] || { echo "FAIL: disambiguation picked wrong IP $(uci get fieldmode.global.ot_ip)"; exit 1; }
+
+  # field-mode.sh removes /tmp/hosts/poa-krones-line on travel; content generation verified with real ucode below
+  mkdir -p /tmp/mockdb/lines
+  printf "{\"schema_version\":1,\"id\":\"ndcB\",\"devices\":[{\"ip\":\"10.50.10.21\",\"host\":\"K1-PLC01\"},{\"ip\":\"10.50.10.22\",\"host\":\"bad host!\"}]}\n" > /tmp/mockdb/lines/ndcB.json
+  printf "10.50.10.21 K1-PLC01\n" > /tmp/mockdb/poa-krones-line
+  if command -v ucode >/dev/null 2>&1; then
+    POA_LINES_DIR=/tmp/mockdb/lines POA_LINE_HOSTS_FILE=/tmp/mockdb/poa-krones-line POA_CARRIER_FILE=/tmp/mockdb/carrier \
+      /usr/sbin/field-mode.sh apply krones_line 10.50.10.250 255.255.255.0 10.50.10.1 "" 0 ndcB >/dev/null
+    grep -qx "10.50.10.21 K1-PLC01" /tmp/mockdb/poa-krones-line || { echo "FAIL: line hosts missing valid entry"; exit 1; }
+    ! grep -q "bad host" /tmp/mockdb/poa-krones-line || { echo "FAIL: line hosts accepted invalid hostname"; exit 1; }
+  fi
+  POA_LINES_DIR=/tmp/mockdb/lines POA_LINE_HOSTS_FILE=/tmp/mockdb/poa-krones-line POA_CARRIER_FILE=/tmp/mockdb/carrier \
+    /usr/sbin/field-mode.sh switch_travel >/dev/null
+  [ ! -f /tmp/mockdb/poa-krones-line ] || { echo "FAIL: switch_travel did not remove line hosts"; exit 1; }
+  rm -rf /tmp/mockdb/lines /tmp/mockdb/poa-krones-line /tmp/mockdb/uci/fieldmode_ndc* /tmp/mockdb/arping_busy_ips /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
+  echo "[PASS] smart-mode.sh & field-mode.sh handle NDC /25 strict tech_ips, disambiguation, and line DNS hosts safely"
+
+  # TEST 19: ARP check errors, unplugged apply, OT rules, saved override and L2 filter
+  rm -rf /tmp/mockdb/uci; mkdir -p /tmp/mockdb/uci
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "1\n" > /tmp/mockdb/carrier
+  export POA_CARRIER_FILE=/tmp/mockdb/carrier
+  for rc in 2 127; do
+    printf "%s" "$rc" > /tmp/mockdb/arping_rc
+    if /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 > /tmp/mockdb/out 2>&1; then
+      echo "FAIL: field-mode applied an unchecked IP (arping rc=$rc)"; exit 1
+    fi
+    grep -q "ARP check for 192.168.0.240 failed" /tmp/mockdb/out || { echo "FAIL: missing ARP check error"; cat /tmp/mockdb/out; exit 1; }
+    [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: mode changed after a failed ARP check"; exit 1; }
+  done
+  rm -f /tmp/mockdb/arping_rc
+  POA_MANUAL_OVERRIDE=1 /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.128 10.50.10.129 "10.50.0.0/16" 1 >/dev/null
+  [ "$(uci get network.ot.proto)" = "otstatic" ] && [ "$(uci get network.ot.arp_check)" = "1" ] || { echo "FAIL: OT interface does not use otstatic"; exit 1; }
+  [ "$(uci get network.ot_rule_0.dest)" = "10.50.10.128/25" ] || { echo "FAIL: wrong OT subnet rule: $(uci get network.ot_rule_0.dest)"; exit 1; }
+  [ "$(uci get network.ot_rule_2.dest)" = "10.50.0.0/16" ] && [ "$(uci get network.ot_rule_2.priority)" = "5200" ] || { echo "FAIL: OT route rule missing"; exit 1; }
+  [ "$(uci get network.ot_rule_3.action)" = "unreachable" ] || { echo "FAIL: unreachable OT rule missing"; exit 1; }
+  [ "$(uci get fieldmode.global.manual_override)" = "1" ] || { echo "FAIL: manual override not saved"; exit 1; }
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  ! uci get network.ot_rule_0 >/dev/null 2>&1 || { echo "FAIL: OT rules left behind in travel"; exit 1; }
+  [ "$(uci get fieldmode.global.manual_override)" = "0" ] || { echo "FAIL: travel kept the manual override"; exit 1; }
+  touch /tmp/mockdb/nft_fail
+  if /usr/sbin/field-mode.sh apply krones_l2 "" "" "" "" 0 >/dev/null 2>&1; then echo "FAIL: L2 enabled without its filter"; exit 1; fi
+  [ "$(uci get fieldmode.global.mode)" = "travel" ] || { echo "FAIL: mode changed without the L2 filter"; exit 1; }
+  rm -f /tmp/mockdb/nft_fail
+  printf "0\n" > /tmp/mockdb/carrier
+  /usr/sbin/field-mode.sh apply krones_machine 192.168.0.240 255.255.255.0 "" "" 1 | grep -q "could not be checked" || { echo "FAIL: no warning when the cable is out"; exit 1; }
+  echo "[PASS] ARP check errors block, OT rules and manual override are saved, L2 needs its filter"
+
+  # TEST 20: a DHCP server inside a saved line is advisory only, even with policy auto
+  printf "1\n" > /tmp/mockdb/carrier
+  printf "auto" > /tmp/mockdb/uci/poaui_smart_policy
+  printf "fieldmode.line1=profile\n" > /tmp/mockdb/fieldmode_show
+  printf "krones_line" > /tmp/mockdb/uci/fieldmode_line1_mode
+  printf "Line 1" > /tmp/mockdb/uci/fieldmode_line1_name
+  printf "10.50.10.240" > /tmp/mockdb/uci/fieldmode_line1_ot_ip
+  printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_line1_ot_netmask
+  printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_line1_ot_gateway
+  printf "{\"ip\":\"10.50.10.77\",\"subnet\":\"255.255.255.0\",\"router\":\"10.50.10.1\",\"dns\":\"\"}\n" > /tmp/mockdb/dhcp_offer
+  for m in krones_machine travel; do
+    printf "%s" "$m" > /tmp/mockdb/uci/fieldmode_global_mode
+    printf "{\"schema_version\":1,\"mode\":\"%s\",\"manual_override\":false}\n" "$m" > /tmp/run/poa-state.json
+    /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+    [ "$(uci get fieldmode.global.mode)" = "$m" ] || { echo "FAIL: plant DHCP switched $m to $(uci get fieldmode.global.mode)"; exit 1; }
+    grep -q "inside saved line Line 1" /tmp/run/poa-state.json || { echo "FAIL: no plant DHCP advice: $(cat /tmp/run/poa-state.json)"; exit 1; }
+  done
+  rm -f /tmp/mockdb/dhcp_offer /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
+  unset POA_CARRIER_FILE
+  echo "[PASS] DHCP inside a saved line never switches modes automatically"
 
   # TEST 12: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
   rm -rf /tmp/mockdb/uci
   mkdir -p /tmp/mockdb/uci
   printf "OpenWrt" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "UTC" > /tmp/mockdb/uci/system_@system[0]_zonename
+  printf "64" > /tmp/mockdb/uci/system_@system[0]_log_size
   printf "lz4" > /tmp/mockdb/uci/system_@system[0]_zram_comp_algo
   printf "192.168.1.1" > /tmp/mockdb/uci/network_lan_ipaddr
   printf "3" > /tmp/mockdb/uci/uhttpd_main_max_requests
+  printf "wifi-device" > /tmp/mockdb/uci/wireless_radio0
+  printf "HT40" > /tmp/mockdb/uci/wireless_radio0_htmode
+  printf "wifi-iface" > /tmp/mockdb/uci/wireless_default_radio0
+  printf "0" > /tmp/mockdb/uci/wireless_rep_sta_disabled
   sh /repo/files/etc/uci-defaults/99-ar300m-ultimate
   [ "$(uci get system.@system[0].hostname)" = "GL-AR300M" ] || { echo "FAIL: fresh hostname not initialized"; exit 1; }
+  [ "$(uci get system.@system[0].log_size)" = "256" ] || { echo "FAIL: log_size not raised to 256"; exit 1; }
   [ "$(uci get system.@system[0].zram_comp_algo)" = "lzo-rle" ] || { echo "FAIL: lz4 not migrated to lzo-rle"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.8.1" ] || { echo "FAIL: fresh LAN IP not set to 192.168.8.1"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "6" ] || { echo "FAIL: max_requests not raised to 6"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/tmp/poa-dns/split.servers" ] || { echo "FAIL: split.servers not set"; exit 1; }
   [ "$(uci get poaui.split_dns.enabled)" = "1" ] || { echo "FAIL: poaui.split_dns.enabled not initialized"; exit 1; }
-  [ "$(uci get poaui.split_dns.rov_dns)" = "10.10.50.11" ] || { echo "FAIL: poaui.split_dns.rov_dns not initialized"; exit 1; }
+  [ -z "$(uci get poaui.split_dns.rov_dns)" ] || { echo "FAIL: private split-DNS default present"; exit 1; }
   [ "$(uci get firewall.wireguard.mtu_fix)" = "1" ] || { echo "FAIL: firewall.wireguard.mtu_fix not set"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "1" ] || { echo "FAIL: firewall.wireguard.masq not set"; exit 1; }
   [ "$(uci get firewall.lan_to_wg.dest)" = "wireguard" ] || { echo "FAIL: firewall.lan_to_wg not set"; exit 1; }
+  [ "$(uci get wireless.radio0.htmode)" = "HT20" ] || { echo "FAIL: AP+STA htmode not migrated to HT20"; exit 1; }
+  [ "$(uci get wireless.default_radio0.uapsd)" = "0" ] || { echo "FAIL: default_radio0.uapsd not set to 0"; exit 1; }
+  [ "$(uci get wireless.default_radio0.wpa_group_rekey)" = "86400" ] || { echo "FAIL: default_radio0.wpa_group_rekey not set to 86400"; exit 1; }
+  [ "$(uci get wireless.default_radio0.disassoc_low_ack)" = "1" ] || { echo "FAIL: default_radio0.disassoc_low_ack not set to 1"; exit 1; }
   # Now simulate config-preserving sysupgrade with custom user overrides + WireGuard wg0
   printf "Krones-Field-07" > /tmp/mockdb/uci/system_@system[0]_hostname
+  printf "512" > /tmp/mockdb/uci/system_@system[0]_log_size
   printf "192.168.50.1" > /tmp/mockdb/uci/network_lan_ipaddr
   printf "interface" > /tmp/mockdb/uci/network_wg0
   printf "wireguard" > /tmp/mockdb/uci/network_wg0_proto
@@ -752,8 +1025,14 @@ EOF
   printf "/etc/custom.servers" > /tmp/mockdb/uci/dhcp_@dnsmasq[0]_serversfile
   printf "10.12.50.11" > /tmp/mockdb/uci/poaui_split_dns_brato_dns
   printf "0" > /tmp/mockdb/uci/firewall_wireguard_masq
+  printf "1" > /tmp/mockdb/uci/wireless_rep_sta_disabled
+  printf "HT40" > /tmp/mockdb/uci/wireless_radio0_htmode
+  printf "1" > /tmp/mockdb/uci/wireless_default_radio0_uapsd
+  printf "3600" > /tmp/mockdb/uci/wireless_default_radio0_wpa_group_rekey
+  printf "0" > /tmp/mockdb/uci/wireless_default_radio0_disassoc_low_ack
   sh /repo/files/etc/uci-defaults/99-ar300m-ultimate
   [ "$(uci get system.@system[0].hostname)" = "Krones-Field-07" ] || { echo "FAIL: custom hostname clobbered!"; exit 1; }
+  [ "$(uci get system.@system[0].log_size)" = "512" ] || { echo "FAIL: custom log_size lowered!"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.50.1" ] || { echo "FAIL: custom LAN IP clobbered!"; exit 1; }
   [ "$(uci get network.wg0.proto)" = "wireguard" ] || { echo "FAIL: WireGuard wg0 config clobbered!"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
@@ -761,12 +1040,20 @@ EOF
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }
   [ "$(uci get poaui.split_dns.brato_dns)" = "10.12.50.11" ] || { echo "FAIL: custom brato_dns clobbered!"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "0" ] || { echo "FAIL: custom firewall.wireguard.masq clobbered!"; exit 1; }
+  [ "$(uci get wireless.radio0.htmode)" = "HT40" ] || { echo "FAIL: custom AP-only htmode clobbered!"; exit 1; }
+  [ "$(uci get wireless.default_radio0.uapsd)" = "1" ] || { echo "FAIL: custom uapsd clobbered!"; exit 1; }
+  [ "$(uci get wireless.default_radio0.wpa_group_rekey)" = "3600" ] || { echo "FAIL: custom wpa_group_rekey clobbered!"; exit 1; }
+  [ "$(uci get wireless.default_radio0.disassoc_low_ack)" = "0" ] || { echo "FAIL: custom disassoc_low_ack clobbered!"; exit 1; }
   echo "[PASS] 99-ar300m-ultimate initializes stock defaults and preserves user sysupgrade overrides"
 ' sh "${SH_FILES[@]}"; then
   :
 else
   fail "BusyBox ash syntax/functional test suite failed"
 fi
+return "$FAIL"
+}
+
+run_ucode_tests() {
 
 # 6b. Real ucode -c -S compilation + VM mock runtime tests + 1:1 ACL/frontend schema parity
 UCODE_TEST_IMAGE="poa-ucode-test:alpine"
@@ -1109,7 +1396,7 @@ writefile('/tmp/ucmock/uci.json', sprintf('%J', {
 	poaui: {
 		smart: { '.type': 'smart', policy: 'auto', revert_unplug: '1' },
 		rf: { '.type': 'rf', turbo: '0' },
-		split_dns: { '.type': 'split_dns', enabled: '1', rov_domain: 'rov.poa-srv.eu', rov_dns: '10.10.50.11', brato_domain: 'brato.poa-srv.eu', brato_dns: '', ts_domain: 'tail75a8b2.ts.net', ts_dns: '100.100.100.100' }
+		split_dns: { '.type': 'split_dns', enabled: '1', rov_domain: 'rov.example.net', rov_dns: '10.0.50.11', brato_domain: 'brato.example.net', brato_dns: '', ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' }
 	},
 	firewall: {
 		wireguard: { '.type': 'zone', name: 'wireguard', mtu_fix: '1', masq: '1' }
@@ -1160,8 +1447,18 @@ assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'none', macaddr: 'n
 assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: 'short' } }).rc == 1, 'repeater must reject short password');
 const hostileSsid = 'Hotel "VIP" $(touch /tmp/pwned)';
 assert(length(hostileSsid) <= 32, 'hostile SSID must fit 32 bytes');
+// Seed HT40 before connect to verify single-radio AP+STA enforces HT20 + safe AP defaults
+const preRepUci = json(readfile('/tmp/ucmock/uci.json'));
+preRepUci.wireless.radio0.htmode = 'HT40';
+delete preRepUci.wireless.default_radio0.uapsd;
+delete preRepUci.wireless.default_radio0.wpa_group_rekey;
+writefile('/tmp/ucmock/uci.json', sprintf('%J', preRepUci));
 assert(rep.connect.call({ args: { ssid: hostileSsid, encryption: 'psk2', password: 'validpass123', channel: '6' } }).rc == 0, 'repeater must accept hostile printable SSID safely');
 assert(!access('/tmp/pwned'), 'hostile SSID triggered command execution!');
+const postRepUci = json(readfile('/tmp/ucmock/uci.json'));
+assert(postRepUci.wireless.radio0.htmode == 'HT20', 'repeater.connect must force HT20 for AP+STA');
+assert(postRepUci.wireless.default_radio0.uapsd == '0', 'repeater.connect must default uapsd=0');
+assert(postRepUci.wireless.default_radio0.wpa_group_rekey == '86400', 'repeater.connect must default wpa_group_rekey=86400');
 const repSt = rep.status.call({ args: {} });
 for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 'signal', 'tx_rate', 'rx_rate', 'bssid', 'key_mgmt', 'uptime', 'state', 'wpa_state', 'last_event', 'error_hint', 'enabled', 'scan_running' ]) {
 	assert(exists(repSt, f), 'repeater.status missing field: ' + f);
@@ -1169,6 +1466,7 @@ for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 
 assert(repSt.ssid == 'Hotel "VIP" 2.4G' && repSt.channel == '6', 'repeater.status failed to recover quoted SSID/channel via wpa_supplicant: ' + sprintf('%J', repSt));
 const scanRes = runJobToDone(rep, 'scan', {});
 assert(type(scanRes.results) == 'array' && length(scanRes.results) == 1, 'repeater.scan async result invalid');
+assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: '' } }).rc == 1, 'repeater must not fall back to an open network');
 
 // 3. luci.fieldmode tests (validation + status + async apply/probe + flock check)
 const fm = allPlugins['luci.fieldmode'];
@@ -1186,6 +1484,16 @@ assert(fm.save_profile.call({ args: { name: 'SelfGw', mode: 'krones_line', ot_ip
 const spOk = fm.save_profile.call({ args: { name: 'LineA', mode: 'krones_line', ot_ip: '10.50.0.240', ot_netmask: '255.255.255.0', ot_gateway: '10.50.0.1', ot_routes: '10.50.0.0/16' } });
 assert(spOk.rc == 0 && spOk.id, 'fieldmode.save_profile failed on valid profile: ' + sprintf('%J', spOk));
 assert(fm.delete_profile.call({ args: { id: spOk.id } }).rc == 0, 'fieldmode.delete_profile failed');
+// NDC catalog save_profile validation + get_line_catalog + delete cleanup
+assert(fm.save_profile.call({ args: { name: 'BadTech', mode: 'krones_line', ot_ip: '10.245.16.245', ot_netmask: '255.255.255.128', ot_gateway: '10.245.16.129', tech_ips: '10.245.16.10' } }).rc == 1, 'save_profile accepted out-of-subnet tech_ip');
+assert(fm.save_profile.call({ args: { name: 'GwTech', mode: 'krones_line', ot_ip: '10.245.16.245', ot_netmask: '255.255.255.128', ot_gateway: '10.245.16.129', tech_ips: '10.245.16.129' } }).rc == 1, 'save_profile accepted gateway as tech_ip');
+const ndcCatJson = sprintf('%J', { meta: { customer: 'Carlsberg', vlan_id: '16' }, devices: [ { ip: '10.245.16.143', eq: 'K1', machine: 'Filler', desc: 'main control', host: 'K1-PLC01', role: 'plc' } ] });
+const spNdc = fm.save_profile.call({ args: { name: 'NDC Test', mode: 'krones_line', ot_ip: '10.245.16.245', ot_netmask: '255.255.255.128', ot_gateway: '10.245.16.129', tech_ips: '10.245.16.245 10.245.16.246', probe_ips: '10.245.16.129 10.245.16.143', customer: 'Carlsberg', vlan_id: '16', subnet_id: '10.245.16.128', line_json: ndcCatJson } });
+assert(spNdc.rc == 0 && spNdc.devices_count == 1 && spNdc.tech_ips_count == 2, 'save_profile NDC failed: ' + sprintf('%J', spNdc));
+const gotCat = fm.get_line_catalog.call({ args: { id: spNdc.id } });
+assert(gotCat.ok === true && gotCat.catalog.devices[0].host == 'K1-PLC01', 'get_line_catalog failed: ' + sprintf('%J', gotCat));
+assert(fm.delete_profile.call({ args: { id: spNdc.id } }).rc == 0, 'delete_profile NDC failed');
+assert(fm.get_line_catalog.call({ args: { id: spNdc.id } }).ok === false, 'delete_profile did not remove catalog file');
 assert(fm.apply.call({ args: { mode: 'bogus' } }).rc == 1, 'fieldmode.apply accepted bogus mode');
 const apRes = runJobToDone(fm, 'apply', { mode: 'krones_machine', ot_ip: '192.168.0.240', ot_netmask: '255.255.255.0', ot_gateway: '', ot_routes: '', arp_check: false });
 assert(apRes.rc == 0, 'fieldmode.apply async failed: ' + sprintf('%J', apRes));
@@ -1275,6 +1583,23 @@ assert(otNoCable.prefix == '192.168.0' && otNoCable.carrier === 0 && length(otNo
 	writefile('/tmp/ucmock/carrier', '0\n');
 }
 
+// ot_scan explicit ips list & device_probe tests
+{
+	writefile('/tmp/ucmock/carrier', '1\n');
+	writefile('/tmp/ucmock/arping_busy_ips', '10.245.16.245\n');
+	const otExp = runJobToDone(diag, 'ot_scan', { subnet: '10.245.16', ips: '10.245.16.245 10.245.16.246' });
+	assert(length(otExp.results) == 2 && otExp.results[0].free === false && otExp.results[1].free === true, 'ot_scan explicit ips failed: ' + sprintf('%J', otExp));
+	assert(length(otExp.suggested_free) == 1 && otExp.suggested_free[0] == '10.245.16.246', 'ot_scan explicit suggested_free mismatch');
+	writefile('/tmp/ucmock/carrier', '0\n');
+
+	assert(diag.device_probe.call({ args: { ip: '999.0.0.1', ports: '80' } }).error == 'Invalid IP', 'device_probe accepted invalid IP');
+	const srv2 = socket.listen('127.0.0.1', 0, { family: socket.AF_INET, socktype: socket.SOCK_STREAM });
+	const dpPort = srv2.sockname().port;
+	const dpRes = runJobToDone(diag, 'device_probe', { ip: '127.0.0.1', ports: `${dpPort}` });
+	srv2.close();
+	assert(dpRes.ip == '127.0.0.1' && dpRes.ping == 1 && dpRes.ports[`${dpPort}`] == 1, 'device_probe failed: ' + sprintf('%J', dpRes));
+}
+
 const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
 assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
 assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
@@ -1287,13 +1612,15 @@ assert(ov.wg_status && ov.wg_status.connected === true && ov.wg_status.mss_clamp
 const ovJson = sprintf('%J', ov);
 assert(index(ovJson, 'SUPER_SECRET_PRIVKEY') < 0 && index(ovJson, 'SUPER_SECRET_PSK') < 0, 'WireGuard secret leaked in overview JSON!');
 assert(index(ovJson, '79.118.113.18:13231') >= 0, 'WireGuard peer endpoint missing from overview JSON');
-assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu/1.2.3.4', rov_dns: '10.10.50.11' } }).rc == 1, 'split_dns_set accepted malicious domain');
-assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu', rov_dns: '999.1.1.1' } }).rc == 1, 'split_dns_set accepted invalid IP');
-const sdOk = poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.poa-srv.eu', rov_dns: '10.10.50.11', brato_domain: 'brato.poa-srv.eu', brato_dns: '10.12.50.11', ts_domain: 'tail75a8b2.ts.net', ts_dns: '100.100.100.100' } });
+assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net/1.2.3.4', rov_dns: '10.0.50.11' } }).rc == 1, 'split_dns_set accepted malicious domain');
+assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net', rov_dns: '999.1.1.1' } }).rc == 1, 'split_dns_set accepted invalid IP');
+const sdOk = poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net', rov_dns: '10.0.50.11', brato_domain: 'brato.example.net', brato_dns: '10.12.50.11', ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' } });
 assert(sdOk.rc == 0 && sdOk.split_dns.brato_dns == '10.12.50.11', 'split_dns_set failed on valid update');
 assert(poa.overview.call({ args: {} }).split_dns.brato_dns == '10.12.50.11', 'overview did not reflect updated brato_dns');
 assert(poa.ap_set.call({ args: { ssid: 'bad\x01name' } }).rc == 1, 'ap_set accepted control char SSID');
 assert(poa.ap_set.call({ args: { channel: '6' } }).rc == 0, 'ap_set partial channel update failed');
+assert(poa.ap_set.call({ args: { encryption: 'psk2' } }).rc == 1, 'ap_set accepted WPA without any key');
+assert(poa.ap_set.call({ args: { encryption: 'psk2', key: 'validpass123' } }).rc == 0, 'ap_set rejected WPA with a key');
 assert(poa.smart_config.call({ args: { policy: 'suggest', revert_unplug: false } }).rc == 0, 'smart_config failed');
 assert(poa.smart_status.call({ args: {} }).policy == 'suggest', 'smart_status did not reflect updated policy');
 
@@ -1323,6 +1650,7 @@ for uf in \
 done
 
 POA_TEST_NO_SPAWN=1 \
+POA_LINES_DIR=/tmp/ucmock/lines \
 POA_CARRIER_FILE=/tmp/ucmock/carrier \
 POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
@@ -1352,6 +1680,16 @@ POA_LOCK_TIMEOUT=0 POA_CONTROL_LOCK=/var/lock/poa-control.lock ucode -e '
 wait "$hpid"
 
 cp /tmp/ucmock/signatures.json /out/signatures.json
+
+# Test field-mode.sh sync_line_hosts ucode generator directly with real ucode
+mkdir -p /tmp/ucmock/synctest
+printf '{"schema_version":1,"id":"ndcB","devices":[{"ip":"10.50.10.21","host":"K1-PLC01"},{"ip":"10.50.10.22","host":"bad host!"},{"ip":"10.50.10.23","host":"k1-plc01"}]}' > /tmp/ucmock/synctest/ndcB.json
+POA_SYNC_CAT=/tmp/ucmock/synctest/ndcB.json POA_SYNC_OUT=/tmp/ucmock/synctest/hosts \
+  ucode -e "$(sed -n '/POA_SYNC_CAT=.*ucode -e '\''/{n;:a;/'\'' 7>&-/!{p;n;ba;}}' /repo/luci-app-fieldmode/usr/sbin/field-mode.sh)"
+grep -qx "10.50.10.21 K1-PLC01" /tmp/ucmock/synctest/hosts || { echo "FAIL: real ucode sync_line_hosts missing K1-PLC01"; exit 1; }
+! grep -q "bad host" /tmp/ucmock/synctest/hosts || { echo "FAIL: real ucode sync_line_hosts accepted invalid hostname"; exit 1; }
+! grep -q "10.50.10.23" /tmp/ucmock/synctest/hosts || { echo "FAIL: real ucode sync_line_hosts failed case-insensitive dedup"; exit 1; }
+echo "[PASS] real ucode sync_line_hosts generated validated, deduplicated hosts file"
 EOF
 chmod +x "$UCTEST_DIR/run.sh"
 mkdir -p "$UCTEST_DIR/out"
@@ -1445,6 +1783,18 @@ then
 else
   fail "ACL/frontend schema parity check failed"
 fi
+return "$FAIL"
+}
+
+# Independent sections run at the same time; their output is printed at the end
+SECTION_PIDS=""
+start_section() {
+  "$1" > "$UCTEST_DIR/$1.log" 2>&1 &
+  SECTION_PIDS="$SECTION_PIDS $!:$1"
+}
+start_section run_ash_tests
+start_section run_ucode_tests
+start_section run_otstatic_tests
 
 # 7. Static invariants for ucode scripts and deduplication
 if python3 - <<'PY'
@@ -1592,7 +1942,7 @@ for fn in sorted(os.listdir(keep_dir)):
             continue
         keep_entries.append(s)
 
-for req in ["/etc/tailscale/", "/etc/config/fieldmode", "/etc/config/poaui", "/etc/wireguard/"]:
+for req in ["/etc/tailscale/", "/etc/config/fieldmode", "/etc/config/poaui", "/etc/poa/", "/etc/wireguard/"]:
     if req not in keep_entries:
         errors.append(f"keep.d missing required preservation path: {req}")
 
@@ -1654,6 +2004,9 @@ if ./scripts/stage-rootfs-files.sh "$STAGE_TMP" >/dev/null; then
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.repeater" ] && \
        [ -f "$STAGE_TMP/usr/share/rpcd/ucode/luci.tailscale" ] && \
        [ -x "$STAGE_TMP/etc/init.d/poa-split-dns" ] && \
+       [ -x "$STAGE_TMP/etc/init.d/poa-l2-guard" ] && \
+       [ -x "$STAGE_TMP/lib/netifd/proto/otstatic.sh" ] && \
+       [ -f "$STAGE_TMP/usr/share/poa/l2-guard.nft" ] && \
        [ -f "$STAGE_TMP/usr/share/nftables.d/chain-post/mangle_forward/90-wireguard-mss.nft" ] && \
        [ -f "$STAGE_TMP/usr/share/nftables.d/chain-post/mangle_postrouting/90-wireguard-mss.nft" ] && \
        [ -f "$STAGE_TMP/usr/lib/poa/control.sh" ] && \
@@ -1667,6 +2020,11 @@ else
   fail "stage-rootfs-files.sh failed"
 fi
 rm -rf "$STAGE_TMP"
+
+for section in $SECTION_PIDS; do
+  wait "${section%%:*}" || FAIL=1
+  cat "$UCTEST_DIR/${section##*:}.log"
+done
 
 if [ "$FAIL" -ne 0 ]; then
   echo "=== TEST SUITE FAILED ===" >&2

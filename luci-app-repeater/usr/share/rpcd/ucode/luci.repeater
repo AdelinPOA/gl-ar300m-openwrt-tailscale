@@ -243,12 +243,15 @@ const methods = {
 			return jobs.run(req, 'scan', function() {
 				const res = rpc.ubCall('iwinfo', 'scan', { device: scanIf });
 				const list = (res && type(res.results) == 'array') ? res.results : [];
-				if (length(list) > 0) _lastScanResults = list;
 				return { results: list };
 			}, {
 				asyncOnly: asyncOnly,
 				waitMs: 12000,
 				dedupKey: 'wifi_scan',
+				// Runs in rpcd itself; the scan task is a forked child
+				onResult: function(r) {
+					if (length(r.results) > 0) _lastScanResults = r.results;
+				},
 				pendingPayload: function() {
 					return { results: _lastScanResults };
 				}
@@ -280,7 +283,10 @@ const methods = {
 			if (!(encryption in [ 'none', 'psk2', 'sae-mixed' ])) {
 				return { rc: 1, output: 'Invalid encryption mode (allowed: none, psk2, sae-mixed)' };
 			}
-			if (encryption != 'none' && password != '') {
+			if (encryption != 'none' && password == '') {
+				return { rc: 1, output: 'Enter the Wi-Fi password, or choose Open for a network without one' };
+			}
+			if (encryption != 'none') {
 				if (length(password) < 8 || length(password) > 63 || rpc.hasCtrl(password)) {
 					return { rc: 1, output: 'Invalid Wi-Fi password (must be 8-63 printable characters)' };
 				}
@@ -316,8 +322,18 @@ const methods = {
 
 			if (channel && channel != '0' && channel != 'auto') {
 				u.set('wireless', 'radio0', 'channel', channel);
+			} else {
+				u.set('wireless', 'radio0', 'channel', 'auto');
 			}
+			// Single-radio ath9k AP+STA must stay HT20 to avoid AP 40MHz / STA 20MHz mismatch
+			u.set('wireless', 'radio0', 'htmode', 'HT20');
 			u.set('wireless', 'radio0', 'legacy_rates', '1');
+			if (u.get('wireless', 'default_radio0')) {
+				const curUapsd = u.get('wireless', 'default_radio0', 'uapsd');
+				if (curUapsd == null || curUapsd == '') u.set('wireless', 'default_radio0', 'uapsd', '0');
+				const curRekey = u.get('wireless', 'default_radio0', 'wpa_group_rekey');
+				if (curRekey == null || curRekey == '') u.set('wireless', 'default_radio0', 'wpa_group_rekey', '86400');
+			}
 
 			u.delete('wireless', 'rep_sta');
 			u.set('wireless', 'rep_sta', 'wifi-iface');
@@ -327,7 +343,7 @@ const methods = {
 			u.set('wireless', 'rep_sta', 'ssid', ssid);
 			u.set('wireless', 'rep_sta', 'disabled', '0');
 
-			if (encryption == 'none' || !password) {
+			if (encryption == 'none') {
 				u.set('wireless', 'rep_sta', 'encryption', 'none');
 			} else {
 				u.set('wireless', 'rep_sta', 'encryption', encryption);

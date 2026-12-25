@@ -17,7 +17,7 @@ function getCarrier() {
 function getPolicy() {
 	const u = cursor();
 	u.load('poaui');
-	return u.get('poaui', 'smart', 'policy') || 'auto';
+	return u.get('poaui', 'smart', 'policy') || 'suggest';
 }
 
 function triggerDetect(reason, carrier) {

@@ -31,13 +31,16 @@ FW_SIZE="$(wc -c < "$FW_FILE" | tr -d ' ')"
 echo "==> Checking local firmware: ${FW_FILE} (${FW_SIZE} bytes)"
 
 # 1. Verify SHA256SUMS if present next to the firmware image
+SUM_OK=0
 for sumfile in "${FW_DIR}/SHA256SUMS.${TARGET}" "${FW_DIR}/SHA256SUMS"; do
 	if [ -f "$sumfile" ] && grep -q -- " ${FW_BASE}$" "$sumfile"; then
 		echo "==> Verifying checksum against $(basename "$sumfile")..."
 		(cd "$FW_DIR" && grep -- " ${FW_BASE}$" "$sumfile" | sha256sum -c -)
+		SUM_OK=1
 		break
 	fi
 done
+[ "$SUM_OK" = "1" ] || echo "WARNING: no SHA256SUMS entry for ${FW_BASE}; image integrity NOT verified" >&2
 
 # 2. Enforce NOR partition size limit & display estimated overlay headroom
 if [ "$TARGET" = "nor" ]; then

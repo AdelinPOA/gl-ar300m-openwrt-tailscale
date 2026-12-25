@@ -6,7 +6,7 @@ USE_PROCD=1
 
 start_service() {
 	local policy
-	policy=$(uci -q get poaui.smart.policy || echo "auto")
+	policy=$(uci -q get poaui.smart.policy || echo "suggest")
 	[ "$policy" = "off" ] && return 0
 
 	procd_open_instance

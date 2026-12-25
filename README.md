@@ -1,12 +1,12 @@
-# GL-AR300M (16 MiB NOR / Optional 128 MiB NAND) — OpenWrt 25.12.6 + Native Tailscale
+# GL-AR300M (16 MiB NOR / Optional 128 MiB NAND) — OpenWrt 25.12.7 + Native Tailscale
 
-Custom, source-compiled **OpenWrt 25.12.6** firmware engineered for the **GL.iNet GL-AR300M** (`QCA9533` MIPS 24Kc, 128 MiB RAM).
+Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNet GL-AR300M** (`QCA9533` MIPS 24Kc, 128 MiB RAM).
 
 > **Hardware Note:** The live reference unit (`192.168.8.1`) is a **NOR-only `GL-AR300M16`** (`spi-nand spi0.1` probe failed `-122`). A separate `nand` diffconfig (`config/diffconfig.nand`, 256 KiB SquashFS) is provided **only** for dual-flash NAND+NOR GL-AR300M units — always run `./scripts/flash-preflight.sh` before flashing.
 
 ## Highlights
 
-- **OpenWrt 25.12.6 / Linux 6.12.112** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.19 MiB` NOR image, `3.1 MiB` free `/overlay`).
+- **OpenWrt 25.12.7 / Linux 6.12.122** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.31 MiB` NOR image, `3.0 MiB` free `/overlay`).
 - **Tier 1 Flash Cleanup (~0.68 MiB saved, zero feature loss):**
   - `curl`/`libcurl4`/`libnghttp2-14` replaced by `ucode-mod-socket` (with `CONFIG_PACKAGE_ca-bundle=y` explicitly pinned for Tailscale's `ts_omit_bakedroots` and `zlib` retained for `apk-mbedtls`).
   - Untracked Argon overlay replaced by tracked **Bootstrap** for Classic LuCI (`/cgi-bin/luci/`).
@@ -25,9 +25,12 @@ Custom, source-compiled **OpenWrt 25.12.6** firmware engineered for the **GL.iNe
 - **LAN IP:** `192.168.8.1/24` (collision-free with Krones `192.168.0.x`, `192.168.1.x`, and Homelab `10.10.x.0/24`).
 - **Modes:**
   1. **Travel / Hotel Mode:** `eth1` DHCP WAN + Tailscale + Wi-Fi Repeater (preserves saved `ot_gateway`/`ot_routes`).
-  2. **Krones Line Mode (Multi-Machine OT NAT):** Static technician IP + Netmask + explicit CIDR routes (no default route leak into OT), true bitwise overlap check, strict IT/OT firewall isolation, ARP duplicate-IP guard.
+  2. **Krones Line Mode (Multi-Machine OT NAT):** Static technician IP + Netmask + explicit CIDR routes (no default route leak into OT), true bitwise overlap check, strict IT/OT firewall isolation, ARP duplicate-IP guard on every link-up.
   3. **Krones Machine Mode (PROFINET `192.168.0.x` NAT):** Direct machine access with PLC (`.2`: Ping/S7-102/HTTP-80) and HMI (`.250`: Ping/VNC-5900) diagnostics + Free Technician IP ARP Finder.
-  4. **Krones L2 PROFINET Bridge:** Transparent bridge for TIA Portal DCP — `dnsmasq` **and** `odhcpd` are stopped *before* bridging `eth1` (and restored only *after* unbridging).
+  4. **Krones L2 PROFINET Bridge:** Transparent bridge for TIA Portal DCP — `dnsmasq` **and** `odhcpd` are stopped *before* bridging `eth1` (and restored only *after* unbridging). A bridge filter keeps devices behind `eth1` away from the router itself, the WAN and the tailnet.
+- **OT address protection:** `network.ot` uses the `otstatic` protocol (`files/lib/netifd/proto/otstatic.sh`). The IP is claimed only after duplicate detection passes on each cable connect or boot; a conflict or a failed check leaves the port without an address and retries every 10 s. The Command Center shows the error on every page.
+- **OT routing:** rules 5200/5201 keep OT subnets on the local port, ahead of Tailscale routes, and unreachable while the cable is out.
+- **Smart mode** only suggests by default (`poaui.smart.policy`). DHCP inside a saved line never switches modes.
 - **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = Last Krones OT Mode (sets manual override flag).
 
 ## Prebuilt Releases
@@ -38,10 +41,10 @@ Prebuilt `.bin` firmware images are published under [GitHub Releases](https://gi
 
 ```bash
 # Default: GL-AR300M (16 MiB NOR, 1024 KiB SquashFS)
-./scripts/build-firmware.sh --target nor --openwrt-tag v25.12.6 --tailscale-version v1.106.6
+./scripts/build-firmware.sh --target nor --openwrt-tag v25.12.7 --tailscale-version v1.106.6
 
 # Dual-flash GL-AR300M (128 MiB NAND, 256 KiB SquashFS) — dual-flash units ONLY
-./scripts/build-firmware.sh --target nand --openwrt-tag v25.12.6 --tailscale-version v1.106.6
+./scripts/build-firmware.sh --target nand --openwrt-tag v25.12.7 --tailscale-version v1.106.6
 ```
 
 Run the offline verification suite anytime (no live router touched):
@@ -54,7 +57,7 @@ Run the offline verification suite anytime (no live router touched):
 Always back up `mtd0` (`u-boot`), `mtd1` (`u-boot-env`), and `mtd6` (`art`) first, then run the read-only pre-flight gate:
 
 ```bash
-./scripts/flash-preflight.sh nor out/firmware/openwrt-25.12.6-gl-ar300m-nor-sysupgrade.bin root@192.168.8.1
+./scripts/flash-preflight.sh nor out/firmware/openwrt-ath79-nand-glinet_gl-ar300m-nor-squashfs-sysupgrade.bin root@192.168.8.1
 ```
 
 `flash-preflight.sh` verifies SHA-256 checksums, NOR partition headroom, `board_name`, and **hard-blocks NAND flashing** if `/proc/mtd` lacks `nand_kernel`/`nand_ubi` or if U-Boot `boot_dev=on` conflicts with Field Mode's slide switch.

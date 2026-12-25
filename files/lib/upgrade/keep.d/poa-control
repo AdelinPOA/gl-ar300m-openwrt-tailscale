@@ -1,5 +1,6 @@
 /etc/config/fieldmode
 /etc/config/poaui
+/etc/poa/
 /etc/wireguard/
 /etc/ethers
 /etc/iproute2/rt_tables
