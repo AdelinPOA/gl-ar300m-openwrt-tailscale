@@ -25,7 +25,7 @@
   function cardNode(opts) {
     var x = opts.x, y = opts.y, w = opts.w || 184, h = opts.h || 54;
     var stroke = opts.stroke || 'var(--svg-border)';
-    var accent = opts.accent || '#3b82f6';
+    var accent = opts.accent || 'var(--blue)';
     var dim = opts.dim ? ' opacity="0.52"' : '';
     var act = opts.action ? ' data-action="' + esc(opts.action) + '"' : '';
     var cls = 'svg-node' + (opts.active ? ' active' : '');
@@ -54,11 +54,11 @@
 
   function sigColor(dbm) {
     var v = Number(dbm);
-    if (isNaN(v)) return '#10b981';
-    if (v >= -58) return '#10b981';
-    if (v >= -70) return '#06b6d4';
-    if (v >= -80) return '#f59e0b';
-    return '#ef4444';
+    if (isNaN(v)) return 'var(--green)';
+    if (v >= -58) return 'var(--green)';
+    if (v >= -70) return 'var(--cyan)';
+    if (v >= -80) return 'var(--amber)';
+    return 'var(--red)';
   }
 
   function renderLiveTopology(el, st) {
@@ -92,7 +92,7 @@
     }
 
     var isTurbo = !!ov.wifi_turbo;
-    var routerRing = isTurbo ? '#f97316' : (tsState === 'Running' ? '#10b981' : (tsState === 'NeedsLogin' ? '#f59e0b' : '#3b82f6'));
+    var routerRing = isTurbo ? 'var(--turbo)' : (tsState === 'Running' ? 'var(--green)' : (tsState === 'NeedsLogin' ? 'var(--amber)' : 'var(--blue)'));
     var modeLabel = { travel: 'TRAVEL', krones_line: 'KRONES LINE', krones_machine: 'PROFINET', krones_l2: 'L2 BRIDGE' }[mode] || mode.toUpperCase();
     var rfPillTxt = (isTurbo ? '⚡ TURBO ' : 'RF ') + (ov.wifi_txpower || '—') + ' dBm · Ch' + (ov.wifi_channel || '?');
 
@@ -114,7 +114,7 @@
       svg.push(cardNode({
         x: 24, y: 113, w: 190, h: 54,
         title: 'No Active Clients', sub: (ov.ap_ssid || 'POA-WRT') + ' • Ready',
-        accent: '#64748b', dot: '#64748b', dim: true, action: 'clients'
+        accent: 'var(--svg-idle)', dot: 'var(--svg-idle)', dim: true, action: 'clients'
       }));
     } else {
       var spacing = showClients.length === 1 ? 0 : Math.min(60, 196 / (showClients.length - 1));
@@ -123,7 +123,7 @@
         var cy = Math.round(startY + idx * spacing);
         var midY = cy + 25;
         var isWifi = c.conn === 'wifi';
-        var col = isWifi ? sigColor(c.signal) : '#3b82f6';
+        var col = isWifi ? sigColor(c.signal) : 'var(--blue)';
         var d = bezier(214, midY, hubLeftX, hubY);
         svg.push('<path d="' + d + '" fill="none" stroke="' + col + '" stroke-opacity="0.34" stroke-width="2"/>');
         svg.push('<path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="2" class="flow-line"/>');
@@ -135,12 +135,12 @@
         }));
       });
       if (clients.length > 4) {
-        svg.push(badgePill(119, 268, '+' + (clients.length - 4) + ' more clients', '#3b82f6', 'var(--svg-card)'));
+        svg.push(badgePill(119, 268, '+' + (clients.length - 4) + ' more clients', 'var(--blue)', 'var(--svg-card)'));
       }
     }
 
     // CENTER HUB
-    svg.push(badgePill(400, 68, rfPillTxt, isTurbo ? '#f97316' : '#06b6d4', 'var(--svg-card)'));
+    svg.push(badgePill(400, 68, rfPillTxt, isTurbo ? 'var(--turbo)' : 'var(--cyan)', 'var(--svg-card)'));
     svg.push('<g class="svg-node active" data-action="krones">');
     svg.push('  <circle cx="400" cy="140" r="50" fill="var(--svg-card)" stroke="' + routerRing + '" stroke-width="2.6"/>');
     svg.push('  <circle cx="400" cy="140" r="41" fill="none" stroke="' + routerRing + '" stroke-opacity="0.28" stroke-width="1"/>');
@@ -150,18 +150,18 @@
     svg.push('  <text x="400" y="169" text-anchor="middle" fill="var(--svg-muted)" font-size="10" class="mono">' + esc(lanIp) + '</text>');
     svg.push('</g>');
     svg.push(badgePill(400, 206, modeLabel, routerRing, 'var(--svg-card)'));
-    svg.push(badgePill(400, 232, 'LAN ' + (ov.lan_link_speed || '—') + ' · WAN ' + (ov.wan_link_speed || '—'), '#64748b', 'var(--svg-card)'));
+    svg.push(badgePill(400, 232, 'LAN ' + (ov.lan_link_speed || '—') + ' · WAN ' + (ov.wan_link_speed || '—'), 'var(--svg-idle)', 'var(--svg-card)'));
 
     // UPPER RIGHT: Internet Uplink -> Tailscale Mesh
     var hubRightX = 450;
     var internetOn = (mode === 'travel' && !!wanIp) || !!staIp;
-    var wanCol = internetOn ? '#3b82f6' : '#64748b';
+    var wanCol = internetOn ? 'var(--blue)' : 'var(--svg-idle)';
     var pUp = bezier(hubRightX, 126, 550, 68);
     svg.push('<path d="' + pUp + '" fill="none" stroke="' + wanCol + '" stroke-opacity="0.32" stroke-width="2.2"/>');
     if (internetOn) {
       svg.push('<path d="' + pUp + '" fill="none" stroke="' + wanCol + '" stroke-width="2.2" class="flow-line"/>');
       var bwTxt = '↓' + bw.rx.toFixed(1) + ' ↑' + bw.tx.toFixed(1) + 'M';
-      svg.push(badgePill(500, 84, bwTxt, '#10b981', 'var(--svg-card)'));
+      svg.push(badgePill(500, 84, bwTxt, 'var(--green)', 'var(--svg-card)'));
     }
 
     var upTitle = staIp ? ('Wi-Fi: ' + staSsid) : (mode === 'travel' ? 'WAN (eth1)' : 'Internet Uplink');
@@ -169,12 +169,12 @@
     svg.push(cardNode({
       x: 550, y: 40, w: 176, h: 54,
       title: upTitle, sub: upSub,
-      accent: wanCol, dot: internetOn ? '#10b981' : '#64748b',
+      accent: wanCol, dot: internetOn ? 'var(--green)' : 'var(--svg-idle)',
       active: internetOn, dim: !internetOn, action: 'wifi'
     }));
 
     var tsOn = tsState === 'Running';
-    var tsCol = tsOn ? '#10b981' : '#f59e0b';
+    var tsCol = tsOn ? 'var(--green)' : 'var(--amber)';
     var pTs = bezier(726, 67, 766, 67);
     svg.push('<path d="' + pTs + '" fill="none" stroke="' + tsCol + '" stroke-opacity="0.4" stroke-width="2"/>');
     if (tsOn) svg.push('<path d="' + pTs + '" fill="none" stroke="' + tsCol + '" stroke-width="2" class="flow-line"/>');
@@ -187,7 +187,7 @@
 
     // LOWER RIGHT: Krones OT Branch
     var otActive = mode !== 'travel';
-    var otCol = mode === 'krones_l2' ? '#ef4444' : (mode === 'krones_line' ? '#f59e0b' : (mode === 'krones_machine' ? '#10b981' : '#64748b'));
+    var otCol = mode === 'krones_l2' ? 'var(--red)' : (mode === 'krones_line' ? 'var(--amber)' : (mode === 'krones_machine' ? 'var(--green)' : 'var(--svg-idle)'));
     var pOt = bezier(hubRightX, 154, 550, 212);
     svg.push('<path d="' + pOt + '" fill="none" stroke="' + otCol + '" stroke-opacity="' + (otActive ? '0.45' : '0.25') + '" stroke-width="2.2"' + (mode === 'krones_l2' ? ' stroke-dasharray="6 4"' : (otActive ? '' : ' stroke-dasharray="4 4"')) + '/>');
     if (otActive) svg.push('<path d="' + pOt + '" fill="none" stroke="' + otCol + '" stroke-width="2.2" class="flow-line"/>');
@@ -199,60 +199,60 @@
       svg.push(cardNode({
         x: 550, y: 185, w: 176, h: 54,
         title: 'Krones OT (Standby)', sub: 'Switch RIGHT or Click',
-        accent: '#64748b', dot: '#64748b', dim: true, action: 'krones'
+        accent: 'var(--svg-idle)', dot: 'var(--svg-idle)', dim: true, action: 'krones'
       }));
       svg.push(cardNode({
         x: 766, y: 185, w: 172, h: 54,
         title: 'PLC .2 / HMI .250', sub: 'Isolated in Travel Mode',
-        accent: '#64748b', dot: '#64748b', dim: true, action: 'krones'
+        accent: 'var(--svg-idle)', dot: 'var(--svg-idle)', dim: true, action: 'krones'
       }));
     } else if (mode === 'krones_machine') {
       svg.push(cardNode({
         x: 550, y: 185, w: 176, h: 54,
         title: 'eth1 PROFINET NAT', sub: otIp + ' • Zero DHCP',
-        accent: '#10b981', dot: '#10b981', active: true, action: 'krones'
+        accent: 'var(--green)', dot: 'var(--green)', active: true, action: 'krones'
       }));
-      svg.push('<path d="' + bezier(726, 200, 766, 176) + '" fill="none" stroke="#10b981" stroke-width="1.8" class="flow-line"/>');
-      svg.push('<path d="' + bezier(726, 224, 766, 240) + '" fill="none" stroke="#10b981" stroke-width="1.8" class="flow-line"/>');
+      svg.push('<path d="' + bezier(726, 200, 766, 176) + '" fill="none" stroke="var(--green)" stroke-width="1.8" class="flow-line"/>');
+      svg.push('<path d="' + bezier(726, 224, 766, 240) + '" fill="none" stroke="var(--green)" stroke-width="1.8" class="flow-line"/>');
       svg.push(cardNode({
         x: 766, y: 150, w: 172, h: 48,
         title: 'PLC (S7 :102)', sub: pfx + '.2',
-        accent: '#10b981', dot: '#10b981', active: true, action: 'krones'
+        accent: 'var(--green)', dot: 'var(--green)', active: true, action: 'krones'
       }));
       svg.push(cardNode({
         x: 766, y: 210, w: 172, h: 48,
         title: 'HMI (VNC :5900)', sub: pfx + '.250',
-        accent: '#10b981', dot: '#10b981', active: true, action: 'krones'
+        accent: 'var(--green)', dot: 'var(--green)', active: true, action: 'krones'
       }));
     } else if (mode === 'krones_line') {
       svg.push(cardNode({
         x: 550, y: 185, w: 176, h: 54,
         title: 'eth1 Line OT NAT', sub: otIp + ' • ARP Guard',
-        accent: '#f59e0b', dot: '#f59e0b', active: true, action: 'krones'
+        accent: 'var(--amber)', dot: 'var(--amber)', active: true, action: 'krones'
       }));
-      svg.push('<path d="' + bezier(726, 212, 766, 212) + '" fill="none" stroke="#f59e0b" stroke-width="2" class="flow-line"/>');
+      svg.push('<path d="' + bezier(726, 212, 766, 212) + '" fill="none" stroke="var(--amber)" stroke-width="2" class="flow-line"/>');
       svg.push(cardNode({
         x: 766, y: 185, w: 172, h: 54,
         title: 'Line GW ' + (fm.ot_gateway || '—'), sub: fm.ot_routes || (pfx + '.0/24'),
-        accent: '#f59e0b', dot: '#f59e0b', active: true, action: 'krones'
+        accent: 'var(--amber)', dot: 'var(--amber)', active: true, action: 'krones'
       }));
     } else if (mode === 'krones_l2') {
       svg.push(cardNode({
         x: 550, y: 185, w: 176, h: 54,
         title: 'L2 PROFINET Bridge', sub: 'br-lan ↔ eth1 (DHCP OFF)',
-        accent: '#ef4444', dot: '#ef4444', active: true, action: 'krones'
+        accent: 'var(--red)', dot: 'var(--red)', active: true, action: 'krones'
       }));
-      svg.push('<path d="' + bezier(726, 212, 766, 212) + '" fill="none" stroke="#ef4444" stroke-width="2" stroke-dasharray="5 4"/>');
+      svg.push('<path d="' + bezier(726, 212, 766, 212) + '" fill="none" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4"/>');
       svg.push(cardNode({
         x: 766, y: 185, w: 172, h: 54,
         title: 'TIA Portal DCP', sub: 'Accessible Devices L2',
-        accent: '#ef4444', dot: '#ef4444', active: true, action: 'krones'
+        accent: 'var(--red)', dot: 'var(--red)', active: true, action: 'krones'
       }));
     }
 
     if (otActive) {
-      svg.push('<line x1="638" y1="104" x2="638" y2="174" stroke="#ef4444" stroke-opacity="0.38" stroke-width="1.5" stroke-dasharray="3 3"/>');
-      svg.push(badgePill(638, 139, 'IT ✕ OT ISOLATED', '#ef4444', 'var(--svg-card)'));
+      svg.push('<line x1="638" y1="104" x2="638" y2="174" stroke="var(--red)" stroke-opacity="0.38" stroke-width="1.5" stroke-dasharray="3 3"/>');
+      svg.push(badgePill(638, 139, 'IT ✕ OT ISOLATED', 'var(--red)', 'var(--svg-card)'));
     }
 
     svg.push('</svg>');
@@ -281,7 +281,7 @@
     var linkUp = !!cfg.eth1_link;
     var pfx = prefixOf(ip);
 
-    var col = { travel: '#3b82f6', krones_line: '#f59e0b', krones_machine: '#10b981', krones_l2: '#ef4444' }[m] || '#3b82f6';
+    var col = { travel: 'var(--blue)', krones_line: 'var(--amber)', krones_machine: 'var(--green)', krones_l2: 'var(--red)' }[m] || 'var(--blue)';
     var engineTxt = m === 'krones_l2' ? 'L2 Transparent Bridge' : (m === 'travel' ? 'WAN NAT + Tailscale' : 'L3 NAT + ARP Guard');
     var dhcpTxt = m === 'krones_l2' ? 'DHCP: OFF (Safe)' : 'LAN DHCP: ON | WAN/OT: OFF';
 
@@ -304,25 +304,25 @@
     svg.push('<defs><pattern id="unifi-dots-bp" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="var(--svg-dot)"/></pattern></defs>');
     svg.push('<rect width="880" height="175" rx="12" fill="url(#unifi-dots-bp)"/>');
 
-    svg.push('<path d="' + bezier(200, 88, 270, 88) + '" fill="none" stroke="#3b82f6" stroke-width="2.2" class="flow-line"/>');
+    svg.push('<path d="' + bezier(200, 88, 270, 88) + '" fill="none" stroke="var(--blue)" stroke-width="2.2" class="flow-line"/>');
     svg.push('<path d="' + bezier(460, 88, 520, 88) + '" fill="none" stroke="' + col + '" stroke-width="2.2" class="flow-line"/>');
     svg.push('<path d="' + bezier(675, 88, 706, 88) + '" fill="none" stroke="' + col + '" stroke-width="2.2" class="flow-line"/>');
 
     svg.push(cardNode({
       x: 16, y: 58, w: 184, h: 60,
       title: 'Your Laptop (LAN/Wi-Fi)', sub: 'eth0 + POA-WRT • 192.168.8.x',
-      accent: '#3b82f6', dot: '#10b981', active: true
+      accent: 'var(--blue)', dot: 'var(--green)', active: true
     }));
     svg.push(cardNode({
       x: 270, y: 50, w: 190, h: 76,
       title: 'POA-WRT (192.168.8.1)', sub: engineTxt,
       accent: col, dot: col, active: true
     }));
-    svg.push(badgePill(365, 142, dhcpTxt, m === 'krones_l2' ? '#ef4444' : '#10b981', 'var(--svg-card)'));
+    svg.push(badgePill(365, 142, dhcpTxt, m === 'krones_l2' ? 'var(--red)' : 'var(--green)', 'var(--svg-card)'));
     svg.push(cardNode({
       x: 520, y: 58, w: 155, h: 60,
       title: target1Title, sub: target1Sub,
-      accent: col, dot: linkUp ? '#10b981' : '#64748b', active: true
+      accent: col, dot: linkUp ? 'var(--green)' : 'var(--svg-idle)', active: true
     }));
     svg.push(cardNode({
       x: 706, y: 58, w: 160, h: 60,
@@ -330,7 +330,7 @@
       accent: col, dot: col, active: true
     }));
 
-    svg.push(badgePill(235, 68, 'LAN', '#3b82f6', 'var(--svg-card)'));
+    svg.push(badgePill(235, 68, 'LAN', 'var(--blue)', 'var(--svg-card)'));
     svg.push(badgePill(490, 68, linkUp ? 'eth1 UP' : 'eth1', col, 'var(--svg-card)'));
     svg.push('</svg>');
     el.innerHTML = svg.join('\n');
@@ -355,7 +355,7 @@
       return padT + ((clamped - (-25)) / (-100 - (-25))) * plotH;
     };
 
-    var palette = ['#3b82f6', '#06b6d4', '#8b5cf6', '#f59e0b', '#ec4899', '#14b8a6', '#f97316'];
+    var palette = ['var(--blue)', 'var(--cyan)', 'var(--series-violet)', 'var(--amber)', 'var(--series-pink)', 'var(--series-teal)', 'var(--turbo)'];
     var svg = [];
     svg.push('<svg id="spectrum-svg" viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" style="min-width:560px;display:block;" xmlns="http://www.w3.org/2000/svg">');
 
@@ -390,7 +390,7 @@
 
     // Highlight best channel band
     var bx = chToX(bestCh);
-    svg.push('<rect x="' + (bx - 22).toFixed(1) + '" y="' + padT + '" width="44" height="' + plotH + '" rx="6" fill="#10b981" fill-opacity="0.09" stroke="#10b981" stroke-opacity="0.35" stroke-dasharray="3 3"/>');
+    svg.push('<rect x="' + (bx - 22).toFixed(1) + '" y="' + padT + '" width="44" height="' + plotH + '" rx="6" fill="var(--green)" fill-opacity="0.09" stroke="var(--green)" stroke-opacity="0.35" stroke-dasharray="3 3"/>');
 
     // Draw bell curves for discovered APs (top 18 strongest) with hover tooltips & vertical label de-collision
     var topAps = aps.slice().sort(function(a, b) { return (b.signal || -100) - (a.signal || -100); }).slice(0, 18);
@@ -427,8 +427,8 @@
       var ownLabel = repLocked ? ('POA Ch ' + own + ' (Repeater)') : ('POA Ch ' + own);
       var badgeW = Math.max(64, ownLabel.length * 6.3 + 16);
       var bxClamped = Math.max(padL + badgeW / 2, Math.min(W - padR - badgeW / 2, ox));
-      svg.push('<line x1="' + ox.toFixed(1) + '" y1="' + padT + '" x2="' + ox.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="#f97316" stroke-width="2" stroke-dasharray="4 3"/>');
-      svg.push(badgePill(bxClamped, padT + 8, ownLabel, '#f97316', 'var(--svg-card)'));
+      svg.push('<line x1="' + ox.toFixed(1) + '" y1="' + padT + '" x2="' + ox.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--turbo)" stroke-width="2" stroke-dasharray="4 3"/>');
+      svg.push(badgePill(bxClamped, padT + 8, ownLabel, 'var(--turbo)', 'var(--svg-card)'));
     }
 
     // Channel X-axis labels
@@ -436,7 +436,7 @@
       var lx = chToX(chLbl);
       var isBest = chLbl === bestCh;
       var isLocked = chLbl > maxCh;
-      svg.push('<text x="' + lx.toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle" fill="' + (isBest ? '#10b981' : (isLocked ? '#64748b' : 'var(--svg-muted)')) + '" font-size="' + (isBest ? '11' : '10') + '" font-weight="' + (isBest ? '700' : '500') + '" class="mono">' + chLbl + (isBest ? '★' : '') + '</text>');
+      svg.push('<text x="' + lx.toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle" fill="' + (isBest ? 'var(--green)' : (isLocked ? 'var(--svg-idle)' : 'var(--svg-muted)')) + '" font-size="' + (isBest ? '11' : '10') + '" font-weight="' + (isBest ? '700' : '500') + '" class="mono">' + chLbl + (isBest ? '★' : '') + '</text>');
     }
     svg.push('</svg>');
 
