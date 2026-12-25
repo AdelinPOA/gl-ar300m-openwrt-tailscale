@@ -4,6 +4,19 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
 
 > **Hardware Note:** The live reference unit (`192.168.8.1`) is a **NOR-only `GL-AR300M16`** (`spi-nand spi0.1` probe failed `-122`). A separate `nand` diffconfig (`config/diffconfig.nand`, 256 KiB SquashFS) is provided **only** for dual-flash NAND+NOR GL-AR300M units — always run `./scripts/flash-preflight.sh` before flashing.
 
+**New here? Read the [Quick start](docs/QUICKSTART.md).**
+
+## What v4 adds
+
+- **You can always reach the router.** It has one radio, and OpenWrt keeps the router's own Wi-Fi off while it
+  searches for a saved network. `poa-uplinkd` stops the search after 25 s, brings the Wi-Fi back, and joins a saved
+  network as soon as one is in range. Wrong passwords are noticed at once.
+- **First setup from a phone**: a setup Wi-Fi and one form. Each router gets its own name; there are no personal defaults.
+- **Plain status** on the first page, with the next step as a button, including hotel sign-in pages.
+- **Updates** from the browser (checked against a SHA-256 sum), **backup**, and a **support report** without passwords.
+- **Share line profiles** with colleagues as a file.
+- **Split-DNS** for up to 6 domains of your own; the tailnet name is filled in by itself.
+
 ## Highlights
 
 - **OpenWrt 25.12.7 / Linux 6.12.122** compiled with `-O2 -mips32r2 -mtune=24kc`, with `MAC80211_DEBUGFS`, `DEBUG_FS`, `DEBUG_KERNEL`, `ELF_CORE`, and `KALLSYMS` disabled to reclaim the wasted 64 KiB kernel eraseblock padding (`12.31 MiB` NOR image, `3.0 MiB` free `/overlay`).
@@ -12,7 +25,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
   - Untracked Argon overlay replaced by tracked **Bootstrap** for Classic LuCI (`/cgi-bin/luci/`).
   - Disabled `travelmate`/`luci-app-travelmate`, orphan `luci-proto-ppp`, and dead `kmod-lib-lz4*` removed.
   - ZRAM aligned to `lzo-rle` (`CONFIG_KERNEL_ZRAM_BACKEND_FORCE_LZO=y`).
-- **POA-WRT Command Center v3 (`https://192.168.8.1`):**
+- **POA-WRT Command Center (`https://192.168.8.1`):**
   - Single native in-process `rpcd-mod-ucode` plugin (`luci.poaui`) using zero-fork `nl80211`/`rtnl` telemetry (fixes blank `sta_ssid`, `wifi_noise`, and wired-client states).
   - Blocking diagnostics (`ot_scan`, `tool_test`, `smart_detect`) isolated in forked exec plugin `luci.poaui-diag` so single-threaded `rpcd` never stalls.
   - Smart Auto-Mode (`poa-smartd` + JSON-validated DHCP probe — zero shell sourcing), UniFi-style live SVG topology, live 4-step **Wi-Fi Repeater** connection stepper (`wpa_supplicant` ubus status + failure diagnostics + inline banners/spinners), interactive 2.4 GHz spectrum analyzer (hover tooltips, legend, single-radio Repeater-lock indicator), fixed desktop sidebar, Turbo RF consent modal, Dark/Light UI, and `uhttpd` `max_requests=6` + HTTPS redirect.
@@ -22,7 +35,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
 
 ## Field Modes (Travel & Krones OT)
 
-- **LAN IP:** `192.168.8.1/24` (collision-free with Krones `192.168.0.x`, `192.168.1.x`, and Homelab `10.10.x.0/24`).
+- **LAN IP:** `192.168.8.1/24` (collision-free with `192.168.0.x`, `192.168.1.x` and most `10.x` networks).
 - **Modes:**
   1. **Travel / Hotel Mode:** `eth1` DHCP WAN + Tailscale + Wi-Fi Repeater (preserves saved `ot_gateway`/`ot_routes`).
   2. **Krones Line Mode (Multi-Machine OT NAT):** Static technician IP + Netmask + explicit CIDR routes (no default route leak into OT), true bitwise overlap check, strict IT/OT firewall isolation, ARP duplicate-IP guard on every link-up.
@@ -52,6 +65,12 @@ Prebuilt `.bin` firmware images are published under [GitHub Releases](https://gi
 ./scripts/build-firmware.sh --target nand --openwrt-tag v25.12.7 --tailscale-version v1.106.6
 ```
 
+To publish a version: raise `VERSION`, build, then collect the release files (image, manifest, checksums, and the
+`latest.json` that routers read when somebody checks for updates):
+```bash
+./scripts/make-release.sh "First change" "Second change"
+```
+
 Run the offline verification suite anytime (no live router touched):
 ```bash
 ./scripts/test-refactor.sh
@@ -73,4 +92,4 @@ scp -O <image-sysupgrade.bin> root@192.168.8.1:/tmp/firmware.bin
 ssh root@192.168.8.1 "sysupgrade /tmp/firmware.bin"
 ```
 
-> **Warning:** `sysupgrade -n` wipes `/etc/config/wireless` (disabling Wi-Fi on first boot) — only use `-n` when physically connected via Ethernet (`eth0`).
+> **Note:** `sysupgrade -n` erases all settings. The router then starts with the setup Wi-Fi `AR300M-xxxx` (password `goodlife`).

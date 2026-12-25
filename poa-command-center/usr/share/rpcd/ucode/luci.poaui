@@ -3,7 +3,7 @@
 // Zero shell interpolation: delegates command execution to poa.rpc + uloop.task.
 'use strict';
 
-import { readfile, lsdir, access, writefile } from 'fs';
+import { readfile, lsdir, access, writefile, unlink } from 'fs';
 import { cursor } from 'uci';
 import { pow } from 'math';
 import * as nl80211 from 'nl80211';
@@ -56,6 +56,7 @@ function getStaticInfo() {
 	_static = {
 		hw_model: model,
 		fw_version: rm ? rm[1] : '25.12',
+		poa_version: rf('/etc/poa-version', ''),
 		kernel: km ? km[1] : ''
 	};
 	return _static;
@@ -308,27 +309,54 @@ function getWireguardStatus(u, ifcDump) {
 	};
 }
 
+function dnsSites(u) {
+	const list = [];
+	u.foreach('poaui', 'dns_site', function(sec) {
+		push(list, { id: sec['.name'], domain: sec.domain || '', server: sec.server || '' });
+	});
+	return list;
+}
+
 function readSplitDnsConfig(u, gSt) {
 	const enabledVal = u.get('poaui', 'split_dns', 'enabled');
 	const enabled = (enabledVal == null || enabledVal == '') ? true : (enabledVal == '1' || enabledVal == 'true');
-	const rovDomain = u.get('poaui', 'split_dns', 'rov_domain');
-	const rovDns = u.get('poaui', 'split_dns', 'rov_dns');
-	const bratoDomain = u.get('poaui', 'split_dns', 'brato_domain');
-	const bratoDns = u.get('poaui', 'split_dns', 'brato_dns');
-	const tsDomain = u.get('poaui', 'split_dns', 'ts_domain');
-	const tsDns = u.get('poaui', 'split_dns', 'ts_dns');
 	return {
 		enabled: enabled,
 		active: !!(gSt && gSt.split_dns_active),
 		rules_count: int((gSt && gSt.split_dns_rules) ?? 0),
 		reason: (gSt && gSt.split_dns_reason) ? gSt.split_dns_reason : (enabled ? 'ts_stopped' : 'disabled'),
-		rov_domain: rovDomain != null && rovDomain != '' ? rovDomain : '',
-		rov_dns: rovDns != null ? rovDns : '',
-		brato_domain: bratoDomain != null && bratoDomain != '' ? bratoDomain : '',
-		brato_dns: bratoDns != null ? bratoDns : '',
-		ts_domain: tsDomain != null && tsDomain != '' ? tsDomain : '',
-		ts_dns: tsDns != null ? tsDns : '100.100.100.100'
+		sites: map(dnsSites(u), (x) => ({ domain: x.domain, server: x.server })),
+		ts_domain: u.get('poaui', 'split_dns', 'ts_domain') || '',
+		ts_dns: u.get('poaui', 'split_dns', 'ts_dns') ?? '100.100.100.100'
 	};
+}
+
+// dnsmasq drops private addresses from other DNS servers unless the domain is listed
+function allowPrivateAnswers(oldDomains, newDomains) {
+	const u = cursor();
+	u.load('dhcp');
+	let sec = null;
+	u.foreach('dhcp', 'dnsmasq', function(x) { sec ??= x['.name']; });
+	if (!sec) return false;
+	const cur = u.get('dhcp', sec, 'rebind_domain');
+	const before = type(cur) == 'array' ? cur : (cur ? split(cur, /\s+/) : []);
+	const after = filter(before, (d) => !(d in oldDomains) || d in newDomains);
+	for (let d in newDomains) if (!(d in after)) push(after, d);
+	if (join(' ', before) == join(' ', after)) return false;
+	if (length(after)) u.set('dhcp', sec, 'rebind_domain', after);
+	else u.delete('dhcp', sec, 'rebind_domain');
+	u.commit('dhcp');
+	return true;
+}
+
+function setupFlag() { return getenv('POA_SETUP_FLAG') || '/tmp/poa-setup.json'; }
+
+function readUplink() {
+	try {
+		const o = json(readfile(getenv('POA_UPLINK_STATE') || '/tmp/run/poa-uplink.json') || 'null');
+		if (type(o) == 'object') return o;
+	} catch (e) {}
+	return {};
 }
 
 // Zero-fork native nl80211 telemetry for phy0-ap0 and phy0-sta0
@@ -541,7 +569,7 @@ const methods = {
 			u.load('firewall');
 			u.load('network');
 
-			const apSsid = u.get('wireless', 'default_radio0', 'ssid') || 'POA-WRT';
+			const apSsid = u.get('wireless', 'default_radio0', 'ssid') || '';
 			const apDis = u.get('wireless', 'default_radio0', 'disabled') == '1';
 			const wCc = u.get('wireless', 'radio0', 'country') || '00';
 			const wDist = int(u.get('wireless', 'radio0', 'distance') || '0');
@@ -640,6 +668,12 @@ const methods = {
 			return {
 				hw_model: st.hw_model,
 				fw_version: st.fw_version,
+				poa_version: st.poa_version,
+				hostname: rf('/proc/sys/kernel/hostname', ''),
+				setup_pending: !!access(setupFlag()),
+				wan_up: !!gSt.wan_up,
+				internet_ok: !!gSt.internet_ok,
+				uplink: readUplink(),
 				kernel: st.kernel,
 				cpu_ticks: cpuTicks,
 				mem_total_kb: int((mem.total || 0) / 1024),
@@ -706,7 +740,7 @@ const methods = {
 			u.load('wireless');
 			u.load('poaui');
 
-			const ssid = u.get('wireless', 'default_radio0', 'ssid') || 'POA-WRT';
+			const ssid = u.get('wireless', 'default_radio0', 'ssid') || '';
 			const chan = u.get('wireless', 'radio0', 'channel') || 'auto';
 			const ht = u.get('wireless', 'radio0', 'htmode') || 'HT20';
 			const dis = u.get('wireless', 'default_radio0', 'disabled') == '1';
@@ -720,8 +754,8 @@ const methods = {
 			const leg = (u.get('wireless', 'radio0', 'legacy_rates') ?? '1') == '1';
 
 			const turbo = (u.get('poaui', 'rf', 'turbo') == '1') || (cc == 'PA');
-			let prevCc = u.get('poaui', 'rf', 'prev_country') || 'TH';
-			if (!prevCc || prevCc == 'PA') prevCc = 'TH';
+			let prevCc = u.get('poaui', 'rf', 'prev_country') || '00';
+			if (prevCc == 'PA') prevCc = '00';
 
 			const wLive = getWifiLiveNative(false, u);
 			const caps = getRegAndWiphyCaps(wLive.wiphy, cc);
@@ -755,7 +789,7 @@ const methods = {
 				txpower_list: caps.txpower_list
 			};
 			if (has5) {
-				res.ssid_5g = u.get('wireless', 'default_radio1', 'ssid') || 'POA-WRT-5G';
+				res.ssid_5g = u.get('wireless', 'default_radio1', 'ssid') || '';
 				res.channel_5g = u.get('wireless', 'radio1', 'channel') || '36';
 				res.htmode_5g = u.get('wireless', 'radio1', 'htmode') || 'VHT80';
 				res.disabled_5g = u.get('wireless', 'default_radio1', 'disabled') == '1';
@@ -872,8 +906,8 @@ const methods = {
 					return { rc: 1, output: 'Invalid distance value (must be 0-15000 meters).' };
 
 				if (u.get('poaui', 'rf', 'turbo') != '1') {
-					let curCc = u.get('wireless', 'radio0', 'country') || 'TH';
-					if (!curCc || curCc == 'PA') curCc = 'TH';
+					let curCc = u.get('wireless', 'radio0', 'country') || '00';
+					if (curCc == 'PA') curCc = '00';
 					const curTx = u.get('wireless', 'radio0', 'txpower') || '';
 					const curDist = u.get('wireless', 'radio0', 'distance') || '0';
 					u.set('poaui', 'rf', 'prev_country', curCc);
@@ -909,8 +943,8 @@ const methods = {
 					output: `TURBO RF activated (PA / 36 dBm regdomain, Ch 1-13, Max HW TX Power, ${dist}m ACK). Reloading radio...`
 				};
 			} else {
-				let prevCc = u.get('poaui', 'rf', 'prev_country') || 'TH';
-				if (!prevCc || prevCc == 'PA') prevCc = 'RO';
+				let prevCc = u.get('poaui', 'rf', 'prev_country') || '00';
+				if (prevCc == 'PA') prevCc = '00';
 				const prevTx = u.get('poaui', 'rf', 'prev_txpower') || '';
 				const prevDist = u.get('poaui', 'rf', 'prev_distance') || '0';
 
@@ -993,82 +1027,126 @@ const methods = {
 	},
 
 	split_dns_set: {
-		args: {
-			enabled: true,
-			rov_domain: '',
-			rov_dns: '',
-			brato_domain: '',
-			brato_dns: '',
-			ts_domain: '',
-			ts_dns: ''
-		},
+		args: { enabled: true, sites: [], ts_domain: '', ts_dns: '' },
 		call: function(req) {
 			const a = req.args || {};
 			const enabled = rpc.asBool(a.enabled, true);
-			const rovDomain = trim(`${a.rov_domain ?? ''}`);
-			const rovDns = trim(`${a.rov_dns ?? ''}`);
-			const bratoDomain = trim(`${a.brato_domain ?? ''}`);
-			const bratoDns = trim(`${a.brato_dns ?? ''}`);
-			const tsDomain = trim(`${a.ts_domain ?? ''}`);
+			const tsDomain = lc(trim(`${a.ts_domain ?? ''}`));
 			const tsDns = trim(`${a.ts_dns ?? ''}`);
+			if (tsDomain && !validDnsDomain(tsDomain)) return { rc: 1, output: 'Invalid MagicDNS domain' };
+			if (tsDns && !rpc.validIpv4(tsDns)) return { rc: 1, output: 'Invalid MagicDNS address' };
 
-			const domChecks = [
-				[ 'rov_domain', rovDomain ],
-				[ 'brato_domain', bratoDomain ],
-				[ 'ts_domain', tsDomain ]
-			];
-			for (let item in domChecks) {
-				if (item[1] && !validDnsDomain(item[1])) {
-					return { rc: 1, output: `Invalid ${item[0]} value` };
-				}
+			const sites = [];
+			for (let x in (type(a.sites) == 'array' ? a.sites : [])) {
+				const domain = lc(trim(`${x?.domain ?? ''}`));
+				const server = trim(`${x?.server ?? ''}`);
+				if (!domain && !server) continue;
+				if (!validDnsDomain(domain)) return { rc: 1, output: `Invalid domain '${domain}'` };
+				if (!rpc.validIpv4(server)) return { rc: 1, output: `Invalid DNS server for ${domain}` };
+				push(sites, { domain: domain, server: server });
 			}
-
-			const ipChecks = [
-				[ 'rov_dns', rovDns ],
-				[ 'brato_dns', bratoDns ],
-				[ 'ts_dns', tsDns ]
-			];
-			for (let item in ipChecks) {
-				if (item[1] && !rpc.validIpv4(item[1])) {
-					return { rc: 1, output: `Invalid ${item[0]} IPv4 address` };
-				}
-			}
+			if (length(sites) > 6) return { rc: 1, output: 'Up to 6 domains are supported' };
 
 			if (!access('/etc/config/poaui')) writefile('/etc/config/poaui', '');
 			const u = cursor();
 			u.load('poaui');
+			const old = dnsSites(u);
+			for (let x in old) u.delete('poaui', x.id);
 			u.set('poaui', 'split_dns', 'split_dns');
 			u.set('poaui', 'split_dns', 'enabled', enabled ? '1' : '0');
-			u.set('poaui', 'split_dns', 'rov_domain', rovDomain || '');
-			u.set('poaui', 'split_dns', 'rov_dns', rovDns);
-			u.set('poaui', 'split_dns', 'brato_domain', bratoDomain || '');
-			u.set('poaui', 'split_dns', 'brato_dns', bratoDns);
-			u.set('poaui', 'split_dns', 'ts_domain', tsDomain || '');
+			u.set('poaui', 'split_dns', 'ts_domain', tsDomain);
 			u.set('poaui', 'split_dns', 'ts_dns', tsDns);
+			for (let i = 0; i < length(sites); i++) {
+				u.set('poaui', `site${i + 1}`, 'dns_site');
+				u.set('poaui', `site${i + 1}`, 'domain', sites[i].domain);
+				u.set('poaui', `site${i + 1}`, 'server', sites[i].server);
+			}
 			u.commit('poaui');
 
+			if (allowPrivateAnswers(map(old, (x) => x.domain), [ 'ts.net', ...map(sites, (x) => x.domain) ]))
+				rpc.scheduleProcess(500, [ '/etc/init.d/dnsmasq', 'restart' ], null);
 			ubCall('poa.guard', 'sync_dns', {});
 			const gs = readGuardState();
 			return {
 				rc: 0,
 				split_dns: readSplitDnsConfig(u, gs.state || {}),
-				output: 'Split-DNS settings saved and synced.'
+				output: 'DNS settings saved.'
 			};
+		}
+	},
+
+	// Readable without a login: tells the start page to offer the first setup
+	setup_state: {
+		args: {},
+		call: function() { return { setup: !!access(setupFlag()) }; }
+	},
+
+	// Finishes the first setup. The browser sets the root password first (luci.setPassword).
+	setup_apply: {
+		args: { ssid: '', key: '', country: '', zonename: '', hostname: '' },
+		call: function(req) {
+			const a = req.args || {};
+			const ssid = `${a.ssid ?? ''}`;
+			const key = `${a.key ?? ''}`;
+			const country = `${a.country ?? ''}`;
+			const zonename = `${a.zonename ?? ''}`;
+			const hostname = trim(`${a.hostname ?? ''}`);
+
+			if (!access(setupFlag())) return { rc: 1, output: 'The first setup is already done' };
+			if (match(readfile(getenv('POA_SHADOW') || '/etc/shadow') || '', /(^|\n)root::/))
+				return { rc: 1, output: 'Set the router password first' };
+			if (length(ssid) < 1 || length(ssid) > 32 || hasCtrl(ssid))
+				return { rc: 1, output: 'The Wi-Fi name must be 1-32 characters' };
+			if (length(key) < 8 || length(key) > 63 || !isPrintableAscii(key))
+				return { rc: 1, output: 'The Wi-Fi password must be 8-63 characters, without accents' };
+			if (!match(country, /^([A-Z][A-Z]|00)$/)) return { rc: 1, output: 'Choose the country' };
+			if (hostname && !match(hostname, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/))
+				return { rc: 1, output: 'The router name may contain letters, digits and dashes' };
+
+			const u = cursor();
+			u.load('system');
+			u.load('wireless');
+			let sys = null;
+			u.foreach('system', 'system', function(x) { sys ??= x['.name']; });
+			// LuCI's table, one 'Area/City': 'TZ string' per line
+			const zoneLine = match(zonename, /^[A-Za-z0-9_+\/-]+$/)
+				? filter(split(readfile(getenv('POA_ZONES') || '/usr/share/ucode/luci/zoneinfo.uc') || '', '\n'), (l) => index(l, `'${zonename}': '`) >= 0)[0] : null;
+			const zone = match(zoneLine || '', /: '([^']+)'/);
+			if (sys) {
+				if (zone) {
+					u.set('system', sys, 'zonename', zonename);
+					u.set('system', sys, 'timezone', zone[1]);
+				}
+				if (hostname) u.set('system', sys, 'hostname', hostname);
+				u.commit('system');
+			}
+			u.set('wireless', 'radio0', 'country', country);
+			u.set('wireless', 'radio0', 'disabled', '0');
+			u.set('wireless', 'default_radio0', 'ssid', ssid);
+			u.set('wireless', 'default_radio0', 'encryption', 'psk2');
+			u.set('wireless', 'default_radio0', 'key', key);
+			u.set('wireless', 'default_radio0', 'disabled', '0');
+			u.commit('wireless');
+			unlink(setupFlag());
+
+			rpc.scheduleProcess(200, [ '/etc/init.d/system', 'reload' ], null);
+			rpc.scheduleProcess(2500, [ 'wifi', 'reload' ], null);
+			return { rc: 0, output: 'Setup finished' };
 		}
 	},
 
 	net_inspect: {
 		call: function(req) {
-			const names = ['ar300m-guard', 'poa-smartd', 'tailscaled', 'hostapd', 'dnsmasq', 'uhttpd', 'rpcd', 'dropbear'];
+			const names = ['ar300m-guard', 'poa-uplinkd', 'poa-smartd', 'tailscaled', 'hostapd', 'dnsmasq', 'uhttpd', 'rpcd', 'dropbear'];
 			const procs = findProcs(names);
 			const services = [];
 			for (let n in names) {
 				let pid = procs[n] || '';
-				if (!pid && n == 'poa-smartd') {
+				if (!pid && index(n, 'poa-') == 0) {
 					for (let e in (lsdir('/proc') || [])) {
 						if (!match(e, /^\d+$/)) continue;
 						const cl = readfile(`/proc/${e}/cmdline`) || '';
-						if (index(cl, 'poa-smartd') >= 0) { pid = e; break; }
+						if (index(cl, n) >= 0) { pid = e; break; }
 					}
 				}
 				push(services, { name: n, running: !!pid, pid: pid || '—' });

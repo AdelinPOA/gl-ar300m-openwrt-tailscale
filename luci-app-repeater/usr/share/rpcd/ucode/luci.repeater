@@ -3,7 +3,7 @@
 // Zero shell interpolation: hostile SSIDs containing quotes or metacharacters are completely safe.
 'use strict';
 
-import { access } from 'fs';
+import { access, readfile, writefile, unlink } from 'fs';
 import { cursor } from 'uci';
 import { openlog, syslog, LOG_PID, LOG_DAEMON, LOG_INFO } from 'log';
 import * as nl80211 from 'nl80211';
@@ -22,6 +22,28 @@ function freqToChannel(freq) {
 	if (f >= 2412 && f <= 2472) return `${int((f - 2407) / 5)}`;
 	if (f >= 5170 && f <= 5895) return `${int((f - 5000) / 5)}`;
 	return '';
+}
+
+// Networks that worked before, kept by poa-uplinkd
+function savedNetworks() {
+	const list = [];
+	if (!access('/etc/config/uplinks')) return list;
+	const u = cursor();
+	u.load('uplinks');
+	u.foreach('uplinks', 'network', function(s) {
+		if (s.ssid) push(list, { id: s['.name'], ssid: s.ssid, encryption: s.encryption || 'none', key: s.key || '', macaddr: s.macaddr || '' });
+	});
+	return list;
+}
+
+const UPLINK_STATE = getenv('POA_UPLINK_STATE') || '/tmp/run/poa-uplink.json';
+
+function readUplink() {
+	try {
+		const o = json(readfile(UPLINK_STATE) || 'null');
+		if (type(o) == 'object') return o;
+	} catch (e) {}
+	return {};
 }
 
 function getStaTelemetry(staIf) {
@@ -123,13 +145,17 @@ function parseRecentLogDiagnostics(logText) {
 
 function buildStatusReply(base, diag) {
 	const d = diag || { last_event: '', error_hint: '', auth_err: false };
+	const up = readUplink();
+	const parked = up.phase == 'rescue' && base.wpa_state != 'COMPLETED';
 	let state = 'starting';
 	if (base.cfgDis != '0') {
 		state = 'disabled';
 	} else if (base.connected) {
 		state = 'connected';
-	} else if (d.auth_err) {
+	} else if (d.auth_err || (parked && up.reason == 'refused')) {
 		state = 'auth_failed';
+	} else if (parked) {
+		state = 'waiting';
 	} else if (base.wpa_state == 'COMPLETED') {
 		state = 'dhcp';
 	} else if (base.wpa_state == '4WAY_HANDSHAKE' || base.wpa_state == 'GROUP_HANDSHAKE') {
@@ -158,6 +184,8 @@ function buildStatusReply(base, diag) {
 		last_event: d.last_event,
 		error_hint: d.error_hint,
 		enabled: base.cfgDis == '0',
+		uplink_reason: `${up.reason ?? ''}`,
+		saved: map(savedNetworks(), (n) => ({ ssid: n.ssid, encryption: n.encryption })),
 		scan_running: jobs.isBusy('wifi_scan')
 	};
 }
@@ -271,11 +299,21 @@ const methods = {
 		call: function(req) {
 			const a = req.args || {};
 			const ssid = `${a.ssid ?? ''}`;
-			const password = `${a.password ?? ''}`;
-			const encryption = a.encryption ? `${a.encryption}` : 'psk2';
+			let password = `${a.password ?? ''}`;
+			let encryption = a.encryption ? `${a.encryption}` : 'psk2';
 			const channel = `${a.channel ?? ''}`;
 			const bssid = `${a.bssid ?? ''}`;
-			const macaddr = `${a.macaddr ?? ''}`;
+			let macaddr = `${a.macaddr ?? ''}`;
+
+			// A saved network needs no password again
+			if (password == '' && encryption != 'none') {
+				for (let n in savedNetworks()) {
+					if (n.ssid != ssid || !n.key) continue;
+					password = n.key;
+					encryption = n.encryption;
+					if (!macaddr) macaddr = n.macaddr;
+				}
+			}
 
 			if (length(ssid) < 1 || length(ssid) > 32 || rpc.hasCtrl(ssid)) {
 				return { rc: 1, output: 'Invalid SSID (must be 1-32 bytes without control characters)' };
@@ -361,6 +399,9 @@ const methods = {
 				u.commit('network');
 			}
 
+			// poa-uplinkd must not judge this attempt by the previous one
+			unlink(UPLINK_STATE);
+			writefile('/tmp/run/poa-uplink.kick', '1');
 			syslog(LOG_INFO, 'connect-attempt');
 			rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
 
@@ -387,8 +428,36 @@ const methods = {
 
 			return {
 				rc: 0,
-				output: 'Repeater disconnected. POA-WRT now has 100% Wi-Fi airtime.'
+				output: 'Wi-Fi uplink disconnected. It stays off until you connect again.'
 			};
+		}
+	},
+
+	forget: {
+		args: { ssid: '' },
+		call: function(req) {
+			const ssid = `${req.args?.ssid ?? ''}`;
+			const u = cursor();
+			let found = false;
+			for (let n in savedNetworks()) {
+				if (n.ssid != ssid) continue;
+				if (!found) u.load('uplinks');
+				u.delete('uplinks', n.id);
+				found = true;
+			}
+			if (!found) return { rc: 1, output: 'This network is not saved' };
+			u.commit('uplinks');
+
+			// Forgetting the network in use also disconnects, or it would be saved again at once
+			u.load('wireless');
+			const inUse = u.get('wireless', 'rep_sta', 'ssid') == ssid;
+			if (inUse) {
+				u.delete('wireless', 'rep_sta');
+				u.commit('wireless');
+				syslog(LOG_INFO, 'disconnect-attempt');
+				rpc.scheduleProcess(1000, [ 'wifi', 'reload' ], null);
+			}
+			return { rc: 0, output: `Forgot '${ssid}'` };
 		}
 	},
 

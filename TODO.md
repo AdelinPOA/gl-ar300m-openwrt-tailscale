@@ -202,3 +202,21 @@
 - [x] LAN port guard: `poa-lan-guard` + `lan-guard.nft`. Link state comes from `swconfig` port 1; `eth0` always has carrier.
 - [x] "Connect to line" and "Disconnect" assistant; NDC re-import updates the matching profile.
 - [ ] Try all of it on a bench with real hardware. Bridge filters and LAN guard were tested on real OpenWrt in a container, the assistant against a simulated router.
+
+## Phase 12 — Easy and shareable (v4.0.0)
+- [x] `poa-uplinkd`: own Wi-Fi survives a missing or refusing uplink, saved networks, sign-in pages. Tested on the router.
+- [x] First setup form, setup Wi-Fi (off after 30 min), unique host name, no personal defaults.
+- [x] Plain status card, saved networks, Retry after a reload, country list.
+- [x] Updates (`luci.poaui-sys`, `latest.json`), backup, support report, version shown in the UI.
+- [x] Share and import line profiles; the import picks another technician address than the sender's.
+- [x] Split-DNS as a list of `dns_site` sections; old settings are migrated.
+- [ ] First install from the original GL.iNet firmware on a second router (`docs/QUICKSTART.md` step 1).
+- [ ] A real hotel sign-in page: address detection and the button.
+
+### Ideas, best first
+1. Phone view of the topology diagram (still scrolls sideways).
+2. Signed releases (`usign`): SHA-256 protects against a broken download, not against a hijacked GitHub account.
+3. Line library: a shared folder of profiles instead of files sent around.
+4. USB tethering as a second uplink; the driver packages cost flash space.
+5. Romanian and German UI.
+6. Speed test and signal meter to find the best place for the router in a room.

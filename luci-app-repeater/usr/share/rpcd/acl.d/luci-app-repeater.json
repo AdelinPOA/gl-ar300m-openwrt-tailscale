@@ -8,7 +8,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.repeater": [ "connect", "disconnect" ]
+				"luci.repeater": [ "connect", "disconnect", "forget" ]
 			}
 		}
 	}

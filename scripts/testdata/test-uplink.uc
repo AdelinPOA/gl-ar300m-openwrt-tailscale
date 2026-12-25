@@ -1,0 +1,66 @@
+import * as up from 'poa.uplink';
+let fails = 0;
+function ok(c, m) { if (!c) { fails++; warn(`[FAIL] ${m}\n`); } }
+const home = { ssid: 'Home', encryption: 'psk2', key: 'k1' };
+const hotel = { ssid: 'Hotel', encryption: 'none', key: '' };
+const enc = { enabled: true }, open = { enabled: false };
+function obs(x) { return { enabled: true, hold: false, cfg_id: 'A', ssid: 'Home', wpa_state: 'SCANNING', temp_disabled: false, verified: true, quiet: false, ...x }; }
+
+// Saved network out of range: rescue after 25 s, never before
+let s = up.newState(0);
+ok(up.step(s, obs({}), 0) === null && s.phase == 'lost', 'boot starts searching');
+ok(up.step(s, obs({}), 20) === null, 'no rescue at 20 s');
+ok(up.step(s, obs({}), 25) == 'rescue' && s.reason == 'out_of_range', 'rescue at 25 s');
+ok(up.step(s, obs({ wpa_state: 'INACTIVE' }), 26) === null, 'waits before the first scan');
+ok(up.step(s, obs({ wpa_state: 'INACTIVE' }), 40) == 'scan', 'scans');
+ok(up.step(s, obs({ wpa_state: 'INACTIVE', quiet: true }), 40) === null, 'no scan while somebody works on a line');
+// Nothing in range: back off up to 5 minutes
+ok(up.choose(s, [ home, hotel ], home, [ { ssid: 'X', signal: -40, encryption: enc } ], 1, 40) === null && s.next_scan == 70, 'retry in 30 s');
+for (let i = 0; i < 6; i++) up.choose(s, [], home, [], 1, 100);
+ok(s.backoff == 300, 'backoff capped');
+// Known hotel appears
+let n = up.choose(s, [ home, hotel ], home, [ { ssid: 'Hotel', signal: -60, encryption: open } ], 1, 200);
+ok(n?.ssid == 'Hotel' && s.phase == 'trying' && s.target == 'Hotel', 'joins a known network');
+// Open network posing as the WPA one is ignored
+s.phase = 'rescue';
+ok(up.choose(s, [ home ], home, [ { ssid: 'Home', signal: -40, encryption: open } ], 1, 201) === null, 'evil twin ignored');
+// Current network preferred while strong, otherwise strongest wins
+ok(up.choose(s, [ hotel ], home, [ { ssid: 'Home', signal: -70, encryption: enc }, { ssid: 'Hotel', signal: -40, encryption: open } ], 1, 202).ssid == 'Home', 'keeps current if good');
+ok(up.choose(s, [ hotel ], home, [ { ssid: 'Home', signal: -82, encryption: enc }, { ssid: 'Hotel', signal: -40, encryption: open } ], 1, 203).ssid == 'Hotel', 'strongest if current weak');
+// Failing to join blocks for growing periods
+s = up.newState(0); up.step(s, obs({}), 0); up.step(s, obs({}), 25);
+up.choose(s, [], home, [ { ssid: 'Home', signal: -50, encryption: enc } ], 0, 40);
+ok(up.step(s, obs({ wpa_state: 'AUTHENTICATING' }), 74) === null, 'gives a join 35 s');
+ok(up.step(s, obs({ wpa_state: 'AUTHENTICATING' }), 75) == 'rescue' && s.reason == 'no_answer', 'gives up');
+ok(up.isBlocked(s, 'Home', 190) && !up.isBlocked(s, 'Home', 196), 'blocked for 2 min');
+// Wrong password on a new network: immediate rescue, no retries until it is changed
+s = up.newState(0); up.step(s, obs({ verified: false }), 0);
+ok(up.step(s, obs({ verified: false, temp_disabled: true, wpa_state: 'DISCONNECTED' }), 5) == 'rescue' && s.reason == 'refused', 'wrong password noticed at once');
+ok(up.isBlocked(s, 'Home', 100000), 'no retry with a wrong password');
+ok(up.step(s, obs({ cfg_id: 'B', verified: false }), 60) === null && s.phase == 'lost' && !up.isBlocked(s, 'Home', 60), 'new password gets a new chance');
+// Success resets; a drop starts over
+up.step(s, obs({ cfg_id: 'B', wpa_state: 'COMPLETED' }), 65); ok(s.phase == 'ok', 'connected');
+up.step(s, obs({ cfg_id: 'B' }), 70); ok(s.phase == 'lost' && s.since == 70, 'drop detected');
+// Radio reload does not count, disabled uplink is left alone, transitions hold
+up.step(s, obs({ cfg_id: 'B', wpa_state: '' }), 90); ok(s.since == 90, 'reload restarts the clock');
+ok(up.step(s, obs({ cfg_id: 'B', hold: true }), 500) === null, 'holds during a mode switch');
+ok(up.step(s, obs({ enabled: false }), 501) === null && s.phase == 'idle', 'disabled');
+// wifi reload during rescue
+s = up.newState(0); up.step(s, obs({}), 0); up.step(s, obs({}), 25); up.step(s, obs({ wpa_state: 'SCANNING' }), 30);
+ok(s.phase == 'lost' && s.since == 30, 'search restarted by a reload is caught again');
+// Hidden network: blind try only with nobody connected
+s.phase = 'rescue';
+ok(up.choose(s, [], home, [], 1, 700) === null, 'no blind try with clients');
+ok(up.choose(s, [], home, [], 0, 700)?.ssid == 'Home', 'blind try');
+ok(up.choose(s, [], home, [], 0, 710) === null, 'one blind try per 10 min');
+// Portal parsing
+ok(up.portalUrl('HTTP/1.1 302 Found\r\nServer: x\r\nLocation: http://login.hotel.example/p?a=1&b=2\r\n\r\n') == 'http://login.hotel.example/p?a=1&b=2', 'Location');
+ok(up.portalUrl('HTTP/1.0 200 OK\r\n\r\n<meta http-equiv="refresh" content="0; url=http://10.0.0.1/login">') == 'http://10.0.0.1/login', 'meta refresh');
+ok(up.portalUrl('HTTP/1.1 302 F\r\nLocation: javascript:alert(1)\r\n\r\n') == '', 'bad scheme');
+ok(up.portalUrl('HTTP/1.1 302 F\r\nLocation: http://a b/\r\n\r\n') == '', 'spaces');
+ok(up.portalUrl('garbage') == '', 'garbage');
+let d = up.portalDomains('http://login.hotel.example/x');
+ok('login.hotel.example' in d && 'hotel.example' in d && 'captive.apple.com' in d, 'domains');
+ok(length(up.portalDomains('http://10.0.0.1/')) == 4 && length(up.portalDomains('')) == 4, 'ip portal needs no domain');
+print(fails ? 'FAILED\n' : '[PASS] uplink decisions\n');
+exit(fails ? 1 : 0);

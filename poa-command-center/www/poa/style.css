@@ -869,3 +869,19 @@ tr.row-selected { background: rgba(59,130,246,0.14) !important; }
 .line-msg.warn { border-color: var(--amber); }
 .line-msg.bad { border-color: var(--red); background: rgba(239,68,68,0.14); }
 @media (max-width: 560px) { .line-steps { grid-template-columns: repeat(3, 1fr); } }
+
+/* Status in plain words, first setup, saved networks */
+.home-card { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+.home-txt { flex: 1 1 240px; }
+.home-txt h3 { font-size: 18px; }
+.home-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+.home-dot.green { background: var(--green); }
+.home-dot.amber { background: var(--amber); }
+.home-dot.red { background: var(--red); }
+#setup-form { display: flex; flex-direction: column; gap: 14px; }
+#setup-err:empty { display: none; }
+.saved-nets { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.saved-net { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.saved-net > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.btn-row.nowrap { flex-wrap: nowrap; }
+.upd-notes { margin: 12px 0 0 18px; }

@@ -4,6 +4,7 @@
 'use strict';
 
 import { access, lsdir, readfile, writefile, unlink, mkdir, dirname } from 'fs';
+import { cursor } from 'uci';
 import * as rpc from 'poa.rpc';
 
 const jobs = rpc.createJobManager('ts');
@@ -142,6 +143,20 @@ function ensureStopFlagDir(flagPath) {
 	}
 }
 
+// Fill in the tailnet's DNS name once it is known, so nobody has to type it
+let dnsLearned = false;
+function learnMagicDns(st) {
+	const suffix = lc(`${st.MagicDNSSuffix ?? ''}`);
+	if (dnsLearned || st.BackendState != 'Running' || !match(suffix, /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/) || !access('/etc/config/poaui')) return;
+	dnsLearned = true;
+	const u = cursor();
+	u.load('poaui');
+	if (u.get('poaui', 'split_dns') != 'split_dns' || u.get('poaui', 'split_dns', 'ts_domain')) return;
+	u.set('poaui', 'split_dns', 'ts_domain', suffix);
+	u.commit('poaui');
+	rpc.ubCall('poa.guard', 'sync_dns', {});
+}
+
 const methods = {
 	status: {
 		args: {},
@@ -152,6 +167,7 @@ const methods = {
 			if (running && access(tsSock())) {
 				data = localApiGet('/localapi/v0/status');
 				prefs = localApiGet('/localapi/v0/prefs');
+				learnMagicDns(data);
 			}
 			return {
 				running: running,

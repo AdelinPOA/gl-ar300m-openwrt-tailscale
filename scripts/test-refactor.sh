@@ -170,6 +170,8 @@ for f in \
   files/etc/init.d/tailscale \
   files/etc/init.d/poa-split-dns \
   files/etc/init.d/poa-l2-guard \
+  files/etc/init.d/poa-uplink \
+  files/usr/sbin/poa-uplinkd \
   files/etc/init.d/poa-lan-guard \
   files/usr/sbin/poa-lan-guard \
   files/lib/netifd/proto/otstatic.sh \
@@ -183,6 +185,7 @@ for f in \
   poa-command-center/usr/sbin/smart-mode.sh \
   poa-command-center/usr/sbin/smart-dhcp-probe.sh \
   scripts/stage-rootfs-files.sh \
+  scripts/make-release.sh \
   scripts/build-tailscale-slim.sh; do
   if [ -x "$f" ]; then
     :
@@ -198,6 +201,8 @@ done
 for js in \
   poa-command-center/www/poa/ndc.js \
   poa-command-center/www/poa/app.js \
+  poa-command-center/www/poa/home.js \
+  poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
   luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js \
   luci-app-repeater/www/luci-static/resources/view/repeater/index.js \
@@ -340,10 +345,10 @@ while IFS= read -r jf; do
   else
     fail "JSON invalid: $jf"
   fi
-done < <(find . -not -path './.git/*' -not -path './out/*' -name '*.json' | sort)
+done < <(find . -not -path './.git/*' -not -path './out/*' -type f -name '*.json' | sort)
 
 # 5. Bash syntax checks for bash scripts
-for bs in scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
+for bs in scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
   [ -f "$bs" ] || continue
   if bash -n "$bs"; then
     pass "bash -n OK: $bs"
@@ -357,6 +362,7 @@ SH_FILES=(
   files/etc/init.d/tailscale
   files/etc/init.d/poa-split-dns
   files/etc/init.d/poa-l2-guard
+  files/etc/init.d/poa-uplink
   files/etc/init.d/poa-lan-guard
   files/usr/sbin/poa-lan-guard
   files/lib/netifd/proto/otstatic.sh
@@ -1031,14 +1037,14 @@ EOF
   printf "wifi-iface" > /tmp/mockdb/uci/wireless_default_radio0
   printf "0" > /tmp/mockdb/uci/wireless_rep_sta_disabled
   sh /repo/files/etc/uci-defaults/99-ar300m-ultimate
-  [ "$(uci get system.@system[0].hostname)" = "GL-AR300M" ] || { echo "FAIL: fresh hostname not initialized"; exit 1; }
+  uci get system.@system[0].hostname | grep -Eq "^AR300M-[0-9A-F]{4}$" || { echo "FAIL: fresh hostname not initialized"; exit 1; }
   [ "$(uci get system.@system[0].log_size)" = "256" ] || { echo "FAIL: log_size not raised to 256"; exit 1; }
   [ "$(uci get system.@system[0].zram_comp_algo)" = "lzo-rle" ] || { echo "FAIL: lz4 not migrated to lzo-rle"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.8.1" ] || { echo "FAIL: fresh LAN IP not set to 192.168.8.1"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "6" ] || { echo "FAIL: max_requests not raised to 6"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/tmp/poa-dns/split.servers" ] || { echo "FAIL: split.servers not set"; exit 1; }
   [ "$(uci get poaui.split_dns.enabled)" = "1" ] || { echo "FAIL: poaui.split_dns.enabled not initialized"; exit 1; }
-  [ -z "$(uci get poaui.split_dns.rov_dns)" ] || { echo "FAIL: private split-DNS default present"; exit 1; }
+  ! uci get poaui.site1 >/dev/null 2>&1 || { echo "FAIL: private split-DNS default present"; exit 1; }
   [ "$(uci get firewall.wireguard.mtu_fix)" = "1" ] || { echo "FAIL: firewall.wireguard.mtu_fix not set"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "1" ] || { echo "FAIL: firewall.wireguard.masq not set"; exit 1; }
   [ "$(uci get firewall.lan_to_wg.dest)" = "wireguard" ] || { echo "FAIL: firewall.lan_to_wg not set"; exit 1; }
@@ -1055,6 +1061,7 @@ EOF
   printf "12" > /tmp/mockdb/uci/uhttpd_main_max_requests
   printf "0" > /tmp/mockdb/uci/uhttpd_main_redirect_https
   printf "/etc/custom.servers" > /tmp/mockdb/uci/dhcp_@dnsmasq[0]_serversfile
+  printf "two.example.net" > /tmp/mockdb/uci/poaui_split_dns_brato_domain
   printf "10.12.50.11" > /tmp/mockdb/uci/poaui_split_dns_brato_dns
   printf "0" > /tmp/mockdb/uci/firewall_wireguard_masq
   printf "1" > /tmp/mockdb/uci/wireless_rep_sta_disabled
@@ -1070,7 +1077,7 @@ EOF
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
   [ "$(uci get uhttpd.main.redirect_https)" = "0" ] || { echo "FAIL: custom redirect_https clobbered!"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }
-  [ "$(uci get poaui.split_dns.brato_dns)" = "10.12.50.11" ] || { echo "FAIL: custom brato_dns clobbered!"; exit 1; }
+  [ "$(uci get poaui.site1.server)" = "10.12.50.11" ] && [ "$(uci get poaui.site1.domain)" = "two.example.net" ] || { echo "FAIL: v3 split-DNS site not migrated!"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "0" ] || { echo "FAIL: custom firewall.wireguard.masq clobbered!"; exit 1; }
   [ "$(uci get wireless.radio0.htmode)" = "HT40" ] || { echo "FAIL: custom AP-only htmode clobbered!"; exit 1; }
   [ "$(uci get wireless.default_radio0.uapsd)" = "1" ] || { echo "FAIL: custom uapsd clobbered!"; exit 1; }
@@ -1140,7 +1147,7 @@ function cursor() {
 				return true;
 			}
 			if (type(db[pkg][sec]) != 'object') db[pkg][sec] = {};
-			db[pkg][sec][optOrType] = `${val}`;
+			db[pkg][sec][optOrType] = type(val) == 'array' ? val : `${val}`;
 			return true;
 		},
 		delete: function(pkg, sec, opt) {
@@ -1385,6 +1392,7 @@ import { readfile, writefile, access } from 'fs';
 import * as uloop from 'uloop';
 import * as socket from 'socket';
 import * as rpc from 'poa.rpc';
+import * as report from 'poa.report';
 
 function assert(cond, msg) {
 	if (!cond) {
@@ -1428,7 +1436,17 @@ writefile('/tmp/ucmock/uci.json', sprintf('%J', {
 	poaui: {
 		smart: { '.type': 'smart', policy: 'auto', revert_unplug: '1' },
 		rf: { '.type': 'rf', turbo: '0' },
-		split_dns: { '.type': 'split_dns', enabled: '1', rov_domain: 'rov.example.net', rov_dns: '10.0.50.11', brato_domain: 'brato.example.net', brato_dns: '', ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' }
+		split_dns: { '.type': 'split_dns', enabled: '1', ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' },
+		site1: { '.type': 'dns_site', domain: 'one.example.net', server: '10.0.50.11' }
+	},
+	dhcp: {
+		cfg01: { '.type': 'dnsmasq', rebind_domain: [ 'ts.net', 'one.example.net', 'keep.example.org' ] }
+	},
+	system: {
+		cfg01: { '.type': 'system', hostname: 'AR300M-0001', zonename: 'UTC' }
+	},
+	uplinks: {
+		net1: { '.type': 'network', ssid: 'Saved Net', encryption: 'psk2', key: 'saved-secret-1' }
 	},
 	firewall: {
 		wireguard: { '.type': 'zone', name: 'wireguard', mtu_fix: '1', masq: '1' }
@@ -1437,7 +1455,7 @@ writefile('/tmp/ucmock/uci.json', sprintf('%J', {
 		wg0: { '.type': 'interface', proto: 'wireguard' }
 	}
 }));
-writefile('/tmp/ucmock/wg.dump', sprintf('wg0\tSUPER_SECRET_PRIVKEY\tPUBKEY_IFACE\t51820\toff\nwg0\tPUBKEY_PEER\tSUPER_SECRET_PSK\t79.118.113.18:13231\t10.0.0.0/24,10.10.10.0/24\t%d\t1024\t2048\t25\n', time() - 10));
+writefile('/tmp/ucmock/wg.dump', sprintf('wg0\tSUPER_SECRET_PRIVKEY\tPUBKEY_IFACE\t51820\toff\nwg0\tPUBKEY_PEER\tSUPER_SECRET_PSK\t203.0.113.18:13231\t10.0.0.0/24,10.10.10.0/24\t%d\t1024\t2048\t25\n', time() - 10));
 writefile('/tmp/ucmock/carrier', '0\n');
 writefile('/tmp/ucmock/calls.log', '');
 
@@ -1449,6 +1467,7 @@ const pluginFiles = [
 	'/repo/luci-app-repeater/usr/share/rpcd/ucode/luci.repeater',
 	'/repo/luci-app-tailscale/usr/share/rpcd/ucode/luci.tailscale',
 	'/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag',
+	'/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys',
 	'/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui'
 ];
 for (let pf in pluginFiles) {
@@ -1649,12 +1668,15 @@ assert(ov.sta_ssid == hostileSsid && ov.wifi_noise == '-94' && ov.led_pattern ==
 assert(ov.wg_status && ov.wg_status.connected === true && ov.wg_status.mss_clamp === 1380 && ov.wg_status.zone_ready === true, 'wg_status mismatch: ' + sprintf('%J', ov.wg_status));
 const ovJson = sprintf('%J', ov);
 assert(index(ovJson, 'SUPER_SECRET_PRIVKEY') < 0 && index(ovJson, 'SUPER_SECRET_PSK') < 0, 'WireGuard secret leaked in overview JSON!');
-assert(index(ovJson, '79.118.113.18:13231') >= 0, 'WireGuard peer endpoint missing from overview JSON');
-assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net/1.2.3.4', rov_dns: '10.0.50.11' } }).rc == 1, 'split_dns_set accepted malicious domain');
-assert(poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net', rov_dns: '999.1.1.1' } }).rc == 1, 'split_dns_set accepted invalid IP');
-const sdOk = poa.split_dns_set.call({ args: { enabled: true, rov_domain: 'rov.example.net', rov_dns: '10.0.50.11', brato_domain: 'brato.example.net', brato_dns: '10.12.50.11', ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' } });
-assert(sdOk.rc == 0 && sdOk.split_dns.brato_dns == '10.12.50.11', 'split_dns_set failed on valid update');
-assert(poa.overview.call({ args: {} }).split_dns.brato_dns == '10.12.50.11', 'overview did not reflect updated brato_dns');
+assert(index(ovJson, '203.0.113.18:13231') >= 0, 'WireGuard peer endpoint missing from overview JSON');
+assert(poa.split_dns_set.call({ args: { enabled: true, sites: [ { domain: 'one.example.net/1.2.3.4', server: '10.0.50.11' } ] } }).rc == 1, 'split_dns_set accepted malicious domain');
+assert(poa.split_dns_set.call({ args: { enabled: true, sites: [ { domain: 'one.example.net', server: '999.1.1.1' } ] } }).rc == 1, 'split_dns_set accepted invalid IP');
+assert(poa.split_dns_set.call({ args: { enabled: true, sites: [ { domain: 'one.example.net', server: '' } ] } }).rc == 1, 'split_dns_set accepted a site without server');
+const sdOk = poa.split_dns_set.call({ args: { enabled: true, sites: [ { domain: 'Two.example.net', server: '10.12.50.11' } ], ts_domain: 'example-tailnet.ts.net', ts_dns: '100.100.100.100' } });
+assert(sdOk.rc == 0 && length(sdOk.split_dns.sites) == 1 && sdOk.split_dns.sites[0].domain == 'two.example.net', 'split_dns_set failed on valid update: ' + sprintf('%J', sdOk));
+assert(poa.overview.call({ args: {} }).split_dns.sites[0].server == '10.12.50.11', 'overview did not reflect the new site');
+assert(join(' ', json(readfile('/tmp/ucmock/uci.json')).dhcp.cfg01.rebind_domain) == 'ts.net keep.example.org two.example.net', 'rebind_domain not kept in step with the sites');
+
 assert(poa.ap_set.call({ args: { ssid: 'bad\x01name' } }).rc == 1, 'ap_set accepted control char SSID');
 assert(poa.ap_set.call({ args: { channel: '6' } }).rc == 0, 'ap_set partial channel update failed');
 assert(poa.ap_set.call({ args: { encryption: 'psk2' } }).rc == 1, 'ap_set accepted WPA without any key');
@@ -1662,23 +1684,63 @@ assert(poa.ap_set.call({ args: { encryption: 'psk2', key: 'validpass123' } }).rc
 assert(poa.smart_config.call({ args: { policy: 'suggest', revert_unplug: false } }).rc == 0, 'smart_config failed');
 assert(poa.smart_status.call({ args: {} }).policy == 'suggest', 'smart_status did not reflect updated policy');
 
-print('[PASS] ucode VM mock runtime tests passed for all 5 plugins\n');
+// First setup: only while pending, only with a router password
+const goodSetup = { ssid: 'My Router', key: 'long-enough', country: 'DE', zonename: 'Europe/Berlin', hostname: 'AR300M-0001' };
+assert(poa.setup_apply.call({ args: goodSetup }).rc == 1, 'setup_apply ran without a pending setup');
+writefile('/tmp/ucmock/setup.json', '{"setup":true}');
+writefile('/tmp/ucmock/zoneinfo.uc', "export default {\n\t'Europe/Berlin': 'CET-1CEST,M3.5.0,M10.5.0/3',\n};\n");
+writefile('/tmp/ucmock/shadow', 'daemon:*:0\nroot::0:0:99999:7:::\n');
+assert(poa.setup_apply.call({ args: goodSetup }).rc == 1, 'setup_apply ran without a router password');
+writefile('/tmp/ucmock/shadow', 'root:$5$x:0:0:99999:7:::\n');
+assert(poa.setup_apply.call({ args: { ...goodSetup, key: 'short' } }).rc == 1, 'setup_apply accepted a short key');
+assert(poa.setup_apply.call({ args: { ...goodSetup, country: 'Germany' } }).rc == 1, 'setup_apply accepted a bad country');
+assert(poa.setup_apply.call({ args: { ...goodSetup, hostname: 'a b' } }).rc == 1, 'setup_apply accepted a bad host name');
+assert(poa.overview.call({ args: {} }).setup_pending === true, 'overview must report the pending setup');
+assert(poa.setup_apply.call({ args: goodSetup }).rc == 0 && !access('/tmp/ucmock/setup.json'), 'setup_apply failed');
+{
+	const w = json(readfile('/tmp/ucmock/uci.json')).wireless;
+	assert(json(readfile('/tmp/ucmock/uci.json')).system.cfg01.timezone == 'CET-1CEST,M3.5.0,M10.5.0/3', 'setup_apply did not set the time zone');
+	assert(w.default_radio0.ssid == 'My Router' && w.default_radio0.key == 'long-enough' && w.radio0.country == 'DE', 'setup_apply did not save the Wi-Fi');
+}
+
+// Saved networks: listed without keys, joined without a password, forgotten on request
+const st1 = rep.status.call({ args: {} });
+assert(length(st1.saved) == 1 && st1.saved[0].ssid == 'Saved Net' && index(sprintf('%J', st1), 'saved-secret-1') < 0, 'saved networks wrong or key leaked: ' + sprintf('%J', st1.saved));
+assert(rep.connect.call({ args: { ssid: 'Saved Net', password: '', encryption: 'psk2' } }).rc == 0, 'connect to a saved network asked for a password');
+assert(json(readfile('/tmp/ucmock/uci.json')).wireless.rep_sta.key == 'saved-secret-1', 'saved key not used');
+assert(rep.connect.call({ args: { ssid: 'Unknown Net', password: '', encryption: 'psk2' } }).rc != 0, 'unknown WPA network joined without a password');
+assert(rep.forget.call({ args: { ssid: 'Nope' } }).rc == 1, 'forget accepted an unknown network');
+assert(rep.forget.call({ args: { ssid: 'Saved Net' } }).rc == 0 && length(rep.status.call({ args: {} }).saved) == 0, 'forget failed');
+
+// Updates need a check first; the support report hides secrets
+const sys = allPlugins['luci.poaui-sys'];
+assert(sys.update_install.call({ args: { version: '9.9.9' } }).rc == 1, 'update_install ran without a check');
+assert(report.redactUci("wireless.a.key='se cret'\nwireless.a.ssid='x'\nfieldmode.p.customer='ACME\nCorp'\nfieldmode.p.ot_ip='1.2.3.4'") ==
+	"wireless.a.key='***'\nwireless.a.ssid='x'\nfieldmode.p.customer='***'\nfieldmode.p.ot_ip='1.2.3.4'", 'redactUci mismatch');
+assert(index(report.redactLog('psk=hunter22 at AA:BB:CC:DD:EE:FF https://login.tailscale.com/a/123'), 'hunter22') < 0 &&
+	index(report.redactLog('x AA:BB:CC:DD:EE:FF'), 'DD:EE:FF') < 0, 'redactLog mismatch');
+
+print('[PASS] ucode VM mock runtime tests passed for all 6 plugins\n');
 EOF
 
 cat > "$UCTEST_DIR/run.sh" <<'EOF'
 #!/bin/sh
 set -eu
-mkdir -p /usr/share/ucode/poa /tmp/ucmock /var/lock /tmp/run
-cp /repo/files/usr/share/ucode/poa/rpc.uc /usr/share/ucode/poa/rpc.uc
+mkdir -p /usr/share/ucode/poa /tmp/ucmock /var/lock /tmp/run /etc/config
+: > /etc/config/uplinks
+cp /repo/files/usr/share/ucode/poa/*.uc /usr/share/ucode/poa/
 cp /uctest/mocks/*.uc /usr/share/ucode/
 export PATH="/uctest/mockbin:$PATH"
 
 ucode -S -e "import * as rpc from 'poa.rpc'; if (type(rpc.createJobManager) != 'function') exit(1);"
 echo "[PASS] ucode -S module compile OK: files/usr/share/ucode/poa/rpc.uc"
+ucode -S /repo/scripts/testdata/test-uplink.uc
 
 for uf in \
   /repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui \
   /repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag \
+  /repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys \
+  /repo/files/usr/sbin/poa-uplinkd \
   /repo/luci-app-fieldmode/usr/share/rpcd/ucode/luci.fieldmode \
   /repo/luci-app-repeater/usr/share/rpcd/ucode/luci.repeater \
   /repo/luci-app-tailscale/usr/share/rpcd/ucode/luci.tailscale \
@@ -1692,6 +1754,9 @@ POA_LINES_DIR=/tmp/ucmock/lines \
 POA_CARRIER_FILE=/tmp/ucmock/carrier \
 POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
+POA_SETUP_FLAG=/tmp/ucmock/setup.json \
+POA_SHADOW=/tmp/ucmock/shadow \
+POA_ZONES=/tmp/ucmock/zoneinfo.uc \
 POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \
 POA_TS_BIN=/uctest/mockbin/tailscale \
 POA_TS_INIT=/uctest/mockbin/ts-init \
@@ -1798,8 +1863,9 @@ for vf in luci_views:
                     errors.append(f"{vf}: param '{p}' not declared in ucode args for '{obj}.{meth}' (allowed: {sorted(allowed)})")
 
 # 3. POA Command Center app.js ubus()/ubusPollJob() calls must match object, method, and arg keys
-app_txt = open("poa-command-center/www/poa/app.js", "r", encoding="utf-8").read()
-for m in re.finditer(r"ubus(?:PollJob)?\(\s*'(luci\.[^']+)'\s*,\s*'([^']+)'(?:\s*,\s*\{([^}]*)\})?", app_txt, re.S):
+app_txt = "\n".join(open(f"poa-command-center/www/poa/{f}.js", "r", encoding="utf-8").read() for f in ("app", "home", "setup"))
+sig["luci"] = {"setPassword": ["username", "password"]}
+for m in re.finditer(r"ubus(?:PollJob)?\(\s*'(luci(?:\.[^']+)?)'\s*,\s*'([^']+)'(?:\s*,\s*\{([^}]*)\})?", app_txt, re.S):
     obj, meth, argblk = m.group(1), m.group(2), m.group(3)
     if obj not in sig or meth not in sig[obj]:
         errors.append(f"app.js: call targets missing method '{obj}.{meth}'")
@@ -1814,7 +1880,7 @@ if errors:
     for e in errors:
         print("[FAIL]", e, file=sys.stderr)
     sys.exit(1)
-print("[PASS] 1:1 ACL & frontend call/arg schema parity verified across all 5 ucode plugins")
+print("[PASS] 1:1 ACL & frontend call/arg schema parity verified across all 6 ucode plugins")
 PY
 then
   :
@@ -1841,6 +1907,10 @@ import os, sys, re
 errors = []
 ucode_files = [
     "files/usr/share/ucode/poa/rpc.uc",
+    "files/usr/share/ucode/poa/uplink.uc",
+    "files/usr/share/ucode/poa/report.uc",
+    "files/usr/sbin/poa-uplinkd",
+    "poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys",
     "poa-command-center/usr/sbin/poa-smartd",
     "poa-command-center/usr/share/rpcd/ucode/luci.poaui",
     "poa-command-center/usr/share/rpcd/ucode/luci.poaui-diag",
@@ -1881,7 +1951,7 @@ for path in ucode_files:
     if re.search(r"\bfinally\s*\{", code_no_comments):
         errors.append(f"{path}: uses unsupported 'finally' block")
     # Zero-shell invariant for all rpcd plugins and poa.rpc
-    if not path.endswith("poa-smartd"):
+    if not path.endswith(("poa-smartd", "poa-uplinkd")):
         if "popen(" in code_no_comments:
             errors.append(f"{path}: forbidden popen() shell call")
         if "shellquote(" in code_no_comments:

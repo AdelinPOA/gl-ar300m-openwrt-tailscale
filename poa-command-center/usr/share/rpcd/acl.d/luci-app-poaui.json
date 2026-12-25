@@ -1,11 +1,21 @@
 {
+	"unauthenticated": {
+		"description": "Lets the start page offer the first setup",
+		"read": {
+			"ubus": {
+				"luci.poaui": [ "setup_state" ]
+			}
+		}
+	},
 	"luci-app-poaui": {
 		"description": "Grant access to POA-WRT Command Center UI",
 		"read": {
+			"cgi-io": [ "backup" ],
 			"ubus": {
 				"poa.guard": [ "status" ],
 				"luci.poaui": [ "overview", "ap_get", "net_inspect", "logs", "smart_status" ],
 				"luci.poaui-diag": [ "ot_scan", "device_probe", "tool_test", "job_status" ],
+				"luci.poaui-sys": [ "update_check", "support_report", "job_status" ],
 				"luci.fieldmode": [ "status", "probe", "get_line_catalog", "job_status" ],
 				"luci.repeater": [ "status", "scan", "job_status" ],
 				"luci.tailscale": [ "status", "job_status" ]
@@ -14,10 +24,12 @@
 		"write": {
 			"ubus": {
 				"poa.guard": [ "probe_now", "set_override", "sync_dns" ],
-				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "split_dns_set", "reboot" ],
+				"luci.poaui": [ "ap_set", "wifi_turbo", "smart_config", "split_dns_set", "setup_apply", "reboot" ],
+				"luci.poaui-sys": [ "update_install" ],
+				"luci": [ "setPassword" ],
 				"luci.poaui-diag": [ "smart_detect" ],
 				"luci.fieldmode": [ "apply", "save_profile", "delete_profile" ],
-				"luci.repeater": [ "connect", "disconnect" ],
+				"luci.repeater": [ "connect", "disconnect", "forget" ],
 				"luci.tailscale": [ "apply", "action" ]
 			}
 		}

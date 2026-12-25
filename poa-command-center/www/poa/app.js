@@ -10,7 +10,7 @@ let SID = sessionStorage.getItem('poa_sid') || '';
 let ACTIVE_TAB = 'overview';
 let SELECTED_MODE = 'travel';
 let ACTIVE_ROUTER_MODE = 'travel';
-let PROX_EXIT_IP = '';
+let DEFAULT_EXIT_IP = '';
 let DEFAULT_EXIT_NAME = '';
 let CURRENT_EXIT = '';
 let FAST_TIMER = null;
@@ -91,7 +91,7 @@ function showConfirm(title, msg, okLabel = 'Confirm', okClass = 'danger') {
 let ACTIVE_TURBO_DONE = null;
 function showTurboConsentModal(prevCountry, curDistance) {
   return new Promise(resolve => {
-    $('turbo-modal-prev').textContent = 'Restores ' + (prevCountry || 'TH') + ' on disable';
+    $('turbo-modal-prev').textContent = 'Restores ' + (prevCountry || '00') + ' on disable';
     const distSel = $('turbo-modal-dist');
     if (curDistance && ['0', '300', '1000', '2500', '5000'].includes(String(curDistance))) {
       distSel.value = String(curDistance);
@@ -355,6 +355,8 @@ const CMD_ACTIONS = [
   { name: 'Toggle Tailscale Exit Node (Direct ↔ Exit)', hint: 'VPN', run: () => $('quick-exit-btn').click() },
   { name: 'Probe Krones PLC (.2) & HMI VNC (.250)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-probe-btn').click(); } },
   { name: 'Find Free Technician IPs (ARP)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-scan-btn').click(); } },
+  { name: 'Check for Updates', hint: 'System', run: () => { switchTab('system'); $('upd-check-btn').click(); } },
+  { name: 'Download Support Report', hint: 'System', run: () => { switchTab('system'); $('rpt-btn').click(); } },
   { name: 'Inspect Live Routes & Services', hint: 'Tools', run: () => { switchTab('system'); refreshInspector(); } },
   { name: 'Switch Dark / Light Theme', hint: 'UI', run: toggleTheme },
   { name: 'Open Classic OpenWrt LuCI (Advanced)', hint: 'External', run: () => window.open('/cgi-bin/luci/', '_blank') },
@@ -475,6 +477,7 @@ async function refreshFast() {
     setLinkHealth(true);
     LAST_STATE.ov = ov;
     renderOverviewMetrics(ov);
+    renderHome();
     updateBwChart(ov);
     if (window.PoaTopo) PoaTopo.renderLiveTopology($('unifi-topo-wrap'), LAST_STATE);
     if (ov.state_epoch != null) {
@@ -510,6 +513,8 @@ async function refreshSecondary() {
     const ap = await ubus('luci.poaui', 'ap_get');
     LAST_AP = ap;
     renderWifi(rep, ap);
+    renderSavedNets(rep);
+    renderHome();
 
     const sm = await ubus('luci.poaui', 'smart_status');
     LAST_SMART = sm;
@@ -549,6 +554,10 @@ function renderOverviewMetrics(ov) {
     $('sys-model').textContent = ov.hw_model;
   }
   if (ov.fw_version) $('sys-fw-badge').textContent = 'OpenWrt ' + ov.fw_version;
+  if (ov.poa_version) {
+    $('side-ver').textContent = 'v' + ov.poa_version;
+    if (!LAST_UPDATE) $('upd-badge').textContent = 'v' + ov.poa_version;
+  }
   $('sys-kernel').textContent = (ov.kernel || '—') + ' • ' + (ov.tcp_cc || 'bbr').toUpperCase();
   $('topo-bbr').textContent = (ov.tcp_cc || 'bbr').toUpperCase();
 
@@ -669,17 +678,12 @@ function renderOverviewMetrics(ov) {
       sdBadge.textContent = 'Paused (' + (sd.reason || 'idle') + ')';
       sdBadge.className = 'badge amber';
     }
-    const activeSummary = [];
-    if (sd.rov_domain && sd.rov_dns) activeSummary.push(`${sd.rov_domain} -> ${sd.rov_dns}`);
-    if (sd.brato_domain && sd.brato_dns) activeSummary.push(`${sd.brato_domain} -> ${sd.brato_dns}`);
+    const activeSummary = (sd.sites || []).map(x => `${x.domain} -> ${x.server}`);
     if (sd.ts_domain && sd.ts_dns) activeSummary.push(`${sd.ts_domain} -> ${sd.ts_dns}`);
     $('sdns-summary').textContent = activeSummary.length ? activeSummary.join(' • ') : 'No forwarding rules configured';
     if (!window._sdnsInit) {
       $('sdns-enabled').checked = sd.enabled !== false;
-      $('sdns-rov-domain').value = sd.rov_domain || '';
-      $('sdns-rov-dns').value = sd.rov_dns || '';
-      $('sdns-brato-domain').value = sd.brato_domain || '';
-      $('sdns-brato-dns').value = sd.brato_dns || '';
+      renderDnsSites(sd.sites || []);
       $('sdns-ts-domain').value = sd.ts_domain || '';
       $('sdns-ts-dns').value = sd.ts_dns || '';
       window._sdnsInit = true;
@@ -805,9 +809,9 @@ function updateQuickExitBtn() {
   if (CURRENT_EXIT) {
     btn.disabled = false;
     btn.textContent = 'Switch to Direct';
-  } else if (PROX_EXIT_IP) {
+  } else if (DEFAULT_EXIT_IP) {
     btn.disabled = false;
-    btn.textContent = 'Route via ' + (DEFAULT_EXIT_NAME || PROX_EXIT_IP);
+    btn.textContent = 'Route via ' + (DEFAULT_EXIT_NAME || DEFAULT_EXIT_IP);
   } else {
     btn.disabled = true;
     btn.textContent = 'No Exit Node Available';
@@ -924,6 +928,15 @@ function renderWifi(rep, ap) {
         eventText: rep.last_event || '',
         showActions: true
       });
+    } else if (stName === 'waiting') {
+      $('rep-badge').textContent = 'Out of reach';
+      $('rep-badge').className = 'badge amber';
+      setRepeaterStepUI({
+        boxClass: 'is-warn', spin: false, title: `${target} is not reachable`,
+        wpa: 'WAITING', wpaClass: 'amber', doneUpTo: 1, errStep: 2,
+        msg: waitingText(rep),
+        showActions: true, hideEdit: true
+      });
     } else {
       const stepMap = { starting: 1, scanning: 2, authenticating: 2, handshake: 3, dhcp: 4 };
       const cur = stepMap[stName] || 2;
@@ -943,7 +956,7 @@ function renderWifi(rep, ap) {
     $('rep-badge').className = 'badge gray';
     $('rep-connected-box').classList.add('hidden');
     $('rep-info').classList.remove('hidden');
-    $('rep-info').textContent = 'Repeater off — POA-WRT has 100% Wi-Fi airtime';
+    $('rep-info').textContent = 'Not connected to another Wi-Fi. Scan and pick one; it is remembered for next time.';
     $('rep-progress-box').classList.add('hidden');
   }
 
@@ -953,7 +966,7 @@ function renderWifi(rep, ap) {
   $('turbo-state-badge').textContent = isTurbo ? '⚡ TURBO ACTIVE' : 'STANDARD';
   $('turbo-state-badge').className = 'badge mono ' + (isTurbo ? 'turbo' : 'gray');
   $('wifi-turbo-btn').classList.toggle('active', isTurbo);
-  $('wifi-turbo-btn-txt').textContent = isTurbo ? ('Disable TURBO RF (Restore ' + (ap.prev_country || 'TH') + ')') : 'Enable TURBO RF';
+  $('wifi-turbo-btn-txt').textContent = isTurbo ? ('Disable TURBO RF (Restore ' + (ap.prev_country || '00') + ')') : 'Enable TURBO RF';
 
   $('rf-country').textContent = (ap.live_country || ap.country || '—') + (isTurbo ? ' (36 dBm cap)' : '');
   $('rf-country').className = 'mono' + (isTurbo ? ' turbo-txt' : '');
@@ -969,7 +982,7 @@ function renderWifi(rep, ap) {
   // AP form fields (don't clobber active typing)
   $('ap-badge').textContent = ap.disabled ? 'Disabled' : 'Active';
   $('ap-badge').className = 'badge ' + (ap.disabled ? 'gray' : 'green');
-  if (document.activeElement !== $('ap-ssid')) $('ap-ssid').value = ap.ssid || 'POA-WRT';
+  if (document.activeElement !== $('ap-ssid')) $('ap-ssid').value = ap.ssid || '';
   if (document.activeElement !== $('ap-enc')) $('ap-enc').value = ap.encryption || 'psk2';
   if (document.activeElement !== $('ap-chan')) $('ap-chan').value = ap.channel || 'auto';
   if (document.activeElement !== $('ap-ht')) $('ap-ht').value = ap.htmode || 'HT20';
@@ -1008,7 +1021,7 @@ function renderWifi(rep, ap) {
 $('wifi-turbo-btn').onclick = async () => {
   const isTurbo = !!LAST_AP.turbo;
   if (!isTurbo) {
-    const consent = await showTurboConsentModal(LAST_AP.country || LAST_AP.prev_country || 'TH', LAST_AP.distance || 300);
+    const consent = await showTurboConsentModal(LAST_AP.country || LAST_AP.prev_country || '00', LAST_AP.distance || 300);
     if (!consent || !consent.agreed) return;
     $('wifi-turbo-btn').disabled = true;
     try {
@@ -1031,7 +1044,7 @@ $('wifi-turbo-btn').onclick = async () => {
     $('wifi-turbo-btn').disabled = true;
     try {
       const r = await ubus('luci.poaui', 'wifi_turbo', { enable: false, agreed: false });
-      LAST_AP = { ...LAST_AP, turbo: false, country: r.country || LAST_AP.prev_country || 'TH', live_country: r.country || 'TH', distance: Number(r.distance) || 0 };
+      LAST_AP = { ...LAST_AP, turbo: false, country: r.country || LAST_AP.prev_country || '00', live_country: r.country || '00', distance: Number(r.distance) || 0 };
       renderWifi(LAST_STATE.rep || {}, LAST_AP);
       toast(r.output || 'TURBO RF disabled', 'success', 4500);
       setTimeout(() => { refreshFast(); refreshSecondary(); }, 5500);
@@ -1046,9 +1059,9 @@ $('wifi-turbo-btn').onclick = async () => {
 // Selecting PA in country dropdown triggers consent modal if Turbo isn't already on
 $('ap-country').onchange = async () => {
   if ($('ap-country').value === 'PA' && !LAST_AP.turbo) {
-    const consent = await showTurboConsentModal(LAST_AP.country || 'TH', $('ap-distance').value || 300);
+    const consent = await showTurboConsentModal(LAST_AP.country || '00', $('ap-distance').value || 300);
     if (!consent || !consent.agreed) {
-      $('ap-country').value = LAST_AP.country || 'TH';
+      $('ap-country').value = LAST_AP.country || '00';
       return;
     }
     const r = await ubus('luci.poaui', 'wifi_turbo', { enable: true, distance: consent.distance, agreed: true });
@@ -1187,6 +1200,7 @@ function renderKrones(fm) {
       <td style="text-align:right;white-space:nowrap;">
         ${inspectBtn}
         <button class="btn sm primary" data-prof-apply="${idx}">Connect</button>
+        <button class="btn sm ghost" data-prof-share="${idx}" title="Save as a file for a colleague">Share</button>
         <button class="btn sm danger ghost" data-prof-del="${esc(p.id)}">✕</button>
       </td>
     </tr>`;
@@ -1197,6 +1211,9 @@ function renderKrones(fm) {
   });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-apply]').forEach(btn => {
     btn.onclick = () => connectProfile(profs[Number(btn.dataset.profApply)]);
+  });
+  $('fm-profiles-tbody').querySelectorAll('[data-prof-share]').forEach(btn => {
+    btn.onclick = () => shareProfile(profs[Number(btn.dataset.profShare)]).catch(e => toast('Share error: ' + e.message, 'error'));
   });
   $('fm-profiles-tbody').querySelectorAll('[data-prof-del]').forEach(btn => {
     btn.onclick = () => delProfile(btn.dataset.profDel);
@@ -1236,7 +1253,7 @@ function renderVpn(ts) {
   $('ts-badge').className = 'badge ' + (state === 'Running' ? 'green' : (state === 'NeedsLogin' ? 'amber' : 'red'));
   $('ts-ip').textContent = (self.TailscaleIPs && self.TailscaleIPs[0]) || '—';
   $('ts-dnsname').textContent = (self.DNSName || '—').replace(/\.$/, '');
-  $('ts-host').textContent = (self.HostName || 'GL-AR300M') + (self.Relay ? (' • DERP ' + self.Relay.toUpperCase()) : '');
+  $('ts-host').textContent = (self.HostName || '—') + (self.Relay ? (' • DERP ' + self.Relay.toUpperCase()) : '');
   $('ts-ver').textContent = ts.version || '—';
   $('ts-exit-cur').textContent = curExit || 'None (Direct)';
 
@@ -1281,7 +1298,7 @@ function renderVpn(ts) {
     const ip = (p.TailscaleIPs && p.TailscaleIPs[0]) || '—';
     if (p.ExitNodeOption && ip !== '—') {
       const candidate = { ip, name: p.HostName || ip };
-      if ((p.HostName || '').toLowerCase() === 'prox') preferredExit = candidate;
+      if (ip === localStorage.getItem('poa_exit')) preferredExit = candidate;
       if (p.Online && !firstOnlineExit) firstOnlineExit = candidate;
       if (!firstAnyExit) firstAnyExit = candidate;
       const opt = document.createElement('option');
@@ -1292,7 +1309,7 @@ function renderVpn(ts) {
     }
   });
   const chosenExit = preferredExit || firstOnlineExit || firstAnyExit;
-  PROX_EXIT_IP = chosenExit ? chosenExit.ip : '';
+  DEFAULT_EXIT_IP = chosenExit ? chosenExit.ip : '';
   DEFAULT_EXIT_NAME = chosenExit ? chosenExit.name : '';
   updateQuickExitBtn();
   renderPeersTable($('peer-filter').value);
@@ -1335,6 +1352,7 @@ $('peer-online-chip').onclick = () => {
 async function applyTailscaleWithExit(nextExit) {
   const prefs = (LAST_STATE.ts && LAST_STATE.ts.prefs) || {};
   const adv = prefs.AdvertiseRoutes || [];
+  if (nextExit) localStorage.setItem('poa_exit', nextExit);
   toast(nextExit ? ('Routing traffic through Exit Node ' + nextExit + '...') : 'Switching back to Direct Internet...', 'info');
   await ubus('luci.tailscale', 'apply', {
     exit_node: nextExit,
@@ -1351,10 +1369,7 @@ $('refresh-btn').onclick = () => { refreshFast(); refreshSecondary(); toast('Tel
 $('sdns-save-btn').onclick = async () => {
   const btn = $('sdns-save-btn');
   const enabled = $('sdns-enabled').checked;
-  const rov_domain = $('sdns-rov-domain').value.trim();
-  const rov_dns = $('sdns-rov-dns').value.trim();
-  const brato_domain = $('sdns-brato-domain').value.trim();
-  const brato_dns = $('sdns-brato-dns').value.trim();
+  const sites = readDnsSites();
   const ts_domain = $('sdns-ts-domain').value.trim();
   const ts_dns = $('sdns-ts-dns').value.trim();
   await withBusy(btn, 'Syncing...', async () => {
@@ -1362,10 +1377,7 @@ $('sdns-save-btn').onclick = async () => {
     try {
       const r = await ubus('luci.poaui', 'split_dns_set', {
         enabled,
-        rov_domain,
-        rov_dns,
-        brato_domain,
-        brato_dns,
+        sites,
         ts_domain,
         ts_dns
       });
@@ -1385,11 +1397,11 @@ $('sdns-save-btn').onclick = async () => {
   });
 };
 $('quick-exit-btn').onclick = () => {
-  if (!CURRENT_EXIT && !PROX_EXIT_IP) {
+  if (!CURRENT_EXIT && !DEFAULT_EXIT_IP) {
     toast('No Tailscale exit node is currently advertised on your tailnet', 'warn');
     return;
   }
-  applyTailscaleWithExit(CURRENT_EXIT ? '' : PROX_EXIT_IP);
+  applyTailscaleWithExit(CURRENT_EXIT ? '' : DEFAULT_EXIT_IP);
 };
 
 // Wi-Fi Repeater & Spectrum Scan
@@ -1458,12 +1470,13 @@ async function runWifiScan() {
         const open = !(ap.encryption && ap.encryption.enabled);
         const isConn = curSsid && ap.ssid === curSsid;
         const isSel = REP_SELECTED_SSID && ap.ssid === REP_SELECTED_SSID;
+        const saved = isSavedNet(ap.ssid);
         return `<tr class="${isSel ? 'row-selected' : ''}">
-          <td><strong>${esc(ap.ssid)}</strong>${isConn ? ' <span class="badge green">Connected</span>' : ''}${ap.count > 1 ? ` <span class="tag">${ap.count} APs</span>` : ''}</td>
+          <td><strong>${esc(ap.ssid)}</strong>${isConn ? ' <span class="badge green">Connected</span>' : (saved ? ' <span class="badge blue">Saved</span>' : '')}${ap.count > 1 ? ` <span class="tag">${ap.count} APs</span>` : ''}</td>
           <td class="mono sm">${wifiBarsSvg(ap.signal)}${ap.signal} dBm</td>
           <td class="mono">${ap.channel}</td>
           <td><span class="badge ${open ? 'amber' : 'gray'}">${open ? 'Open' : 'WPA2'}</span></td>
-          <td style="text-align:right;"><button class="btn sm ${isConn ? 'ghost' : 'primary'}" data-pick-idx="${i}">${isConn ? 'Active' : (open ? 'Connect' : 'Select')}</button></td>
+          <td style="text-align:right;"><button class="btn sm ${isConn ? 'ghost' : 'primary'}" data-pick-idx="${i}">${isConn ? 'Active' : (open || saved ? 'Connect' : 'Select')}</button></td>
         </tr>`;
       }).join('')}</tbody></table>`;
     $('rep-scan-results').querySelectorAll('[data-pick-idx]').forEach(btn => {
@@ -1522,7 +1535,7 @@ function pickWifi(ssid, ch, isOpen) {
   $('rep-enc').value = isOpen ? 'none' : 'psk2';
   $('rep-pass').value = '';
   hideBanner('rep-err');
-  if (isOpen) {
+  if (isOpen || isSavedNet(ssid)) {
     $('rep-conn-btn').click();
   } else {
     toast('Selected "' + ssid + '" (Ch ' + (ch || 'auto') + ') — enter password & click Connect', 'info');
@@ -1613,6 +1626,11 @@ function startRepeaterMonitor(targetSsid) {
           }
         }, 6000);
         return;
+      } else if (rep.state === 'waiting' && elapsed >= 15) {
+        stopRepeaterMonitor();
+        renderWifi(rep, LAST_AP);
+        toast(waitingText(rep), 'warn', 6000);
+        return;
       } else if (rep.state === 'auth_failed') {
         stopRepeaterMonitor();
         $('rep-badge').textContent = 'Auth Failed';
@@ -1663,12 +1681,17 @@ function startRepeaterMonitor(targetSsid) {
   REP_CONNECT.timer = setTimeout(poll, 1200);
 }
 
+// After a page reload the form is empty, but the router still knows which network failed
+function fillFailedNet() {
+  if (!$('rep-ssid').value) $('rep-ssid').value = (LAST_STATE.rep && LAST_STATE.rep.target_ssid) || '';
+}
 $('rep-act-edit').onclick = () => {
+  fillFailedNet();
   $('rep-pass').focus();
   $('rep-pass').select();
   $('rep-pass').scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
-$('rep-act-retry').onclick = () => $('rep-conn-btn').click();
+$('rep-act-retry').onclick = () => { fillFailedNet(); $('rep-conn-btn').click(); };
 $('rep-act-cancel').onclick = () => $('rep-disc-btn').click();
 
 ['rep-ssid', 'rep-pass'].forEach(id => {
@@ -1687,12 +1710,12 @@ $('rep-conn-btn').onclick = async () => {
     $('rep-ssid').focus();
     return;
   }
-  if (enc !== 'none' && !pass) {
+  if (enc !== 'none' && !pass && !isSavedNet(ssid)) {
     setBanner('rep-err', 'Enter the Wi-Fi password, or switch Security to Open.', 'error');
     $('rep-pass').focus();
     return;
   }
-  if (enc !== 'none' && (pass.length < 8 || pass.length > 63)) {
+  if (enc !== 'none' && pass && (pass.length < 8 || pass.length > 63)) {
     setBanner('rep-err', 'WPA2/WPA3 password must be between 8 and 63 characters.', 'error');
     $('rep-pass').focus();
     return;
@@ -1731,7 +1754,7 @@ $('rep-disc-btn').onclick = async () => {
       $('rep-connected-box').classList.add('hidden');
       $('rep-progress-box').classList.add('hidden');
       $('rep-info').classList.remove('hidden');
-      $('rep-info').textContent = 'Stopping repeater & restoring 100% AP airtime...';
+      $('rep-info').textContent = 'Disconnecting...';
       setTimeout(() => { refreshFast(); refreshSecondary(); }, 3500);
     } catch (e) {
       toast('Disconnect error: ' + e.message, 'error');

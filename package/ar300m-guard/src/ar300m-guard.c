@@ -75,6 +75,8 @@
 #define PROBE_TIMEOUT_MS        1500
 #define CAPTIVE_RECHECK_SEC     60
 #define SMART_HIST_MAX          8
+#define DNS_SITE_MAX            6
+#define SPLIT_DNS_BUF           1536 /* 7 lines of server=/domain/ip */
 
 enum led_pattern {
     LED_PAT_OFF = 0,
@@ -170,19 +172,22 @@ struct poa_state {
     struct smart_state smart;
 };
 
+struct dns_site {
+    char domain[128];
+    char server[32];
+};
+
 struct split_dns_cfg {
     int enabled;
-    char rov_domain[128];
-    char rov_dns[32];
-    char brato_domain[128];
-    char brato_dns[32];
+    int site_count;
+    struct dns_site site[DNS_SITE_MAX];
     char ts_domain[128];
     char ts_dns[32];
 };
 
 static struct poa_state g_state;
 static enum led_pattern g_last_applied_led = LED_PAT_COUNT;
-static char g_last_split_dns_buf[512];
+static char g_last_split_dns_buf[SPLIT_DNS_BUF];
 static bool g_split_dns_inited = false;
 static volatile sig_atomic_t g_running = 1;
 
@@ -429,6 +434,7 @@ static void read_split_dns_cfg(struct split_dns_cfg *cfg) {
 
     char line[256];
     int in_sec = 0;
+    struct dns_site *site = NULL;
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
         while (*p && isspace((unsigned char)*p)) p++;
@@ -438,25 +444,30 @@ static void read_split_dns_cfg(struct split_dns_cfg *cfg) {
             const char *t = p + 7;
             while (*t && isspace((unsigned char)*t)) t++;
             in_sec = (strncmp(t, "split_dns", 9) == 0 && (t[9] == '\0' || isspace((unsigned char)t[9])));
+            site = NULL;
+            if (strncmp(t, "dns_site", 8) == 0 && (t[8] == '\0' || isspace((unsigned char)t[8])) &&
+                cfg->site_count < DNS_SITE_MAX) {
+                site = &cfg->site[cfg->site_count++];
+            }
             continue;
         }
-        if (!in_sec || strncmp(p, "option ", 7) != 0) continue;
+        if ((!in_sec && !site) || strncmp(p, "option ", 7) != 0) continue;
 
         const char *k = p + 7;
         while (*k && isspace((unsigned char)*k)) k++;
+        if (site) {
+            if (strncmp(k, "domain", 6) == 0 && isspace((unsigned char)k[6])) {
+                strip_uci_value(site->domain, sizeof(site->domain), k + 6);
+            } else if (strncmp(k, "server", 6) == 0 && isspace((unsigned char)k[6])) {
+                strip_uci_value(site->server, sizeof(site->server), k + 6);
+            }
+            continue;
+        }
         if (strncmp(k, "enabled", 7) == 0 && isspace((unsigned char)k[7])) {
             char val[16];
             strip_uci_value(val, sizeof(val), k + 7);
             if (strcmp(val, "0") == 0 || strcasecmp(val, "false") == 0) cfg->enabled = 0;
             else if (strcmp(val, "1") == 0 || strcasecmp(val, "true") == 0) cfg->enabled = 1;
-        } else if (strncmp(k, "rov_domain", 10) == 0 && isspace((unsigned char)k[10])) {
-            strip_uci_value(cfg->rov_domain, sizeof(cfg->rov_domain), k + 10);
-        } else if (strncmp(k, "rov_dns", 7) == 0 && isspace((unsigned char)k[7])) {
-            strip_uci_value(cfg->rov_dns, sizeof(cfg->rov_dns), k + 7);
-        } else if (strncmp(k, "brato_domain", 12) == 0 && isspace((unsigned char)k[12])) {
-            strip_uci_value(cfg->brato_domain, sizeof(cfg->brato_domain), k + 12);
-        } else if (strncmp(k, "brato_dns", 9) == 0 && isspace((unsigned char)k[9])) {
-            strip_uci_value(cfg->brato_dns, sizeof(cfg->brato_dns), k + 9);
         } else if (strncmp(k, "ts_domain", 9) == 0 && isspace((unsigned char)k[9])) {
             strip_uci_value(cfg->ts_domain, sizeof(cfg->ts_domain), k + 9);
         } else if (strncmp(k, "ts_dns", 6) == 0 && isspace((unsigned char)k[6])) {
@@ -499,11 +510,12 @@ static void build_split_dns_content(bool active, const struct split_dns_cfg *cfg
     if (buf_sz > 0) buf[0] = '\0';
 
     if (active) {
-        const char *doms[3] = { cfg->rov_domain, cfg->brato_domain, cfg->ts_domain };
-        const char *ips[3]  = { cfg->rov_dns,    cfg->brato_dns,    cfg->ts_dns };
-        for (int i = 0; i < 3; i++) {
-            if (is_valid_dns_domain(doms[i]) && is_valid_ipv4_str(ips[i])) {
-                int n = snprintf(buf + off, buf_sz - off, "server=/%s/%s\n", doms[i], ips[i]);
+        for (int i = 0; i <= cfg->site_count; i++) {
+            bool ts = (i == cfg->site_count);
+            const char *dom = ts ? cfg->ts_domain : cfg->site[i].domain;
+            const char *ip = ts ? cfg->ts_dns : cfg->site[i].server;
+            if (is_valid_dns_domain(dom) && is_valid_ipv4_str(ip)) {
+                int n = snprintf(buf + off, buf_sz - off, "server=/%s/%s\n", dom, ip);
                 if (n > 0 && (size_t)n < buf_sz - off) {
                     off += (size_t)n;
                     count++;
@@ -596,7 +608,7 @@ static bool sync_split_dns(bool force_inactive) {
         desired = compute_split_dns_desired(&g_state, &cfg, &reason);
     }
 
-    char buf[512];
+    char buf[SPLIT_DNS_BUF];
     int rules = 0;
     build_split_dns_content(desired, &cfg, buf, sizeof(buf), &rules);
     bool active = (desired && rules > 0);
@@ -1133,7 +1145,7 @@ static int run_self_test(void) {
     unsetenv("POA_FIELDMODE_CFG");
 
     /* Split-DNS validators, decision matrix, content builder, and in-place inode write */
-    CHECK(is_valid_dns_domain("rov.example.net") == true, "valid rov domain");
+    CHECK(is_valid_dns_domain("one.example.net") == true, "valid site domain");
     CHECK(is_valid_dns_domain("example-tailnet.ts.net") == true, "valid ts domain");
     CHECK(is_valid_dns_domain("bad/domain") == false, "reject slash in domain");
     CHECK(is_valid_dns_domain("a..b.eu") == false, "reject double dot domain");
@@ -1141,7 +1153,7 @@ static int run_self_test(void) {
     CHECK(is_valid_dns_domain("nodot") == false, "reject domain without dot");
     CHECK(is_valid_dns_domain("a b.com") == false, "reject whitespace in domain");
 
-    CHECK(is_valid_ipv4_str("10.0.50.11") == true, "valid rov dns ip");
+    CHECK(is_valid_ipv4_str("10.0.50.11") == true, "valid site dns ip");
     CHECK(is_valid_ipv4_str("100.100.100.100") == true, "valid magicdns ip");
     CHECK(is_valid_ipv4_str("0.0.0.0") == false, "reject 0.0.0.0");
     CHECK(is_valid_ipv4_str("255.255.255.255") == false, "reject 255.255.255.255");
@@ -1151,10 +1163,11 @@ static int run_self_test(void) {
     struct split_dns_cfg scfg;
     memset(&scfg, 0, sizeof(scfg));
     scfg.enabled = 1;
-    copy_str(scfg.rov_domain, sizeof(scfg.rov_domain), "rov.example.net");
-    copy_str(scfg.rov_dns, sizeof(scfg.rov_dns), "10.0.50.11");
-    copy_str(scfg.brato_domain, sizeof(scfg.brato_domain), "brato.example.net");
-    scfg.brato_dns[0] = '\0';
+    copy_str(scfg.site[0].domain, sizeof(scfg.site[0].domain), "one.example.net");
+    copy_str(scfg.site[0].server, sizeof(scfg.site[0].server), "10.0.50.11");
+    copy_str(scfg.site[1].domain, sizeof(scfg.site[1].domain), "two.example.net");
+    scfg.site[1].server[0] = '\0';
+    scfg.site_count = 2;
     copy_str(scfg.ts_domain, sizeof(scfg.ts_domain), "example-tailnet.ts.net");
     copy_str(scfg.ts_dns, sizeof(scfg.ts_dns), "100.100.100.100");
 
@@ -1189,14 +1202,14 @@ static int run_self_test(void) {
     CHECK(compute_split_dns_desired(&sst, &scfg, &sreason) == false, "split-dns off when disabled");
     scfg.enabled = 1;
 
-    char sbuf[512];
+    char sbuf[SPLIT_DNS_BUF];
     int srules = 0;
     build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
-    CHECK(srules == 2 && strstr(sbuf, "server=/rov.example.net/10.0.50.11\n") != NULL &&
-          strstr(sbuf, "server=/example-tailnet.ts.net/100.100.100.100\n") != NULL, "split-dns builds 2 rules without brato_dns");
-    copy_str(scfg.brato_dns, sizeof(scfg.brato_dns), "10.12.50.11");
+    CHECK(srules == 2 && strstr(sbuf, "server=/one.example.net/10.0.50.11\n") != NULL &&
+          strstr(sbuf, "server=/example-tailnet.ts.net/100.100.100.100\n") != NULL, "split-dns builds 2 rules when a site has no server");
+    copy_str(scfg.site[1].server, sizeof(scfg.site[1].server), "10.12.50.11");
     build_split_dns_content(true, &scfg, sbuf, sizeof(sbuf), &srules);
-    CHECK(srules == 3 && strstr(sbuf, "server=/brato.example.net/10.12.50.11\n") != NULL, "split-dns builds 3 rules with brato_dns");
+    CHECK(srules == 3 && strstr(sbuf, "server=/two.example.net/10.12.50.11\n") != NULL, "split-dns builds 3 rules with both sites");
     build_split_dns_content(false, &scfg, sbuf, sizeof(sbuf), &srules);
     CHECK(srules == 0 && strcmp(sbuf, "# poa-split-dns inactive\n") == 0, "split-dns inactive header");
 
@@ -1210,12 +1223,14 @@ static int run_self_test(void) {
     if (pf) {
         fputs("config split_dns 'split_dns'\n"
               "\toption enabled '1'\n"
-              "\toption rov_domain 'rov.example.net'\n"
-              "\toption rov_dns '10.0.50.11'\n"
-              "\toption brato_domain 'brato.example.net'\n"
-              "\toption brato_dns '10.12.50.11'\n"
               "\toption ts_domain 'example-tailnet.ts.net'\n"
-              "\toption ts_dns '100.100.100.100'\n", pf);
+              "\toption ts_dns '100.100.100.100'\n"
+              "\nconfig dns_site 'site1'\n"
+              "\toption domain 'one.example.net'\n"
+              "\toption server '10.0.50.11'\n"
+              "\nconfig dns_site 'site2'\n"
+              "\toption domain 'two.example.net'\n"
+              "\toption server '10.12.50.11'\n", pf);
         fclose(pf);
     }
     g_split_dns_inited = false;

@@ -1,15 +1,13 @@
 #!/bin/sh
 
+# Last four digits of the MAC address, so that two routers never share a name
+unit="$(sed 's/://g' /sys/class/net/eth0/address 2>/dev/null | tr 'a-f' 'A-F' | tail -c 5)"
+[ -n "$unit" ] || unit='0000'
+
 # System & zram (preserve custom sysupgrade values; fix empty/stock/lz4 defaults)
 cur_host="$(uci -q get system.@system[0].hostname || echo "")"
 if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
-  uci set system.@system[0].hostname='GL-AR300M'
-fi
-
-cur_zone="$(uci -q get system.@system[0].zonename || echo "")"
-if [ -z "$cur_zone" ] || [ "$cur_zone" = "UTC" ]; then
-  uci set system.@system[0].zonename='Europe/Bucharest'
-  uci set system.@system[0].timezone='EET-2EEST,M3.5.0/3,M10.5.0/4'
+  uci set system.@system[0].hostname="AR300M-$unit"
 fi
 
 cur_log_size="$(uci -q get system.@system[0].log_size || echo "")"
@@ -124,8 +122,24 @@ uci commit firewall
 [ -n "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl || echo "")" ] || uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
-for key in rov_domain brato_domain; do
-  dom="$(uci -q get "poaui.split_dns.${key}" || echo "")"
+# v3 had two fixed split-DNS sites; v4 keeps a list of dns_site sections
+[ -f /etc/config/poaui ] || : > /etc/config/poaui
+site=0
+for key in rov brato; do
+  dom="$(uci -q get "poaui.split_dns.${key}_domain" || echo "")"
+  srv="$(uci -q get "poaui.split_dns.${key}_dns" || echo "")"
+  if [ -n "$dom" ] && [ -n "$srv" ]; then
+    site=$((site + 1))
+    uci set "poaui.site${site}=dns_site"
+    uci set "poaui.site${site}.domain=$dom"
+    uci set "poaui.site${site}.server=$srv"
+  fi
+  uci -q delete "poaui.split_dns.${key}_domain" || true
+  uci -q delete "poaui.split_dns.${key}_dns" || true
+done
+uci commit poaui
+for sec in $(uci -q show poaui | sed -n 's/^poaui\.\([A-Za-z0-9_]*\)=dns_site$/\1/p'); do
+  dom="$(uci -q get "poaui.${sec}.domain" || echo "")"
   [ -n "$dom" ] || continue
   uci -q del_list dhcp.@dnsmasq[0].rebind_domain="$dom" || true
   uci add_list dhcp.@dnsmasq[0].rebind_domain="$dom"
@@ -143,14 +157,9 @@ uci add_list dhcp.@dnsmasq[0].addnmount='/tmp/poa-dns'
 uci commit dhcp
 
 # Initialize poaui.split_dns if missing without clobbering existing poaui.smart/rf overrides
-[ -f /etc/config/poaui ] || : > /etc/config/poaui
 if ! uci -q get poaui.split_dns >/dev/null 2>&1; then
   uci set poaui.split_dns=split_dns
   uci set poaui.split_dns.enabled='1'
-  uci set poaui.split_dns.rov_domain=''
-  uci set poaui.split_dns.rov_dns=''
-  uci set poaui.split_dns.brato_domain=''
-  uci set poaui.split_dns.brato_dns=''
   uci set poaui.split_dns.ts_domain=''
   uci set poaui.split_dns.ts_dns='100.100.100.100'
   uci commit poaui
@@ -174,6 +183,14 @@ esac
 uci commit uhttpd
 
 # Wireless (ath9k AR9531): safe defaults for single-radio AP+STA stability without clobbering SSID/key/country
+# On the very first boot the radio's settings are written in the background; wait for them
+i=0
+while [ -d /sys/class/ieee80211/phy0 ] && [ -x /sbin/wifi ] && [ "$i" -lt 12 ] &&
+  ! uci -q get wireless.default_radio0 >/dev/null; do
+  [ "$i" -lt 6 ] || /sbin/wifi config
+  sleep 1
+  i=$((i + 1))
+done
 if uci -q get wireless.radio0 >/dev/null 2>&1; then
   cur_ht="$(uci -q get wireless.radio0.htmode || echo "")"
   rep_dis="$(uci -q get wireless.rep_sta.disabled || echo "1")"
@@ -190,9 +207,22 @@ if uci -q get wireless.default_radio0 >/dev/null 2>&1; then
   [ -n "$(uci -q get wireless.default_radio0.wpa_group_rekey || echo "")" ] || uci set wireless.default_radio0.wpa_group_rekey='86400'
   [ -n "$(uci -q get wireless.default_radio0.disassoc_low_ack || echo "")" ] || uci set wireless.default_radio0.disassoc_low_ack='1'
 fi
+# Blank router: a setup Wi-Fi with GL.iNet's well-known password, so that a phone is enough to
+# set it up. The setup page replaces both; poa-uplinkd turns it off after 30 minutes otherwise.
+if grep -q '^root::' /etc/shadow && [ "$(uci -q get wireless.default_radio0.ssid)" = "OpenWrt" ] &&
+  [ "$(uci -q get wireless.default_radio0.disabled)" = "1" ]; then
+  uci set wireless.default_radio0.ssid="AR300M-$unit"
+  uci set wireless.default_radio0.encryption='psk2'
+  uci set wireless.default_radio0.key='goodlife'
+  uci set wireless.default_radio0.disabled='0'
+fi
 if uci -q get wireless.radio0 >/dev/null 2>&1 || uci -q get wireless.default_radio0 >/dev/null 2>&1; then
   uci commit wireless
 fi
+# These hold Wi-Fi passwords
+for f in wireless uplinks; do
+  [ ! -f "/etc/config/$f" ] || chmod 600 "/etc/config/$f"
+done
 
 # Enable tailscale, ar300m-guard, and poa-smartmode on boot
 /etc/init.d/tailscale enable
@@ -205,6 +235,7 @@ if [ "$(uci -q get fieldmode.global.last_krones_mode)" = "krones_l2" ]; then
 fi
 [ -x /etc/init.d/poa-lan-guard ] && /etc/init.d/poa-lan-guard enable || true
 [ -x /etc/init.d/poa-l2-guard ] && /etc/init.d/poa-l2-guard enable || true
+[ -x /etc/init.d/poa-uplink ] && /etc/init.d/poa-uplink enable || true
 [ -x /etc/init.d/poa-split-dns ] && /etc/init.d/poa-split-dns enable || true
 [ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true
 
