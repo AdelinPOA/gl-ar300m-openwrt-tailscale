@@ -31,6 +31,9 @@ jobs:
             files/etc/init.d/poa-uplink \
             files/etc/init.d/poa-lan-guard \
             files/usr/sbin/poa-lan-guard \
+            files/etc/init.d/poa-restarts \
+            files/usr/sbin/poa-restarts \
+            files/etc/hotplug.d/ntp/50-poa-restarts \
             files/lib/netifd/proto/otstatic.sh \
             files/etc/uci-defaults/99-ar300m-ultimate \
             files/usr/lib/poa/control.sh \

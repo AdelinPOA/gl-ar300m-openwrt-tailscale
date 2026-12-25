@@ -149,6 +149,9 @@ for req in \
 	etc/init.d/poa-l2-guard \
 	etc/init.d/poa-lan-guard \
 	usr/sbin/poa-lan-guard \
+	etc/init.d/poa-restarts \
+	usr/sbin/poa-restarts \
+	etc/hotplug.d/ntp/50-poa-restarts \
 	usr/share/poa/lan-guard.nft \
 	lib/netifd/proto/otstatic.sh \
 	usr/share/poa/l2-guard.nft \

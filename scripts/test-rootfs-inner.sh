@@ -111,3 +111,48 @@ exit(fails ? 1 : 0);
 S
 ucode /tmp/notice.uc || die "update notice"
 echo "[PASS] one update check a day; only a newer, signed version is announced"
+
+# --- Unexpected restarts ---------------------------------------------------
+export POA_RESTART_DIR=/tmp/restarts
+LOG="$POA_RESTART_DIR/restarts.log"
+R=/repo/files/usr/sbin/poa-restarts
+started() { date -u -d "@$(($(date +%s) - $(cut -d. -f1 /proc/uptime)))" +%Y-%m-%dT%H:%MZ; }
+{ sh $R clean && sh $R boot; } || die "poa-restarts failed"
+[ ! -e "$LOG" ] || die "a normal restart was recorded: $(cat "$LOG")"
+[ ! -e /tmp/poa-restart-untimed ] || die "a normal restart waits for the time"
+sh $R time && [ ! -e "$LOG" ] || die "the time was recorded without an unexpected restart"
+sh $R boot
+[ "$(cat "$LOG")" = "?" ] || die "one unexpected restart: $(cat "$LOG")"
+sh $R boot
+before="$(started)"
+sh $R time
+after="$(started)"
+[ "$(cat "$LOG")" = "$(printf '?\n%s' "$before")" ] || [ "$(cat "$LOG")" = "$(printf '?\n%s' "$after")" ] ||
+	die "two unexpected restarts: $(cat "$LOG"), wanted ? and $before"
+sum="$(cat "$LOG")"
+sh $R time
+[ "$(cat "$LOG")" = "$sum" ] || die "a second time signal changed the log"
+sh $R clean && sh $R boot && sh $R time
+[ "$(cat "$LOG")" = "$sum" ] || die "a normal restart changed the log"
+i=0
+while [ $i -lt 25 ]; do sh $R boot; i=$((i + 1)); done
+[ "$(wc -l < "$LOG")" -eq 20 ] || die "the log has $(wc -l < "$LOG") lines, wanted 20"
+sh $R nonsense 2>/dev/null && die "an unknown command was accepted"
+
+# The hotplug script and the init script call it at the right moments
+cat > /tmp/stub/poa-restarts <<'S'
+#!/bin/sh
+echo "$1" >> /tmp/called
+S
+chmod +x /tmp/stub/poa-restarts
+hotplug() { (export ACTION="$1"; . /repo/files/etc/hotplug.d/ntp/50-poa-restarts); }
+hotplug periodic; hotplug unsync
+[ ! -e /tmp/called ] || die "the time was taken before it was known"
+hotplug step; hotplug stratum
+[ "$(cat /tmp/called)" = "$(printf 'time\ntime')" ] || die "hotplug: $(cat /tmp/called)"
+rm /tmp/called
+for action in boot start shutdown; do sh /etc/rc.common /repo/files/etc/init.d/poa-restarts $action; done
+[ "$(cat /tmp/called)" = "$(printf 'boot\nclean')" ] || die "init script: $(cat /tmp/called)"
+stop="$(sed -n 's/^STOP=//p' /repo/files/etc/init.d/poa-restarts)"
+[ "$stop" -lt "$(sed -n 's/^STOP=//p' /etc/init.d/umount)" ] || die "the mark is written after the flash is unmounted"
+echo "[PASS] only restarts without a shutdown are recorded, with their time"

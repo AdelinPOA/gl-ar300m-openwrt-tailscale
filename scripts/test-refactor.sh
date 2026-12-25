@@ -174,6 +174,8 @@ for f in \
   files/usr/sbin/poa-uplinkd \
   files/etc/init.d/poa-lan-guard \
   files/usr/sbin/poa-lan-guard \
+  files/etc/init.d/poa-restarts \
+  files/usr/sbin/poa-restarts \
   files/lib/netifd/proto/otstatic.sh \
   files/etc/uci-defaults/99-ar300m-ultimate \
   package/ar300m-guard/files/ar300m-guard.init \
@@ -365,6 +367,9 @@ SH_FILES=(
   files/etc/init.d/poa-uplink
   files/etc/init.d/poa-lan-guard
   files/usr/sbin/poa-lan-guard
+  files/etc/init.d/poa-restarts
+  files/usr/sbin/poa-restarts
+  files/etc/hotplug.d/ntp/50-poa-restarts
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
   scripts/test-rootfs-inner.sh
@@ -1060,6 +1065,10 @@ EOF
   # TEST 12: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
   rm -rf /tmp/mockdb/uci
   mkdir -p /tmp/mockdb/uci
+  cp /repo/files/usr/sbin/poa-restarts /usr/sbin/poa-restarts
+  chmod +x /usr/sbin/poa-restarts
+  printf "odhcpd" > /tmp/mockdb/uci/dhcp_odhcpd
+  printf "4" > /tmp/mockdb/uci/dhcp_odhcpd_loglevel
   printf "OpenWrt" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "UTC" > /tmp/mockdb/uci/system_@system[0]_zonename
   printf "64" > /tmp/mockdb/uci/system_@system[0]_log_size
@@ -1088,7 +1097,10 @@ EOF
   [ "$(uci get wireless.default_radio0.uapsd)" = "0" ] || { echo "FAIL: default_radio0.uapsd not set to 0"; exit 1; }
   [ "$(uci get wireless.default_radio0.wpa_group_rekey)" = "86400" ] || { echo "FAIL: default_radio0.wpa_group_rekey not set to 86400"; exit 1; }
   [ "$(uci get wireless.default_radio0.disassoc_low_ack)" = "1" ] || { echo "FAIL: default_radio0.disassoc_low_ack not set to 1"; exit 1; }
+  [ "$(uci get dhcp.odhcpd.loglevel)" = "3" ] || { echo "FAIL: odhcpd still fills the log"; exit 1; }
+  [ -f /etc/poa/clean-shutdown ] || { echo "FAIL: the start after an update would count as unexpected"; exit 1; }
   # Now simulate config-preserving sysupgrade with custom user overrides + WireGuard wg0
+  printf "7" > /tmp/mockdb/uci/dhcp_odhcpd_loglevel
   printf "Krones-Field-07" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "512" > /tmp/mockdb/uci/system_@system[0]_log_size
   printf "192.168.50.1" > /tmp/mockdb/uci/network_lan_ipaddr
@@ -1113,6 +1125,7 @@ EOF
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
   [ "$(uci get uhttpd.main.redirect_https)" = "0" ] || { echo "FAIL: custom redirect_https clobbered!"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }
+  [ "$(uci get dhcp.odhcpd.loglevel)" = "7" ] || { echo "FAIL: custom odhcpd loglevel clobbered!"; exit 1; }
   [ "$(uci get poaui.site1.server)" = "10.12.50.11" ] && [ "$(uci get poaui.site1.domain)" = "two.example.net" ] || { echo "FAIL: v3 split-DNS site not migrated!"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "0" ] || { echo "FAIL: custom firewall.wireguard.masq clobbered!"; exit 1; }
   [ "$(uci get wireless.radio0.htmode)" = "HT40" ] || { echo "FAIL: custom AP-only htmode clobbered!"; exit 1; }
@@ -1758,6 +1771,10 @@ assert(report.redactUci("wireless.a.key='se cret'\nwireless.a.ssid='x'\nfieldmod
 	"wireless.a.key='***'\nwireless.a.ssid='x'\nfieldmode.p.customer='***'\nfieldmode.p.ot_ip='1.2.3.4'", 'redactUci mismatch');
 assert(index(report.redactLog('psk=hunter22 at AA:BB:CC:DD:EE:FF https://login.tailscale.com/a/123'), 'hunter22') < 0 &&
 	index(report.redactLog('x AA:BB:CC:DD:EE:FF'), 'DD:EE:FF') < 0, 'redactLog mismatch');
+const STARTS = '== Unexpected starts (power pulled, crash or reset; ? = time unknown) ==\n';
+assert(index(sys.support_report.call({ args: {} }).text, STARTS + 'none\n') >= 0, 'support report without unexpected starts');
+writefile('/tmp/ucmock/restarts.log', '?\n2026-01-02T03:04Z\n');
+assert(index(sys.support_report.call({ args: {} }).text, STARTS + '?\n2026-01-02T03:04Z\n') >= 0, 'support report does not list unexpected starts');
 
 print('[PASS] ucode VM mock runtime tests passed for all 6 plugins\n');
 EOF
@@ -1795,6 +1812,7 @@ POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
 POA_SETUP_FLAG=/tmp/ucmock/setup.json \
 POA_UPDATE_FILE=/tmp/ucmock/update.json \
+POA_RESTART_DIR=/tmp/ucmock \
 POA_SHADOW=/tmp/ucmock/shadow \
 POA_ZONES=/tmp/ucmock/zoneinfo.uc \
 POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \
