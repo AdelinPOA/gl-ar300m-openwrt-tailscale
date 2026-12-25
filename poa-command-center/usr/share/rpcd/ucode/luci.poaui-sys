@@ -5,58 +5,18 @@ import { readfile, unlink, stat } from 'fs';
 import { cursor } from 'uci';
 import * as rpc from 'poa.rpc';
 import * as report from 'poa.report';
+import * as update from 'poa.update';
 
 const jobs = rpc.createJobManager('sys');
 const IMAGE = '/tmp/poa-update.bin';
-const MAX_IMAGE = 16384000; // firmware partition on NOR
-const DEFAULT_URL = 'https://github.com/AdelinPOA/gl-ar300m-openwrt-tailscale/releases/latest/download';
 let latest = null;
-
-function current() { return rpc.rf(getenv('POA_VERSION_FILE') || '/etc/poa-version', '0.0.0'); }
-
-function updateUrl() {
-	const u = cursor();
-	u.load('poaui');
-	const url = u.get('poaui', 'update', 'url') || DEFAULT_URL;
-	return match(url, /^https:\/\/[A-Za-z0-9._\/-]+$/) ? url : DEFAULT_URL;
-}
-
-function newer(a, b) {
-	const x = split(a, '.'), y = split(b, '.');
-	for (let i = 0; i < 3; i++) {
-		if (int(x[i]) != int(y[i])) return int(x[i]) > int(y[i]);
-	}
-	return false;
-}
-
-function parseLatest(raw) {
-	let o = null;
-	try { o = json(raw || ''); } catch (e) {}
-	if (type(o) != 'object' || !match(`${o.version}`, /^[0-9]+\.[0-9]+\.[0-9]+$/) ||
-		!match(`${o.file}`, /^[A-Za-z0-9][A-Za-z0-9._-]*\.bin$/) || !match(`${o.sha256}`, /^[0-9a-f]{64}$/) ||
-		type(o.size) != 'int' || o.size < 4000000 || o.size > MAX_IMAGE) return null;
-	const notes = [];
-	for (let n in (type(o.notes) == 'array' ? o.notes : [])) if (length(notes) < 10) push(notes, substr(`${n}`, 0, 200));
-	return { version: o.version, file: o.file, sha256: o.sha256, size: o.size, notes: notes };
-}
-
-function download(url, path, timeoutMs) {
-	unlink(path);
-	return rpc.execTaskCmd([ 'uclient-fetch', '-q', '-T', '20', '-O', path, url ], timeoutMs, null).rc == 0;
-}
 
 const methods = {
 	update_check: {
 		args: { async: false },
 		call: function(req) {
 			return jobs.run(req, 'update_check', function() {
-				const tmp = '/tmp/poa-latest.json';
-				if (!download(`${updateUrl()}/latest.json`, tmp, 40000))
-					return { rc: 1, output: 'Could not reach the download page. Check the internet connection and try again.' };
-				const l = parseLatest(readfile(tmp));
-				unlink(tmp);
-				if (!l) return { rc: 1, output: 'The release information is not readable.' };
-				return { rc: 0, current: current(), newer: newer(l.version, current()), latest: l };
+				return update.check('ui');
 			}, {
 				asyncOnly: rpc.asBool(req.args?.async, false),
 				waitMs: 12000,
@@ -72,19 +32,19 @@ const methods = {
 		call: function(req) {
 			const want = `${req.args?.version ?? ''}`;
 			if (!latest || latest.version != want) return { rc: 1, output: 'Check for updates first.' };
-			if (!newer(latest.version, current())) return { rc: 1, output: 'This version is already installed.' };
+			if (!update.newer(latest.version, update.current())) return { rc: 1, output: 'This version is already installed.' };
 			const u = cursor();
 			u.load('fieldmode');
 			if ((u.get('fieldmode', 'global', 'mode') || 'travel') != 'travel')
 				return { rc: 1, output: 'Disconnect from the line first.' };
 			const l = latest;
-			const base = updateUrl();
+			const base = update.updateUrl();
 			// The image and the installer both live in RAM
 			const mem = match(readfile('/proc/meminfo') || '', /MemAvailable: +([0-9]+)/);
 			if (mem && int(mem[1]) * 1024 < l.size + 16000000)
 				return { rc: 1, output: 'Not enough free memory. Restart the router, then install the update first.' };
 			return jobs.run(req, 'update_install', function() {
-				if (!download(`${base}/${l.file}`, IMAGE, 900000))
+				if (!update.download(`${base}/${l.file}`, IMAGE, 900000))
 					return { rc: 1, output: 'The download failed. Nothing was changed.' };
 				const sum = split(rpc.execTaskCmd([ 'sha256sum', IMAGE ], 60000, null).out, ' ')[0];
 				if (stat(IMAGE)?.size != l.size || sum != l.sha256) {
@@ -118,7 +78,7 @@ const methods = {
 					return join('\n', length(l) > n ? slice(l, length(l) - n) : l);
 				};
 				const parts = [
-					`POA-WRT ${current()} on ${rpc.rf('/tmp/sysinfo/model', '?')}\n${rpc.rf('/proc/version', '')}`,
+					`POA-WRT ${update.current()} on ${rpc.rf('/tmp/sysinfo/model', '?')}\n${rpc.rf('/proc/version', '')}`,
 					`== State ==\n${report.redactLog(sprintf('%.J', guard))}`,
 					`== Uplink ==\n${rpc.rf('/tmp/run/poa-uplink.json', 'none')}`
 				];

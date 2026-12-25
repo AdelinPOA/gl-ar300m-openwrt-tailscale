@@ -43,6 +43,10 @@ jobs:
             poa-command-center/usr/sbin/smart-dhcp-probe.sh \
             scripts/stage-rootfs-files.sh \
             scripts/test-otstatic-inner.sh \
+            scripts/test-rootfs-inner.sh \
+            scripts/find-usign.sh \
+            scripts/make-keys.sh \
+            scripts/sign-latest.sh \
             scripts/flash-preflight.sh
 
       - name: Run shellcheck (bash scripts)
@@ -53,6 +57,7 @@ jobs:
             scripts/build-firmware.sh \
             scripts/make-release.sh \
             scripts/test-otstatic.sh \
+            scripts/test-rootfs.sh \
             scripts/test-refactor.sh
 
       - name: Run offline verification suite

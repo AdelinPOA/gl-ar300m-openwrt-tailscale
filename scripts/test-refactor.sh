@@ -348,7 +348,7 @@ while IFS= read -r jf; do
 done < <(find . -not -path './.git/*' -not -path './out/*' -type f -name '*.json' | sort)
 
 # 5. Bash syntax checks for bash scripts
-for bs in scripts/bench-test.sh scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
+for bs in scripts/bench-test.sh scripts/test-rootfs.sh scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
   [ -f "$bs" ] || continue
   if bash -n "$bs"; then
     pass "bash -n OK: $bs"
@@ -367,6 +367,10 @@ SH_FILES=(
   files/usr/sbin/poa-lan-guard
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
+  scripts/test-rootfs-inner.sh
+  scripts/find-usign.sh
+  scripts/make-keys.sh
+  scripts/sign-latest.sh
   files/etc/uci-defaults/99-ar300m-ultimate
   files/usr/lib/poa/control.sh
   package/ar300m-guard/files/ar300m-guard.init
@@ -406,6 +410,15 @@ run_bench_tests() {
     pass "bench-test.sh puts the router and the laptop back when it is stopped"
   else
     fail "bench-test.sh leaves something behind when it is stopped"
+  fi
+  return "$FAIL"
+}
+
+run_rootfs_tests() {
+  if "$SCRIPT_DIR/test-rootfs.sh"; then
+    pass "release signatures work in a real OpenWrt userland"
+  else
+    fail "OpenWrt userland test failed"
   fi
   return "$FAIL"
 }
@@ -1921,6 +1934,7 @@ start_section() {
 }
 start_section run_ash_tests
 start_section run_bench_tests
+start_section run_rootfs_tests
 start_section run_ucode_tests
 start_section run_otstatic_tests
 
@@ -1933,6 +1947,7 @@ ucode_files = [
     "files/usr/share/ucode/poa/rpc.uc",
     "files/usr/share/ucode/poa/uplink.uc",
     "files/usr/share/ucode/poa/report.uc",
+    "files/usr/share/ucode/poa/update.uc",
     "files/usr/sbin/poa-uplinkd",
     "poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys",
     "poa-command-center/usr/sbin/poa-smartd",

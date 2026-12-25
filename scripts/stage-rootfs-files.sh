@@ -122,6 +122,7 @@ for ucmod in \
 	usr/share/ucode/poa/rpc.uc \
 	usr/share/ucode/poa/uplink.uc \
 	usr/share/ucode/poa/report.uc \
+	usr/share/ucode/poa/update.uc \
 	usr/share/rpcd/ucode/luci.poaui \
 	usr/share/rpcd/ucode/luci.poaui-diag \
 	usr/share/rpcd/ucode/luci.poaui-sys \
@@ -133,6 +134,12 @@ for ucmod in \
 		exit 1
 	fi
 done
+
+# Routers refuse updates that are not signed with one of these
+if [ "$(find "${DEST}/usr/share/poa/keys" -type f 2>/dev/null | wc -l)" -lt 2 ]; then
+	echo "ERROR: Two public release keys are needed in files/usr/share/poa/keys (scripts/make-keys.sh)" >&2
+	exit 1
+fi
 
 # Verify the boot services and nftables files exist
 for req in \
