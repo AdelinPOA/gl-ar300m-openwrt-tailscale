@@ -215,10 +215,19 @@
 - [ ] First install from the original GL.iNet firmware on a second router (`docs/QUICKSTART.md` step 1).
 - [ ] A real hotel sign-in page: address detection and the button.
 
+## Phase 13 — Updates you can trust, bench test (v4.1, planned)
+Design: [v4.1](docs/superpowers/specs/2026-12-26-v4.1-trust-design.md)
+- [ ] Guided bench test with real cables; signed releases; update notice; unexpected restarts in the support report.
+- [ ] Line modes: search for the saved Wi-Fi even with devices connected; restart Tailscale when it is gone.
+
+## Phase 14 — Leave the router on a line (v4.2, planned)
+Design: [v4.2](docs/superpowers/specs/2026-12-26-v4.2-leave-on-line-design.md)
+- [ ] First: TIA Portal over Tailscale on a bench PLC, directly and behind a second AR300M.
+- [ ] Open the line from the hotel for 2 or 8 hours; self-repair; Wi-Fi and LAN blocked from the line.
+
 ### Ideas, best first
 1. Phone view of the topology diagram (still scrolls sideways).
-2. Signed releases (`usign`): SHA-256 protects against a broken download, not against a hijacked GitHub account.
-3. Line library: a shared folder of profiles instead of files sent around.
-4. USB tethering as a second uplink; the driver packages cost flash space.
-5. Romanian and German UI.
-6. Speed test and signal meter to find the best place for the router in a room.
+2. Line library: a shared folder of profiles instead of files sent around.
+3. USB tethering as a second uplink; the driver packages cost flash space.
+4. Romanian and German UI.
+5. Speed test and signal meter to find the best place for the router in a room.
