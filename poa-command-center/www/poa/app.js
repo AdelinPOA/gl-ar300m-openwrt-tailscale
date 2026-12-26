@@ -123,7 +123,7 @@ function showTurboConsentModal(prevCountry, curDistance) {
 function wifiBarsSvg(dbm) {
   const v = Number(dbm);
   const lvl = isNaN(v) ? 0 : (v >= -58 ? 4 : v >= -68 ? 3 : v >= -78 ? 2 : 1);
-  const col = lvl >= 3 ? '#10b981' : (lvl === 2 ? '#f59e0b' : '#ef4444');
+  const col = lvl >= 3 ? 'var(--green)' : (lvl === 2 ? 'var(--amber)' : 'var(--red)');
   const bar = (x, h, n) => `<rect x="${x}" y="${14-h}" width="3" height="${h}" rx="1" fill="${n <= lvl ? col : 'rgba(148,163,184,0.25)'}"/>`;
   return `<svg width="16" height="14" viewBox="0 0 16 14" style="vertical-align:-2px;margin-right:5px;">${bar(0,4,1)}${bar(4,7,2)}${bar(8,10,3)}${bar(12,13,4)}</svg>`;
 }
