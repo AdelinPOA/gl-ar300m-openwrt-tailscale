@@ -9,7 +9,10 @@ PUB_DIR="${POA_PUB_DIR:-$ROOT/files/usr/share/poa/keys}"
 # shellcheck source=scripts/find-usign.sh
 . "$ROOT/scripts/find-usign.sh"
 
-[ -r "$KEY" ] || { echo "ERROR: no signing key at $KEY (see scripts/make-keys.sh)" >&2; exit 1; }
+if [ ! -r "$KEY" ]; then
+	echo "ERROR: no signing key at $KEY. If it is lost, use the spare: POA_SIGN_KEY=/path/to/spare.sec" >&2
+	exit 1
+fi
 "$USIGN" -S -m "$1" -s "$KEY" -x "$1.sig"
 if ! "$USIGN" -V -q -m "$1" -P "$PUB_DIR" -x "$1.sig"; then
 	rm -f "$1.sig"

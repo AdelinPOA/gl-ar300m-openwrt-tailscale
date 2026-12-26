@@ -84,8 +84,10 @@ To publish a version: raise `VERSION`, build, then collect the release files (im
 Upload all five files from `firmware/`. Without `latest.json.sig` routers refuse the release.
 
 Signing needs the secret key in `~/.config/poa-wrt/release.sec`. `./scripts/make-keys.sh` creates it once, together
-with a spare; the public halves are in `files/usr/share/poa/keys/`. Forks need their own keys and their own download
-address (`poaui.update.url`). Keep the spare somewhere else, and never commit or upload a `.sec` file.
+with a spare; the public halves are in `files/usr/share/poa/keys/`. Keep the spare somewhere else, and never commit or
+upload a `.sec` file. If the first key is lost, sign with `POA_SIGN_KEY=/path/to/spare.sec`: new keys would not help,
+because routers in use do not trust them. A fork deletes the public keys here, makes its own, and sets its own download
+address (`poaui.update.url`).
 
 Run the offline verification suite anytime (no live router touched):
 ```bash

@@ -43,10 +43,13 @@ function parseLatest(raw) {
 	return { version: o.version, file: o.file, sha256: o.sha256, size: o.size, notes: notes };
 }
 
-function download(url, path, timeoutMs) {
+// Exit code of uclient-fetch: 0 = saved, 8 = the server refused (no such file), others = no connection
+function fetch(url, path, timeoutMs) {
 	unlink(path);
-	return rpc.execTaskCmd([ 'uclient-fetch', '-q', '-T', '20', '-O', path, url ], timeoutMs, null).rc == 0;
+	return rpc.execTaskCmd([ 'uclient-fetch', '-q', '-T', '20', '-O', path, url ], timeoutMs, null).rc;
 }
+
+function download(url, path, timeoutMs) { return fetch(url, path, timeoutMs) == 0; }
 
 function verify(path, sigPath) {
 	const keys = getenv('POA_KEYS_DIR') || '/usr/share/poa/keys';
@@ -56,10 +59,10 @@ function verify(path, sigPath) {
 // Blocks for up to a minute: call it only inside a job or task. `tag` keeps two checks at the same time apart.
 function check(tag) {
 	const file = `/tmp/poa-latest-${tag}.json`, sig = `${file}.sig`;
-	let error = '', latest = null;
+	let error = '', latest = null, rc = 0;
 	// The signature comes first: unsigned content is never parsed
 	if (!download(`${updateUrl()}/latest.json`, file, 30000)) error = 'offline';
-	else if (!download(`${updateUrl()}/latest.json.sig`, sig, 30000)) error = 'unsigned';
+	else if ((rc = fetch(`${updateUrl()}/latest.json.sig`, sig, 30000)) != 0) error = rc == 8 ? 'unsigned' : 'offline';
 	else if (!verify(file, sig)) error = 'bad_signature';
 	else {
 		latest = parseLatest(readfile(file));

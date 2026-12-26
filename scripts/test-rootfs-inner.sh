@@ -17,20 +17,29 @@ done
 sum="$(cat /tmp/home/*.sec | sha256sum)"
 sh /repo/scripts/make-keys.sh >/dev/null 2>&1 && die "make-keys.sh ran again over existing keys"
 [ "$(cat /tmp/home/*.sec | sha256sum)" = "$sum" ] || die "make-keys.sh changed existing keys"
+# A new laptop has no secret keys yet, but the routers in use already trust the public ones
+POA_KEY_HOME=/tmp/newhome sh /repo/scripts/make-keys.sh >/dev/null 2>/tmp/err &&
+	die "make-keys.sh made keys that no router in use trusts"
+grep -q "spare.sec" /tmp/err || die "make-keys.sh does not point to the spare key: $(cat /tmp/err)"
+[ "$(ls /tmp/keys | wc -l)" = 2 ] && [ ! -e /tmp/newhome/release.sec ] || die "make-keys.sh left new keys behind"
 usign -G -s /tmp/stranger.sec -p /tmp/stranger.pub
 
 echo '{}' > /tmp/m.json
 sh /repo/scripts/sign-latest.sh /tmp/m.json >/dev/null || die "sign-latest.sh failed with the release key"
+POA_KEY_HOME=/tmp/newhome sh /repo/scripts/sign-latest.sh /tmp/m.json >/dev/null 2>/tmp/err && die "signed without a key"
+grep -q "POA_SIGN_KEY=.*spare.sec" /tmp/err || die "sign-latest.sh does not point to the spare key: $(cat /tmp/err)"
+POA_SIGN_KEY=/tmp/home/spare.sec sh /repo/scripts/sign-latest.sh /tmp/m.json >/dev/null || die "the spare key does not sign"
 POA_SIGN_KEY=/tmp/stranger.sec sh /repo/scripts/sign-latest.sh /tmp/m.json >/dev/null 2>/tmp/err &&
 	die "sign-latest.sh accepted a key that is not in the image"
 grep -q "does not match the keys in the image" /tmp/err || die "wrong message for a foreign key"
 [ ! -e /tmp/m.json.sig ] || die "a useless signature was left behind"
 echo "[PASS] release keys are private, never overwritten, and must match the image"
 
-# The download tool copies from /tmp/site; a missing file fails like a 404
+# The download tool copies from /tmp/site; a missing file fails like a 404 (8), /tmp/drop like a lost connection (4)
 cat > /tmp/stub/uclient-fetch <<'S'
 #!/bin/sh
 while [ $# -gt 1 ]; do [ "$1" = -O ] && out="$2"; shift; done
+[ "$(cat /tmp/drop 2>/dev/null)" != "${1##*/}" ] || exit 4
 cp "/tmp/site/${1##*/}" "$out" 2>/dev/null || exit 8
 S
 chmod +x /tmp/stub/uclient-fetch
@@ -71,7 +80,10 @@ publish 9.9.9
 rm /tmp/site/latest.json.sig
 check "1 unsigned false -" "no signature"
 grep -q "This release is not signed. Nothing was installed." /tmp/result || die "wrong text for an unsigned release"
-rm /tmp/site/latest.json
+publish 9.9.9
+echo latest.json.sig > /tmp/drop
+check "1 offline false -" "connection lost before the signature"
+rm /tmp/drop /tmp/site/latest.json
 check "1 offline false -" "no connection"
 echo '{}' > /tmp/site/latest.json
 usign -S -m /tmp/site/latest.json -s /tmp/home/release.sec -x /tmp/site/latest.json.sig

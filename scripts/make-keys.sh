@@ -16,6 +16,14 @@ for name in release spare; do
 	fi
 done
 
+# Routers in use trust only the keys they were built with
+if [ -n "$(ls -A "$PUB_DIR" 2>/dev/null)" ]; then
+	echo "ERROR: $PUB_DIR already holds the public keys of this project; routers in use accept no others." >&2
+	echo "On a new computer copy your spare.sec to $KEY_HOME/release.sec, or sign with POA_SIGN_KEY=/path/to/spare.sec." >&2
+	echo "Only a fork that starts with its own routers may delete the old public keys and run this again." >&2
+	exit 1
+fi
+
 umask 077
 mkdir -p "$KEY_HOME"
 chmod 700 "$KEY_HOME"

@@ -44,7 +44,8 @@ done
 
 # --- Router, laptop port and person ---------------------------------------
 
-router() { ssh -o BatchMode=yes -o ConnectTimeout=5 "$ROUTER" "$@"; }
+# A connection that died with the Wi-Fi is given up after 15 s
+router() { ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$ROUTER" "$@"; }
 guard() { router 'ubus call poa.guard status' 2>/dev/null | jq -r ".$1"; }
 mode_is() { [ "$(guard mode)" = "$1" ]; }
 router_has() { router "ip -4 -o addr show dev eth1" 2>/dev/null | grep -q "inet $1/"; }
@@ -199,7 +200,8 @@ case_lan_guard() {
   sleep 1
   peer_tool send "$PORT" discover "$mac"
   wait $!
-  [ "$(jq .dhcp4 "$log")" != 0 ] || { failed "no DHCP answer after the port was accepted"; return 1; }
+  n="$(jq .dhcp4 "$log" 2>/dev/null)"
+  [ "${n:-0}" -gt 0 ] || { failed "no DHCP answer after the port was accepted"; return 1; }
 
   lan_replug && wait_for 15 lan_is listening || { failed "the port is not checked again after a replug"; return 1; }
   for i in 1 2 3; do peer_tool send "$PORT" arp "02:00:00:00:00:1$i"; done
@@ -282,9 +284,12 @@ case_first_install() { by_hand "First install over the original GL.iNet firmware
 
 # --- Preparation and clean-up ---------------------------------------------
 
+leave_line() { field_mode switch_travel >/dev/null 2>&1; mode_is travel; }
+
 restore_router() {
   wait_for 240 online || return 1
-  field_mode switch_travel >/dev/null
+  # Files alone do not end a line mode: the router has to say that it is in Travel
+  wait_for "${BENCH_RESTORE_WAIT:-60}" leave_line || return 1
   router "cd / && tar -xzf -" < "$SAVE/config.tgz" || return 1
   router "/etc/init.d/network reload; /etc/init.d/firewall reload; /etc/init.d/dnsmasq restart; ubus call poa.guard probe_now" >/dev/null 2>&1
   return 0
@@ -294,13 +299,15 @@ cleanup() {
   local rc=$?
   trap '' INT TERM
   trap - EXIT
+  # First the laptop: waiting for the router can take minutes
+  [ "$NS_UP" = 0 ] || sudo ip netns del "$NS"
   if [ -n "$SAVE" ]; then
     if [ -s "$SAVE/config.tgz" ]; then
       echo "Putting the router's settings back..."
       if restore_router; then
         rm -rf "$SAVE"
       else
-        echo "WARNING: the router did not answer. Its settings are in $SAVE/config.tgz; restore them with:" >&2
+        echo "WARNING: the router does not answer or did not go back to Travel. Its settings are in $SAVE/config.tgz; restore them with:" >&2
         echo "  ssh $ROUTER 'cd / && tar -xzf - && reboot' < $SAVE/config.tgz" >&2
         [ "$rc" -ne 0 ] || rc=1
       fi
@@ -308,7 +315,6 @@ cleanup() {
       rm -rf "$SAVE"
     fi
   fi
-  [ "$NS_UP" = 0 ] || sudo ip netns del "$NS"
   exit "$rc"
 }
 
