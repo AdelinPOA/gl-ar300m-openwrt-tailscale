@@ -53,6 +53,21 @@ s.phase = 'rescue';
 ok(up.choose(s, [], home, [], 1, 700) === null, 'no blind try with clients');
 ok(up.choose(s, [], home, [], 0, 700)?.ssid == 'Home', 'blind try');
 ok(up.choose(s, [], home, [], 0, 710) === null, 'one blind try per 10 min');
+// Line mode with somebody on the router's Wi-Fi: left alone for 10 minutes, then a search every 5
+s = up.newState(0); up.step(s, obs({ wpa_state: 'COMPLETED' }), 0); up.step(s, obs({}), 100);
+ok(up.step(s, obs({}), 125) == 'rescue', 'line mode: rescue');
+const busy = obs({ wpa_state: 'INACTIVE', quiet: true });
+ok(up.step(s, busy, 699) === null, 'line mode: quiet for 10 min');
+ok(up.step(s, busy, 700) == 'scan', 'line mode: then searches');
+ok(up.step(s, busy, 999) === null, 'line mode: at most every 5 min');
+ok(up.step(s, busy, 1000) == 'scan', 'line mode: searches again');
+// A new outage starts a new quiet time, a failed join in between does not
+up.choose(s, [], home, [ { ssid: 'Home', signal: -50, encryption: enc } ], 1, 1001);
+ok(up.step(s, { ...busy, wpa_state: 'AUTHENTICATING' }, 1036) == 'rescue', 'line mode: failed join');
+ok(up.step(s, busy, 1300) == 'scan', 'line mode: a failed join does not restart the 10 min');
+up.step(s, { ...busy, wpa_state: 'COMPLETED' }, 1310); up.step(s, { ...busy, wpa_state: 'SCANNING' }, 2000);
+up.step(s, { ...busy, wpa_state: 'SCANNING' }, 2025);
+ok(up.step(s, busy, 2599) === null && up.step(s, busy, 2600) == 'scan', 'line mode: a new outage is quiet again');
 // Portal parsing
 ok(up.portalUrl('HTTP/1.1 302 Found\r\nServer: x\r\nLocation: http://login.hotel.example/p?a=1&b=2\r\n\r\n') == 'http://login.hotel.example/p?a=1&b=2', 'Location');
 ok(up.portalUrl('HTTP/1.0 200 OK\r\n\r\n<meta http-equiv="refresh" content="0; url=http://10.0.0.1/login">') == 'http://10.0.0.1/login', 'meta refresh');

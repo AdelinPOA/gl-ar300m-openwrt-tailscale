@@ -10,6 +10,8 @@ const TRY_SEC = 35;
 const SCAN_MIN_SEC = 30;
 const SCAN_MAX_SEC = 300;
 const BLIND_SEC = 600;      // a hidden network never shows up in a scan
+const QUIET_SEC = 600;      // somebody works on a line over the router's Wi-Fi: leave them alone this long
+const QUIET_SCAN_SEC = 300; // and search only this often afterwards
 const BLOCK_MAX_SEC = 1800;
 const BLOCK_FOREVER = 1000000000;
 const MIN_SIGNAL = -85;
@@ -19,7 +21,8 @@ const MAX_KNOWN = 12;
 function newState(now) {
 	return {
 		phase: 'idle', since: now, target: '', reason: '', cfg_id: '',
-		next_scan: 0, backoff: SCAN_MIN_SEC, last_blind: now, fails: {}
+		next_scan: 0, backoff: SCAN_MIN_SEC, last_blind: now, fails: {},
+		down_since: now, last_scan: null
 	};
 }
 
@@ -57,6 +60,7 @@ function step(st, o, now) {
 		st.target = o.ssid;
 		st.reason = '';
 		delete st.fails[o.ssid];
+		if (st.phase == 'ok' || st.phase == 'idle') st.down_since = now;
 		enter(st, 'lost', now);
 	}
 	if (o.wpa_state == 'COMPLETED') {
@@ -76,6 +80,7 @@ function step(st, o, now) {
 	}
 	if (st.phase == 'ok' || st.phase == 'idle') {
 		st.target = o.ssid;
+		st.down_since = now;
 		enter(st, 'lost', now);
 	}
 
@@ -97,8 +102,11 @@ function step(st, o, now) {
 		enter(st, 'lost', now);
 		return null;
 	}
-	if (o.quiet) return null;
-	return now >= st.next_scan ? 'scan' : null;
+	if (now < st.next_scan) return null;
+	if (o.quiet && (now - st.down_since < QUIET_SEC ||
+		(st.last_scan !== null && now - st.last_scan < QUIET_SCAN_SEC))) return null;
+	st.last_scan = now;
+	return 'scan';
 }
 
 function sameSecurity(net, seen) {

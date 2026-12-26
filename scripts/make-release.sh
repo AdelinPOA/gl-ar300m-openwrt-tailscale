@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Turns the last NOR build into release files in firmware/ (image, manifest, SHA256SUMS, latest.json).
+# Turns the last NOR build into release files in firmware/ (image, manifest, SHA256SUMS, latest.json
+# and its signature). All five belong to the GitHub release; without the signature routers refuse it.
 # latest.json is what routers read when somebody presses "Check for updates".
 # Usage: ./scripts/make-release.sh "First change" "Second change"
 set -euo pipefail
@@ -28,4 +29,5 @@ SUM="$(sha256sum "firmware/${NAME}-sysupgrade.bin" | cut -d' ' -f1)"
 jq -n --arg v "$VERSION" --arg f "${NAME}-sysupgrade.bin" --arg s "$SUM" --argjson n "$SIZE" \
   '{version: $v, file: $f, sha256: $s, size: $n, notes: $ARGS.positional}' --args "$@" > firmware/latest.json
 (cd firmware && sha256sum "${NAME}-sysupgrade.bin" "${NAME}.manifest" > SHA256SUMS && sha256sum -c SHA256SUMS)
+./scripts/sign-latest.sh firmware/latest.json
 echo "OK: ${VERSION} is ready in firmware/ (${SIZE} bytes)"

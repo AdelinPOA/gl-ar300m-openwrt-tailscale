@@ -174,6 +174,8 @@ for f in \
   files/usr/sbin/poa-uplinkd \
   files/etc/init.d/poa-lan-guard \
   files/usr/sbin/poa-lan-guard \
+  files/etc/init.d/poa-restarts \
+  files/usr/sbin/poa-restarts \
   files/lib/netifd/proto/otstatic.sh \
   files/etc/uci-defaults/99-ar300m-ultimate \
   package/ar300m-guard/files/ar300m-guard.init \
@@ -348,7 +350,7 @@ while IFS= read -r jf; do
 done < <(find . -not -path './.git/*' -not -path './out/*' -type f -name '*.json' | sort)
 
 # 5. Bash syntax checks for bash scripts
-for bs in scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
+for bs in scripts/bench-test.sh scripts/test-rootfs.sh scripts/make-release.sh scripts/test-otstatic.sh scripts/build-tailscale-slim.sh scripts/test-refactor.sh scripts/build-firmware.sh; do
   [ -f "$bs" ] || continue
   if bash -n "$bs"; then
     pass "bash -n OK: $bs"
@@ -365,8 +367,15 @@ SH_FILES=(
   files/etc/init.d/poa-uplink
   files/etc/init.d/poa-lan-guard
   files/usr/sbin/poa-lan-guard
+  files/etc/init.d/poa-restarts
+  files/usr/sbin/poa-restarts
+  files/etc/hotplug.d/ntp/50-poa-restarts
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
+  scripts/test-rootfs-inner.sh
+  scripts/find-usign.sh
+  scripts/make-keys.sh
+  scripts/sign-latest.sh
   files/etc/uci-defaults/99-ar300m-ultimate
   files/usr/lib/poa/control.sh
   package/ar300m-guard/files/ar300m-guard.init
@@ -385,6 +394,36 @@ run_otstatic_tests() {
     pass "otstatic, OT rules and L2 filter work on a real OpenWrt netifd"
   else
     fail "otstatic / L2 filter container test failed"
+  fi
+  return "$FAIL"
+}
+
+# Bench test script: frame classifier, case list, and clean-up when it is stopped halfway
+run_bench_tests() {
+  if python3 -I scripts/testdata/line-peer.py self-test; then
+    pass "line-peer.py recognises DHCP and RA frames"
+  else
+    fail "line-peer.py self-test failed"
+  fi
+  local want="conflict replug l2-filter l2-silent l2-unplug lan-guard switch assistant power uplink portal first-install"
+  if [ "$(./scripts/bench-test.sh --list 2>/dev/null | xargs)" = "$want" ]; then
+    pass "bench-test.sh --list names all cases"
+  else
+    fail "bench-test.sh --list does not name the expected cases"
+  fi
+  if python3 -I scripts/testdata/test-bench-interrupt.py; then
+    pass "bench-test.sh puts the router and the laptop back when it is stopped"
+  else
+    fail "bench-test.sh leaves something behind when it is stopped"
+  fi
+  return "$FAIL"
+}
+
+run_rootfs_tests() {
+  if "$SCRIPT_DIR/test-rootfs.sh"; then
+    pass "release signatures work in a real OpenWrt userland"
+  else
+    fail "OpenWrt userland test failed"
   fi
   return "$FAIL"
 }
@@ -1026,6 +1065,10 @@ EOF
   # TEST 12: 99-ar300m-ultimate preserves custom sysupgrade config while initializing stock defaults
   rm -rf /tmp/mockdb/uci
   mkdir -p /tmp/mockdb/uci
+  cp /repo/files/usr/sbin/poa-restarts /usr/sbin/poa-restarts
+  chmod +x /usr/sbin/poa-restarts
+  printf "odhcpd" > /tmp/mockdb/uci/dhcp_odhcpd
+  printf "4" > /tmp/mockdb/uci/dhcp_odhcpd_loglevel
   printf "OpenWrt" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "UTC" > /tmp/mockdb/uci/system_@system[0]_zonename
   printf "64" > /tmp/mockdb/uci/system_@system[0]_log_size
@@ -1054,7 +1097,10 @@ EOF
   [ "$(uci get wireless.default_radio0.uapsd)" = "0" ] || { echo "FAIL: default_radio0.uapsd not set to 0"; exit 1; }
   [ "$(uci get wireless.default_radio0.wpa_group_rekey)" = "86400" ] || { echo "FAIL: default_radio0.wpa_group_rekey not set to 86400"; exit 1; }
   [ "$(uci get wireless.default_radio0.disassoc_low_ack)" = "1" ] || { echo "FAIL: default_radio0.disassoc_low_ack not set to 1"; exit 1; }
+  [ "$(uci get dhcp.odhcpd.loglevel)" = "3" ] || { echo "FAIL: odhcpd still fills the log"; exit 1; }
+  [ -f /etc/poa/clean-shutdown ] || { echo "FAIL: the start after an update would count as unexpected"; exit 1; }
   # Now simulate config-preserving sysupgrade with custom user overrides + WireGuard wg0
+  printf "7" > /tmp/mockdb/uci/dhcp_odhcpd_loglevel
   printf "Krones-Field-07" > /tmp/mockdb/uci/system_@system[0]_hostname
   printf "512" > /tmp/mockdb/uci/system_@system[0]_log_size
   printf "192.168.50.1" > /tmp/mockdb/uci/network_lan_ipaddr
@@ -1079,6 +1125,7 @@ EOF
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
   [ "$(uci get uhttpd.main.redirect_https)" = "0" ] || { echo "FAIL: custom redirect_https clobbered!"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }
+  [ "$(uci get dhcp.odhcpd.loglevel)" = "7" ] || { echo "FAIL: custom odhcpd loglevel clobbered!"; exit 1; }
   [ "$(uci get poaui.site1.server)" = "10.12.50.11" ] && [ "$(uci get poaui.site1.domain)" = "two.example.net" ] || { echo "FAIL: v3 split-DNS site not migrated!"; exit 1; }
   [ "$(uci get firewall.wireguard.masq)" = "0" ] || { echo "FAIL: custom firewall.wireguard.masq clobbered!"; exit 1; }
   [ "$(uci get wireless.radio0.htmode)" = "HT40" ] || { echo "FAIL: custom AP-only htmode clobbered!"; exit 1; }
@@ -1698,6 +1745,9 @@ assert(poa.setup_apply.call({ args: { ...goodSetup, key: 'short' } }).rc == 1, '
 assert(poa.setup_apply.call({ args: { ...goodSetup, country: 'Germany' } }).rc == 1, 'setup_apply accepted a bad country');
 assert(poa.setup_apply.call({ args: { ...goodSetup, hostname: 'a b' } }).rc == 1, 'setup_apply accepted a bad host name');
 assert(poa.overview.call({ args: {} }).setup_pending === true, 'overview must report the pending setup');
+assert(poa.overview.call({ args: {} }).update_version === '', 'overview announced an update without a check');
+writefile('/tmp/ucmock/update.json', '{"checked":1,"latest":{"version":"9.9.9"}}');
+assert(poa.overview.call({ args: {} }).update_version == '9.9.9', 'overview did not announce the saved version');
 assert(poa.setup_apply.call({ args: goodSetup }).rc == 0 && !access('/tmp/ucmock/setup.json'), 'setup_apply failed');
 {
 	const w = json(readfile('/tmp/ucmock/uci.json')).wireless;
@@ -1721,6 +1771,10 @@ assert(report.redactUci("wireless.a.key='se cret'\nwireless.a.ssid='x'\nfieldmod
 	"wireless.a.key='***'\nwireless.a.ssid='x'\nfieldmode.p.customer='***'\nfieldmode.p.ot_ip='1.2.3.4'", 'redactUci mismatch');
 assert(index(report.redactLog('psk=hunter22 at AA:BB:CC:DD:EE:FF https://login.tailscale.com/a/123'), 'hunter22') < 0 &&
 	index(report.redactLog('x AA:BB:CC:DD:EE:FF'), 'DD:EE:FF') < 0, 'redactLog mismatch');
+const STARTS = '== Unexpected starts (power pulled, crash or reset; ? = time unknown) ==\n';
+assert(index(sys.support_report.call({ args: {} }).text, STARTS + 'none\n') >= 0, 'support report without unexpected starts');
+writefile('/tmp/ucmock/restarts.log', '?\n2026-01-02T03:04Z\n');
+assert(index(sys.support_report.call({ args: {} }).text, STARTS + '?\n2026-01-02T03:04Z\n') >= 0, 'support report does not list unexpected starts');
 
 print('[PASS] ucode VM mock runtime tests passed for all 6 plugins\n');
 EOF
@@ -1757,6 +1811,8 @@ POA_CARRIER_FILE=/tmp/ucmock/carrier \
 POA_ETH1_MASTER=/tmp/ucmock/eth1_master \
 POA_FIELDMODE_BIN=/uctest/mockbin/field-mode.sh \
 POA_SETUP_FLAG=/tmp/ucmock/setup.json \
+POA_UPDATE_FILE=/tmp/ucmock/update.json \
+POA_RESTART_DIR=/tmp/ucmock \
 POA_SHADOW=/tmp/ucmock/shadow \
 POA_ZONES=/tmp/ucmock/zoneinfo.uc \
 POA_SMARTMODE_BIN=/uctest/mockbin/smart-mode.sh \
@@ -1899,6 +1955,8 @@ start_section() {
   SECTION_PIDS="$SECTION_PIDS $!:$1"
 }
 start_section run_ash_tests
+start_section run_bench_tests
+start_section run_rootfs_tests
 start_section run_ucode_tests
 start_section run_otstatic_tests
 
@@ -1911,6 +1969,7 @@ ucode_files = [
     "files/usr/share/ucode/poa/rpc.uc",
     "files/usr/share/ucode/poa/uplink.uc",
     "files/usr/share/ucode/poa/report.uc",
+    "files/usr/share/ucode/poa/update.uc",
     "files/usr/sbin/poa-uplinkd",
     "poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys",
     "poa-command-center/usr/sbin/poa-smartd",

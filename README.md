@@ -13,9 +13,20 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
   network as soon as one is in range. Wrong passwords are noticed at once.
 - **First setup from a phone**: a setup Wi-Fi and one form. Each router gets its own name; there are no personal defaults.
 - **Plain status** on the first page, with the next step as a button, including hotel sign-in pages.
-- **Updates** from the browser (checked against a SHA-256 sum), **backup**, and a **support report** without passwords.
+- **Updates** from the browser, **backup**, and a **support report** without passwords.
 - **Share line profiles** with colleagues as a file.
 - **Split-DNS** for up to 6 domains of your own; the tailnet name is filled in by itself.
+
+## What v4.1 adds
+
+- **Signed updates.** The Command Center installs only releases signed with one of the two project keys. SSH, Classic
+  LuCI and the recovery page still accept any image, as a way back in. The step from 4.0.0 is checksum only.
+- **A notice on the first page** when a newer version exists. The router looks once a day, only when it is online in
+  Travel mode. Installing stays a decision of the person, with a backup offered first.
+- **Line modes stay online:** the saved Wi-Fi is searched for again after 10 minutes even with devices connected, and
+  Tailscale is restarted when it is gone.
+- **Unexpected starts** (power pulled, crash, reset) are listed with their time in the support report.
+- **A guided bench test** with real cables: `./scripts/bench-test.sh`.
 
 ## Highlights
 
@@ -65,15 +76,30 @@ Prebuilt `.bin` firmware images are published under [GitHub Releases](https://gi
 ./scripts/build-firmware.sh --target nand --openwrt-tag v25.12.7 --tailscale-version v1.106.6
 ```
 
-To publish a version: raise `VERSION`, build, then collect the release files (image, manifest, checksums, and the
-`latest.json` that routers read when somebody checks for updates):
+To publish a version: raise `VERSION`, build, then collect the release files (image, manifest, checksums, the
+`latest.json` that routers read when they look for updates, and its signature):
 ```bash
 ./scripts/make-release.sh "First change" "Second change"
 ```
+Upload all five files from `firmware/`. Without `latest.json.sig` routers refuse the release.
+
+Signing needs the secret key in `~/.config/poa-wrt/release.sec`. `./scripts/make-keys.sh` creates it once, together
+with a spare; the public halves are in `files/usr/share/poa/keys/`. Keep the spare somewhere else, and never commit or
+upload a `.sec` file. If the first key is lost, sign with `POA_SIGN_KEY=/path/to/spare.sec`: new keys would not help,
+because routers in use do not trust them. A fork deletes the public keys here, makes its own, and sets its own download
+address (`poaui.update.url`).
 
 Run the offline verification suite anytime (no live router touched):
 ```bash
 ./scripts/test-refactor.sh
+```
+
+The line protection also needs a test with real cables. The laptop's network port plays the machine, and the script
+says what to plug where, puts the router's settings back and writes the results to `out/bench/`. It needs `sudo` and
+Wi-Fi to the router. **Never run it on a production line.**
+```bash
+./scripts/bench-test.sh --list
+./scripts/bench-test.sh --only conflict,replug
 ```
 
 ## Flashing & Safety Pre-Flight
