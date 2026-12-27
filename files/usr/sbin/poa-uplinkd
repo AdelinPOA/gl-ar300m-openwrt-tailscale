@@ -83,17 +83,13 @@ function openUci() {
 function remember(net) {
 	const u = openUci();
 	const list = knownNets(u);
-	for (let n in list) {
-		if (n.ssid != net.ssid) continue;
-		if (netId(n) == netId(net) && n.macaddr == net.macaddr) return;
-		u.delete('uplinks', n.id);
-	}
+	for (let n in list) if (netId(n) == netId(net) && n.macaddr == net.macaddr) return;
 	if (!access('/etc/config/uplinks')) {
 		writefile('/etc/config/uplinks', '');
 		system([ 'chmod', '600', '/etc/config/uplinks' ]);
 		u.load('uplinks');
 	}
-	for (let i = 0; i <= length(list) - up.MAX_KNOWN; i++) u.delete('uplinks', list[i].id);
+	for (let old in up.obsolete(list, net.ssid)) u.delete('uplinks', old);
 	let id = `n${time()}`;
 	while (u.get('uplinks', id)) id += '_';
 	u.set('uplinks', id, 'network');
@@ -206,7 +202,7 @@ function watchPortal(guard) {
 	const on = !!guard?.captive_portal && (guard?.mode ?? 'travel') == 'travel';
 	if (!on) {
 		if (captive.active) {
-			note('The sign-in page is gone; you are online');
+			note(up.portalGone(guard));
 			allowPortal(null);
 		}
 		captive = { url: '', active: false, busy: captive.busy, tried: 0 };

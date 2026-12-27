@@ -182,6 +182,19 @@ function isProbeHome(url) {
 	return !!match(url ?? '', /^https:\/\/(1\.1\.1\.1|one\.one\.one\.one)\/?$/i);
 }
 
+// The sign-in page is no longer watched: signed in, or a mode switch, or the network is gone
+function portalGone(guard) {
+	return guard?.internet_ok ? 'The sign-in page is gone; you are online' : 'No longer waiting for a sign-in page';
+}
+
+// Before saving a network: ids of its old entries and, if there is no room, of the oldest others
+function obsolete(list, ssid) {
+	const out = map(filter(list, (n) => n.ssid == ssid), (n) => n.id);
+	const others = filter(list, (n) => n.ssid != ssid);
+	for (let i = 0; i <= length(others) - MAX_KNOWN; i++) push(out, others[i].id);
+	return out;
+}
+
 // Names the hotel may answer with a private address, which dnsmasq would otherwise drop.
 function portalDomains(url) {
 	const out = [ 'captive.apple.com', 'connectivitycheck.gstatic.com', 'msftconnecttest.com', 'neverssl.com' ];
@@ -203,5 +216,7 @@ export {
 	isBlocked,
 	portalUrl,
 	portalDomains,
-	isProbeHome
+	portalGone,
+	isProbeHome,
+	obsolete
 };

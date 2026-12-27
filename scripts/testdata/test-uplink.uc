@@ -81,5 +81,17 @@ ok(length(up.portalDomains('http://10.0.0.1/')) == 4 && length(up.portalDomains(
 for (let u in [ 'https://1.1.1.1', 'https://1.1.1.1/', 'https://one.one.one.one/' ]) ok(up.isProbeHome(u), `${u} is no sign-in page`);
 for (let u in [ 'https://1.1.1.1/login.html', 'https://1.1.1.1/?mac=1', 'https://1.1.1.10/', 'https://1.1.1.1:8443/', 'http://1.1.1.1/', 'https://one.one.one.one.hotel.example/', '' ])
 	ok(!up.isProbeHome(u), `'${u}' is not the start page of 1.1.1.1`);
+// Saved networks: the oldest one goes only when there is no room for the new one
+const saved = (n) => map(filter([ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 ], (i) => i <= n), (i) => ({ id: `n${i}`, ssid: `Net${i}` }));
+const gone = (list, ssid) => join(' ', up.obsolete(list, ssid));
+ok(gone(saved(11), 'New') == '', 'room for a 12th network');
+ok(gone(saved(12), 'New') == 'n1', 'a 13th network replaces the oldest');
+ok(gone(saved(14), 'New') == 'n1 n2 n3', 'too many saved networks');
+ok(gone(saved(12), 'Net5') == 'n5', `a new password costs no other network: ${gone(saved(12), 'Net5')}`);
+ok(gone(saved(12), 'Net1') == 'n1', 'a new password for the oldest network');
+// What the log says when the sign-in page is gone
+ok(index(up.portalGone({ mode: 'travel', internet_ok: true }), 'you are online') >= 0, 'signed in');
+for (let g in [ { mode: 'travel', internet_ok: false }, { mode: 'krones_line', internet_ok: false }, null ])
+	ok(index(up.portalGone(g), 'online') < 0, `claims to be online: ${g}`);
 print(fails ? 'FAILED\n' : '[PASS] uplink decisions\n');
 exit(fails ? 1 : 0);
