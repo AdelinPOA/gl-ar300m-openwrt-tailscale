@@ -724,6 +724,20 @@ static long get_mem_available_kb(void) {
     return val;
 }
 
+/* The real 1.1.1.1 redirects to its own start page. Any other address there, also on the same host,
+ * is somebody's sign-in page. */
+static bool is_probe_home(const char *url) {
+    static const char *const homes[] = { "https://1.1.1.1", "https://one.one.one.one" };
+    for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
+        size_t n = strlen(homes[i]);
+        if (strncasecmp(url, homes[i], n) != 0) continue;
+        const char *end = url + n;
+        if (*end == '/') end++;
+        if (*end == '\0' || isspace((unsigned char)*end)) return true;
+    }
+    return false;
+}
+
 /*
  * Classify an HTTP response to GET http://1.1.1.1/ for captive-portal detection.
  * Returns 1 if captive portal detected, 0 otherwise (204 or normal Cloudflare HTTPS redirect).
@@ -747,11 +761,7 @@ static int is_captive_http_response(const char *resp) {
             if (strncasecmp(p, "location:", 9) == 0) {
                 const char *loc = p + 9;
                 while (*loc == ' ' || *loc == '\t') loc++;
-                if (strncasecmp(loc, "https://1.1.1.1", 15) == 0 ||
-                    strncasecmp(loc, "https://one.one.one.one", 23) == 0) {
-                    return 0;
-                }
-                return 1;
+                return is_probe_home(loc) ? 0 : 1;
             }
             p = strchr(p, '\n');
         }
@@ -1132,7 +1142,12 @@ static int run_self_test(void) {
     CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\n\r\n") == 0, "301 to https://1.1.1.1 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one/\r\n\r\n") == 0, "301 to one.one.one.one not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1\r\n\r\n") == 0, "301 to https://1.1.1.1 without a slash not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: http://hotel.local/login\r\n\r\n") == 1, "301 to hotel portal is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/login.html\r\n\r\n") == 1, "301 to a sign-in page on 1.1.1.1 is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/?mac=1\r\n\r\n") == 1, "301 to 1.1.1.1 with a query is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.10/\r\n\r\n") == 1, "301 to 1.1.1.10 is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one.hotel.example/\r\n\r\n") == 1, "301 to a lookalike name is captive");
     CHECK(is_captive_http_response("HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/portal\r\n\r\n") == 1, "302 is captive");
     CHECK(is_captive_http_response("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>login</html>") == 1, "200 HTML is captive");
 

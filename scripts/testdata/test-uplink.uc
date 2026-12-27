@@ -77,5 +77,9 @@ ok(up.portalUrl('garbage') == '', 'garbage');
 let d = up.portalDomains('http://login.hotel.example/x');
 ok('login.hotel.example' in d && 'hotel.example' in d && 'captive.apple.com' in d, 'domains');
 ok(length(up.portalDomains('http://10.0.0.1/')) == 4 && length(up.portalDomains('')) == 4, 'ip portal needs no domain');
+// The real 1.1.1.1 answers with a redirect to its own start page; some hotels put their sign-in page there
+for (let u in [ 'https://1.1.1.1', 'https://1.1.1.1/', 'https://one.one.one.one/' ]) ok(up.isProbeHome(u), `${u} is no sign-in page`);
+for (let u in [ 'https://1.1.1.1/login.html', 'https://1.1.1.1/?mac=1', 'https://1.1.1.10/', 'https://1.1.1.1:8443/', 'http://1.1.1.1/', 'https://one.one.one.one.hotel.example/', '' ])
+	ok(!up.isProbeHome(u), `'${u}' is not the start page of 1.1.1.1`);
 print(fails ? 'FAILED\n' : '[PASS] uplink decisions\n');
 exit(fails ? 1 : 0);

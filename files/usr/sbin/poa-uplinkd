@@ -226,7 +226,7 @@ function watchPortal(guard) {
 			for (let t in [ [ '1.1.1.1', '1.1.1.1', '/' ], [ 'connectivitycheck.gstatic.com', 'connectivitycheck.gstatic.com', '/generate_204' ] ]) {
 				let url = '';
 				try { url = up.portalUrl(httpGet(t[0], t[1], t[2])); } catch (e) {}
-				if (url && index(url, 'https://1.1.1.1') != 0) return url;
+				if (url && !up.isProbeHome(url)) return url;
 			}
 			return '';
 		},

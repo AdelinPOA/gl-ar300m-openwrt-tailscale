@@ -177,6 +177,11 @@ function portalUrl(resp) {
 	return match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]+)?([\/?][!-~]*)?$/) && length(url) <= 1024 ? url : '';
 }
 
+// The real 1.1.1.1 redirects to its own start page. Any other address there is a sign-in page.
+function isProbeHome(url) {
+	return !!match(url ?? '', /^https:\/\/(1\.1\.1\.1|one\.one\.one\.one)\/?$/i);
+}
+
 // Names the hotel may answer with a private address, which dnsmasq would otherwise drop.
 function portalDomains(url) {
 	const out = [ 'captive.apple.com', 'connectivitycheck.gstatic.com', 'msftconnecttest.com', 'neverssl.com' ];
@@ -197,5 +202,6 @@ export {
 	choose,
 	isBlocked,
 	portalUrl,
-	portalDomains
+	portalDomains,
+	isProbeHome
 };
