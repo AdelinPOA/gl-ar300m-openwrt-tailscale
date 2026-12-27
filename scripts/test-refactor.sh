@@ -387,6 +387,30 @@ for bs in scripts/bench-test.sh scripts/test-rootfs.sh scripts/make-release.sh s
   fi
 done
 
+# 5b. make-release.sh refuses an image that leaves less than 3 MiB for settings, before it touches firmware/
+run_release_tests() {
+  local dir="$UCTEST_DIR/release" img size gate
+  gate="$(sed -n 's/.*test "$SZ" -le \([0-9]*\)$/\1/p' .github/workflows/release.yml)"
+  mkdir -p "$dir/scripts" "$dir/firmware" "$dir/out/firmware" "$dir/out/openwrt-work-nor-v1.2.3/openwrt/build_dir/target/root-ath79/etc"
+  cp scripts/make-release.sh "$dir/scripts/"
+  printf '#!/bin/sh\n: > "$1.sig"\n' > "$dir/scripts/sign-latest.sh"
+  chmod +x "$dir/scripts/sign-latest.sh"
+  echo 9.9.9 | tee "$dir/VERSION" > "$dir/out/openwrt-work-nor-v1.2.3/openwrt/build_dir/target/root-ath79/etc/poa-version"
+  img="$dir/out/firmware/openwrt-ath79-nand-glinet_gl-ar300m-nor"
+  : > "$img.manifest"
+  for size in $((gate + 1)) "$gate"; do
+    truncate -s "$size" "$img-squashfs-sysupgrade.bin"
+    if "$dir/scripts/make-release.sh" "Note" > "$dir/log" 2>&1; then echo "$size accepted"; else echo "$size refused"; fi
+    ls "$dir/firmware" | wc -l
+  done > "$dir/result"
+  if [ "$gate" = 12976128 ] && [ "$(xargs < "$dir/result")" = "$((gate + 1)) refused 0 $gate accepted 5" ]; then
+    pass "make-release.sh keeps 3 MiB free for settings, like the cloud build"
+  else
+    fail "make-release.sh size gate (gate '$gate'): $(xargs < "$dir/result"); $(cat "$dir/log")"
+  fi
+  return "$FAIL"
+}
+
 # 6. BusyBox ash syntax + mocked functional security/regression tests in Alpine container
 SH_FILES=(
   files/etc/init.d/tailscale
@@ -1983,6 +2007,7 @@ start_section() {
   SECTION_PIDS="$SECTION_PIDS $!:$1"
 }
 start_section run_ash_tests
+start_section run_release_tests
 start_section run_bench_tests
 start_section run_rootfs_tests
 start_section run_ucode_tests

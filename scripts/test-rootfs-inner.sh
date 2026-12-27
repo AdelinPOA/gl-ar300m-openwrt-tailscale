@@ -309,3 +309,68 @@ for t in 'krones_line' '10.50.10.1' '10.50.10.240' 'login.hotel.example:8080' '"
 	grep -qF -- "$t" /tmp/report.txt || die "support report lost <$t>"
 done
 echo "[PASS] support report hides line names, customers, keys and sign-in addresses, and stays readable"
+
+# --- Installing an update: a failed download must not block the next try ---
+printf 'MemAvailable: 60000 kB\n' > /tmp/meminfo
+publish 9.9.9
+rm -f "$POA_UPDATE_FILE"
+cat > /tmp/install.uc <<'S'
+import { readfile, writefile, access } from 'fs';
+import * as uloop from 'uloop';
+uloop.init();
+const p = loadfile('/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys', { raw_mode: true })()['luci.poaui-sys'];
+const IMAGE = '/tmp/poa-update.bin';
+let fails = '';
+// Running a command redirects stderr, so the answers go into a file
+function ok(c, m) { if (!c) fails += `${m}\n`; }
+function memory(kb) { writefile('/tmp/meminfo', `MemAvailable: ${kb} kB\n`); }
+
+const c = p.update_check.call({ args: {} });
+ok(c.rc == 0 && c.newer, `update_check: ${c}`);
+ok(json(readfile(getenv('POA_UPDATE_FILE')) || '{}').latest?.version == '9.9.9', 'a check by hand is not remembered for the notice on the first page');
+
+function install() {
+	const r = p.update_install.call({ args: { version: '9.9.9' } });
+	for (let i = 0; i < 50 && r.job_id; i++) {
+		uloop.run(100);
+		const st = p.job_status.call({ args: { job_id: r.job_id } });
+		if (st.status != 'running') return st.result;
+	}
+	return r;
+}
+ok(index(install().output, 'The download failed') == 0, 'wrong answer after a failed download');
+ok(!access(IMAGE), 'half a download stays in memory');
+
+// Left over from an earlier try: it counts as used memory until it is deleted
+writefile(IMAGE, 'old');
+memory(1000);
+ok(index(install().output, 'Not enough free memory') == 0, 'no memory check');
+ok(!access(IMAGE), 'the memory check ran before the old download was deleted');
+
+// Pressed twice: the second call must not delete what the first one is downloading
+memory(60000);
+writefile('/tmp/slow', '1');
+const first = p.update_install.call({ args: { version: '9.9.9' } });
+for (let i = 0; i < 30 && !access(IMAGE); i++) uloop.run(100);
+ok(access(IMAGE), 'test is blind: no download in progress');
+memory(1000);
+const second = p.update_install.call({ args: { version: '9.9.9' } });
+ok(access(IMAGE) && second.job_id == first.job_id, 'a second call disturbs the running download');
+writefile('/tmp/result', fails || 'ok');
+S
+cat > /tmp/stub/uclient-fetch <<'S'
+#!/bin/sh
+while [ $# -gt 1 ]; do [ "$1" = -O ] && out="$2"; shift; done
+case "$1" in
+*.bin)
+	echo half > "$out"
+	[ ! -e /tmp/slow ] || sleep 3
+	exit 4 ;;
+esac
+cp "/tmp/site/${1##*/}" "$out" 2>/dev/null || exit 8
+S
+uci set fieldmode.global.mode=travel && uci commit fieldmode
+rm -f /tmp/result
+POA_MEMINFO=/tmp/meminfo ucode /tmp/install.uc 2>/tmp/err
+[ "$(cat /tmp/result)" = ok ] || die "update by hand: $(cat /tmp/result /tmp/err)"
+echo "[PASS] a failed update leaves nothing in memory; a check by hand updates the notice"
