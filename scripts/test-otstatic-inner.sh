@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs inside the OpenWrt rootfs containers started by test-otstatic.sh.
-# Usage: test-otstatic-inner.sh ot|bridge
+# Usage: test-otstatic-inner.sh ot|l2|lan|lan-many|profinet-TAGS
 die() { echo "FAIL: $1"; ip -4 addr show; ip rule; exit 1; }
 
 if [ "$1" = ot ]; then
@@ -98,13 +98,7 @@ echo "[PASS] otstatic checks again on replug, and OT traffic is unreachable mean
 exit 0
 fi
 
-for n in 1 2; do
-	nft -f /repo/files/usr/share/poa/l2-guard.nft || die "l2-guard.nft load $n failed"
-done
-nft list table bridge poa_l2 | grep -q 'iifname != "eth1" accept' || die "l2-guard rules missing"
-echo "[PASS] L2 bridge filter loads and reloads"
-
-# --- L2 forward filter and LAN port guard on a real bridge ---
+# --- L2 filter and LAN port guard on a real bridge ---
 in_ns() { n="$1"; shift; eval "/helpers/bin/busybox nsenter -t \$pid_$n -n \"\$@\""; }
 mkport() { # $1 port name; its far end lives in its own network namespace
 	ip link add "$1" type veth
@@ -132,6 +126,13 @@ reach() {
 	for _ in 1 2 3 4 5; do from "$1" "$2" && return 0; done
 	return 1
 }
+
+if [ "$1" = l2 ]; then
+for n in 1 2; do
+	nft -f /repo/files/usr/share/poa/l2-guard.nft || die "l2-guard.nft load $n failed"
+done
+nft list table bridge poa_l2 | grep -q 'iifname != "eth1" accept' || die "l2-guard rules missing"
+echo "[PASS] L2 bridge filter loads and reloads"
 
 from eth0 10.9.0.20 && die "line reachable although no laptop was chosen"
 nft add element bridge poa_l2 l2_client "{ 02:00:00:00:00:10 }"
@@ -174,6 +175,9 @@ for what in dhcp4 dhcp6 ra; do
 done
 echo "[PASS] L2: no DHCP or router advertisement of the router reaches the line"
 
+exit 0
+fi
+
 echo 0 > /tmp/lanlink
 POA_LAN_LINK_FILE=/tmp/lanlink POA_LAN_GUARD_NFT=/repo/files/usr/share/poa/lan-guard.nft \
 	POA_LAN_GUARD_LISTEN=4 sh /repo/files/usr/sbin/poa-lan-guard &
@@ -183,6 +187,9 @@ wait_lan() { i=0; while [ "$i" -lt 12 ]; do lan_is "$1" && return 0; sleep 1; i=
 dhcp_drops() { nft list chain bridge poa_lan gate_out | awk '/udp sport/ { for (i = 1; i < NF; i++) if ($i == "packets") print $(i + 1) }'; }
 
 wait_lan down || die "LAN guard did not arm while the port was empty"
+
+case "$1" in
+lan)
 echo x | /helpers/bin/busybox nc -u -w 1 -p 67 10.9.0.10 68 >/dev/null 2>&1
 [ "$(dhcp_drops)" -gt 0 ] || die "DHCP reply left the LAN port before it was checked"
 echo 1 > /tmp/lanlink
@@ -197,6 +204,10 @@ echo 0 > /tmp/lanlink
 wait_lan down || die "unplug not noticed"
 echo 1 > /tmp/lanlink
 wait_lan listening || die "LAN guard does not listen on replug"
+;;
+lan-many)
+echo 1 > /tmp/lanlink
+wait_lan listening || die "LAN guard does not listen on link-up"
 for k in 1 2 3; do
 	in_ns eth0 ip link set p0 address "02:00:00:00:01:0$k"
 	from eth0 10.9.0.1
@@ -204,23 +215,18 @@ done
 wait_lan isolated || die "several devices were not isolated"
 from eth0 10.9.0.1 && die "isolated port still has a connection"
 echo "[PASS] LAN guard: port with several devices is isolated"
-
-echo 0 > /tmp/lanlink
-wait_lan down || die "unplug not noticed"
+;;
+profinet-*)
+tags="${1#profinet-}"
 echo 1 > /tmp/lanlink
 wait_lan open || die "port not opened"
-for t in 0 1; do
-	in_ns eth0 /helpers/tmp/sendpn -tags "$t" p0 fefe || die "cannot send test frame"
-done
+in_ns eth0 /helpers/tmp/sendpn -tags "$tags" p0 fefe || die "cannot send test frame"
 sleep 5
 lan_is open || die "a TIA Portal search was mistaken for a line"
-in_ns eth0 /helpers/tmp/sendpn p0 c000 || die "cannot send test frame"
-wait_lan isolated || die "PROFINET traffic was not isolated"
-echo 0 > /tmp/lanlink
-wait_lan down || die "unplug not noticed"
-echo 1 > /tmp/lanlink
-wait_lan open || die "port not opened"
-in_ns eth0 /helpers/tmp/sendpn -tags 1 p0 c000 || die "cannot send test frame"
-wait_lan isolated || die "PROFINET traffic with a priority tag was not isolated"
-echo "[PASS] LAN guard: PROFINET device traffic isolates the port, tagged or not; a TIA search does not"
+in_ns eth0 /helpers/tmp/sendpn -tags "$tags" p0 c000 || die "cannot send test frame"
+wait_lan isolated || die "PROFINET traffic with $tags priority tags was not isolated"
+echo "[PASS] LAN guard: PROFINET device traffic with $tags priority tags isolates the port, a TIA search does not"
+;;
+*) die "unknown part $1" ;;
+esac
 kill "$GUARD"

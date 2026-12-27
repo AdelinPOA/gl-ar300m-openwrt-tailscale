@@ -17,11 +17,14 @@ run_part() {
     "$ROOTFS_IMAGE" sh /repo/scripts/test-otstatic-inner.sh "$1"
 }
 
-# Two containers at the same time: neither part needs the other
-run_part bridge > "$HELPERS/bridge.log" 2>&1 &
-BRIDGE=$!
+# One container per part, all at the same time: no part needs another one
+PARTS="ot l2 lan lan-many profinet-0 profinet-1"
+PIDS=""
+for part in $PARTS; do
+  run_part "$part" > "$HELPERS/$part.log" 2>&1 &
+  PIDS="$PIDS $!"
+done
 RC=0
-run_part ot || RC=1
-wait "$BRIDGE" || RC=1
-cat "$HELPERS/bridge.log"
+for pid in $PIDS; do wait "$pid" || RC=1; done
+for part in $PARTS; do cat "$HELPERS/$part.log"; done
 exit "$RC"
