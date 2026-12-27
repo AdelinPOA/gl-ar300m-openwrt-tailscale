@@ -1,5 +1,9 @@
 #!/bin/sh
-# Runs inside the OpenWrt rootfs container started by test-otstatic.sh.
+# Runs inside the OpenWrt rootfs containers started by test-otstatic.sh.
+# Usage: test-otstatic-inner.sh ot|bridge
+die() { echo "FAIL: $1"; ip -4 addr show; ip rule; exit 1; }
+
+if [ "$1" = ot ]; then
 mkdir -p /var/lock /var/run /tmp/run /usr/lib/poa
 cp /repo/files/usr/lib/poa/control.sh /usr/lib/poa/
 cp /repo/files/lib/netifd/proto/otstatic.sh /lib/netifd/proto/
@@ -55,7 +59,6 @@ wait_ip() { # $1=1 present, 0 absent; up to 12 s
 	done
 	return 1
 }
-die() { echo "FAIL: $1"; ip -4 addr show eth1; ip rule; exit 1; }
 err_is() { ubus call network.interface.ot status | grep -q "\"code\": \"$1\""; }
 wait_err() { i=0; while [ "$i" -lt 12 ]; do err_is "$1" && return 0; sleep 1; i=$((i + 1)); done; return 1; }
 
@@ -92,6 +95,8 @@ has_ip && die "address claimed after replug despite a conflict"
 echo 0 > /tmp/arc
 wait_ip 1 || die "address not restored after replug"
 echo "[PASS] otstatic checks again on replug, and OT traffic is unreachable meanwhile"
+exit 0
+fi
 
 for n in 1 2; do
 	nft -f /repo/files/usr/share/poa/l2-guard.nft || die "l2-guard.nft load $n failed"
@@ -100,9 +105,6 @@ nft list table bridge poa_l2 | grep -q 'iifname != "eth1" accept' || die "l2-gua
 echo "[PASS] L2 bridge filter loads and reloads"
 
 # --- L2 forward filter and LAN port guard on a real bridge ---
-killall netifd 2>/dev/null
-sleep 1
-ip link del eth1 2>/dev/null
 in_ns() { n="$1"; shift; eval "/helpers/bin/busybox nsenter -t \$pid_$n -n \"\$@\""; }
 mkport() { # $1 port name; its far end lives in its own network namespace
 	ip link add "$1" type veth
@@ -139,7 +141,38 @@ from ap0 10.9.0.20 && die "another client reached the line"
 from eth1 10.9.0.30 && die "line reached another client"
 reach ap0 10.9.0.10 || die "LAN clients cannot reach each other"
 from eth1 10.9.0.1 && die "line reached the router"
+ping -c 3 -W 1 10.9.0.20 >/dev/null 2>&1 || die "the router gets no answer from the line"
 echo "[PASS] L2: only the chosen laptop exchanges traffic with the line"
+
+# Priority-tagged frames (VLAN ID 0) end in the router's IP stack like untagged ones
+br_mac="$(cat /sys/class/net/br-t/address)"
+echos() { # pings that arrived in the IP stack
+	awk '$1 == "Icmp:" { if (!col) { for (i = 1; i <= NF; i++) if ($i == "InEchos") col = i } else print $col }' /proc/net/snmp
+}
+line_echo() { # $1 number of tags
+	was="$(echos)"
+	in_ns eth1 /helpers/tmp/sendpn -tags "$1" p0 ping "$br_mac" 10.9.0.20 10.9.0.1 || die "cannot send test frame"
+	sleep 1
+	[ "$(echos)" -gt "$was" ]
+}
+nft delete table bridge poa_l2
+for t in 1 2; do
+	line_echo "$t" || die "test is blind: without the filter a ping with $t VLAN tags does not arrive"
+done
+nft -f /repo/files/usr/share/poa/l2-guard.nft
+for t in 0 1 2; do
+	line_echo "$t" && die "line reached the router with $t VLAN tags"
+done
+echo "[PASS] L2: VLAN tags do not get the line past the filter"
+
+# A DHCP server that did not stop in time, or an old one still running
+l2_out_drops() { nft list chain bridge poa_l2 output 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "packets") s += $(i + 1) } END { print s + 0 }'; }
+for what in dhcp4 dhcp6 ra; do
+	was="$(l2_out_drops)"
+	/helpers/tmp/sendpn br-t "$what" || die "cannot send test frame"
+	[ "$(l2_out_drops)" -gt "$was" ] || die "$what of the router left through the line port"
+done
+echo "[PASS] L2: no DHCP or router advertisement of the router reaches the line"
 
 echo 0 > /tmp/lanlink
 POA_LAN_LINK_FILE=/tmp/lanlink POA_LAN_GUARD_NFT=/repo/files/usr/share/poa/lan-guard.nft \
@@ -176,10 +209,18 @@ echo 0 > /tmp/lanlink
 wait_lan down || die "unplug not noticed"
 echo 1 > /tmp/lanlink
 wait_lan open || die "port not opened"
-in_ns eth0 /helpers/tmp/sendpn p0 fefe || die "cannot send test frame"
+for t in 0 1; do
+	in_ns eth0 /helpers/tmp/sendpn -tags "$t" p0 fefe || die "cannot send test frame"
+done
 sleep 5
 lan_is open || die "a TIA Portal search was mistaken for a line"
 in_ns eth0 /helpers/tmp/sendpn p0 c000 || die "cannot send test frame"
 wait_lan isolated || die "PROFINET traffic was not isolated"
-echo "[PASS] LAN guard: PROFINET device traffic isolates the port, a TIA search does not"
+echo 0 > /tmp/lanlink
+wait_lan down || die "unplug not noticed"
+echo 1 > /tmp/lanlink
+wait_lan open || die "port not opened"
+in_ns eth0 /helpers/tmp/sendpn -tags 1 p0 c000 || die "cannot send test frame"
+wait_lan isolated || die "PROFINET traffic with a priority tag was not isolated"
+echo "[PASS] LAN guard: PROFINET device traffic isolates the port, tagged or not; a TIA search does not"
 kill "$GUARD"

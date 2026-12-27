@@ -26,8 +26,9 @@ table bridge poa_lan {
 		iifname != "eth0" accept
 		add @seen { ether saddr }
 		# DCP identify/set (0xfefd, 0xfefe) is what TIA Portal itself sends; anything
-		# else on 0x8892 comes from a PROFINET device or controller.
-		ether type 0x8892 @ll,112,16 != { 0xfefd, 0xfefe } add @profinet { ether saddr }
+		# else on 0x8892 comes from a PROFINET device or controller. They often send a
+		# priority tag (VLAN ID 0): "meta protocol" and @nh look behind it.
+		meta protocol 0x8892 @nh,0,16 != { 0xfefd, 0xfefe } add @profinet { ether saddr }
 		jump gate_in
 	}
 	chain forward {

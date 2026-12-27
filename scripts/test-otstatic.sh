@@ -12,5 +12,16 @@ trap 'rm -rf "$HELPERS"' EXIT
 docker run --rm --network none -v "$REPO_ROOT/scripts/testdata:/src:ro" "$HELPER_IMAGE" \
   sh -c 'CGO_ENABLED=0 go build -o /tmp/sendpn /src/sendpn.go && tar -C / -cf - bin/busybox tmp/sendpn' | tar -C "$HELPERS" -xf -
 
-timeout 150 docker run --rm --privileged --network none -v "$REPO_ROOT:/repo:ro" -v "$HELPERS:/helpers:ro" \
-  "$ROOTFS_IMAGE" sh /repo/scripts/test-otstatic-inner.sh
+run_part() {
+  timeout 150 docker run --rm --privileged --network none -v "$REPO_ROOT:/repo:ro" -v "$HELPERS:/helpers:ro" \
+    "$ROOTFS_IMAGE" sh /repo/scripts/test-otstatic-inner.sh "$1"
+}
+
+# Two containers at the same time: neither part needs the other
+run_part bridge > "$HELPERS/bridge.log" 2>&1 &
+BRIDGE=$!
+RC=0
+run_part ot || RC=1
+wait "$BRIDGE" || RC=1
+cat "$HELPERS/bridge.log"
+exit "$RC"
