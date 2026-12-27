@@ -2946,12 +2946,7 @@ $('logs-auto-btn').onclick = () => {
 };
 $('logs-dl-btn').onclick = () => {
   if (!LAST_LOGS_RAW) return toast('Load logs first', 'warn');
-  const blob = new Blob([LAST_LOGS_RAW], { type: 'text/plain' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'poa-wrt-system.log';
-  a.click();
-  URL.revokeObjectURL(a.href);
+  saveFile('poa-wrt-system.log', LAST_LOGS_RAW, 'text/plain');
 };
 
 $('sys-reboot-btn').onclick = async () => {

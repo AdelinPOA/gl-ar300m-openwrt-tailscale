@@ -383,6 +383,30 @@ else
   fail "Classic Tailscale page shows wrong checkboxes"
 fi
 
+# 3d. The log download: the browser reads the file after the click, so its address must still be valid then
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const app = fs.readFileSync('poa-command-center/www/poa/app.js', 'utf8').match(/^\$\('logs-dl-btn'\)\.onclick = [\s\S]*?^\};/m)[0];
+const save = fs.readFileSync('poa-command-center/www/poa/home.js', 'utf8').match(/^function saveFile[\s\S]*?^\}/m)[0];
+const btn = {}, link = { click() { this.clicked = true; } }, valid = new Set();
+const URL = { createObjectURL(b) { valid.add('blob:1'); URL.blob = b; return 'blob:1'; }, revokeObjectURL(u) { valid.delete(u); } };
+const later = [];
+new Function('$', 'document', 'URL', 'LAST_LOGS_RAW', 'toast', 'setTimeout', save + '\n' + app)(
+  () => btn, { createElement: () => link }, URL, 'line 1\nline 2\n', () => {}, (f) => later.push(f));
+btn.onclick();
+assert(link.clicked && link.download === 'poa-wrt-system.log', 'no download started');
+assert(valid.has(link.href), 'the address is taken back before the browser could read the file');
+later.forEach((f) => f());
+assert.strictEqual(valid.size, 0, 'the file stays in memory');
+URL.blob.text().then((t) => assert.strictEqual(t, 'line 1\nline 2\n'));
+NODE
+then
+  pass "Log download keeps the file until the browser has read it"
+else
+  fail "Log download is broken"
+fi
+
 # 4. JSON validation
 while IFS= read -r jf; do
   if jq empty "$jf" >/dev/null 2>&1; then
