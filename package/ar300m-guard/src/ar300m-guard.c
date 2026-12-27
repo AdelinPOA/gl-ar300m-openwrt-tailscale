@@ -1388,8 +1388,9 @@ static int64_t g_last_mem_warn = 0;
 
 static void start_probe(void);
 static void dispatch_btn_if_ready(void);
-static void dispatch_detect(enum detect_req want);
+static void dispatch_detect(enum detect_req want, bool wait);
 static void dispatch_pending_detect(void);
+static void suggest_pending_detect(void);
 static void run_watchdog_and_led(void);
 
 static int64_t blob_get_i64_def(struct blob_attr *attr, int64_t def) {
@@ -1673,10 +1674,18 @@ static void on_detect_proc_exit(struct uloop_process *p, int ret) {
 static void dispatch_pending_detect(void) {
     enum detect_req want = g_detect_pending;
     g_detect_pending = DETECT_NONE;
-    if (want != DETECT_NONE) dispatch_detect(want);
+    /* field-mode.sh reports the end of a switch while it still holds the lock */
+    if (want != DETECT_NONE) dispatch_detect(want, true);
 }
 
-static void dispatch_detect(enum detect_req want) {
+/* After a switch that failed: look again, but leave the next switch to a person */
+static void suggest_pending_detect(void) {
+    if (g_detect_pending == DETECT_NONE) return;
+    g_detect_pending = DETECT_SUGGEST;
+    if (!g_btn_proc_running) dispatch_pending_detect();
+}
+
+static void dispatch_detect(enum detect_req want, bool wait) {
     if (read_smart_policy_off()) return;
     if (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running) {
         if (want > g_detect_pending) g_detect_pending = want;
@@ -1684,15 +1693,13 @@ static void dispatch_detect(enum detect_req want) {
     }
     const char *flag_arg = (want == DETECT_APPLY) ? "--apply" : (want == DETECT_SUGGEST) ? "--suggest" : NULL;
     const char *bin = cfg_path("POA_SMARTMODE_BIN", DEFAULT_SMARTMODE_BIN);
-    char *argv[4];
-    argv[0] = (char *)bin;
-    argv[1] = (char *)"detect";
-    if (flag_arg) {
-        argv[2] = (char *)flag_arg;
-        argv[3] = NULL;
-    } else {
-        argv[2] = NULL;
-    }
+    char *argv[5];
+    int n = 0;
+    argv[n++] = (char *)bin;
+    argv[n++] = (char *)"detect";
+    if (flag_arg) argv[n++] = (char *)flag_arg;
+    if (wait) argv[n++] = (char *)"--wait";
+    argv[n] = NULL;
     pid_t pid = spawn_cmd(bin, argv, NULL, NULL);
     if (pid > 0) {
         g_detect_proc.pid = pid;
@@ -1796,6 +1803,7 @@ static void run_watchdog_and_led(void) {
                 sync_led(now);
                 persist_state();
                 emit_state_changed("watchdog_recover");
+                suggest_pending_detect();
             }
             close(cfd);
         }
@@ -2021,6 +2029,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         (void)sync_split_dns(false);
         persist_state();
         emit_state_changed("transition_abort");
+        suggest_pending_detect();
     } else {
         blob_buf_init(&g_bb, 0);
         blobmsg_add_u32(&g_bb, "rc", 1);
@@ -2190,7 +2199,7 @@ static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *o
     }
 
     bool busy = (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running);
-    dispatch_detect(want);
+    dispatch_detect(want, false);
 
     blob_buf_init(&g_bb, 0);
     blobmsg_add_u32(&g_bb, "rc", 0);

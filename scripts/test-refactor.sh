@@ -148,6 +148,21 @@ else
   fail "ar300m-guard.c failed AR300M_USE_UBUS=1 stub compile-check"
 fi
 
+# Detections asked for during a mode switch: run the real handlers with a fake smart-mode.sh
+GT="$STUB_DIR/guard-test"
+mkdir -p "$GT/leds"
+printf '#!/bin/sh\nprintf "%%s;" "$*" >> "$POA_TEST_LOG"\n' > "$GT/smart-mode.sh"
+chmod +x "$GT/smart-mode.sh"
+if gcc -O2 -Wall -Wextra -Werror -DAR300M_USE_UBUS=1 -I"$STUB_DIR" scripts/testdata/test-guard-detect.c -o "$GT/run" &&
+  env POA_TEST_LOG="$GT/log" POA_SMARTMODE_BIN="$GT/smart-mode.sh" POA_FIELDMODE_BIN=/bin/false POA_DNSMASQ_INIT=/bin/true \
+    POA_CONTROL_LOCK="$GT/control.lock" POA_STATE_LOCK="$GT/state.lock" POA_STATE_FILE="$GT/state.json" POA_LED_BASE="$GT/leds/x" \
+    POA_CARRIER_FILE="$GT/none" POA_ROUTE_FILE="$GT/none" POA_FIELDMODE_CFG="$GT/none" POA_POAUI_CFG="$GT/none" \
+    POA_TS_STOP_FLAG="$GT/none" POA_SPLIT_DNS_FILE="$GT/split" POA_DNSMASQ_PID_DIR="$GT" "$GT/run"; then
+  pass "Guard: a detection asked for during a switch waits for the lock; after a failed switch it only suggests"
+else
+  fail "Guard loses or mishandles detections asked for during a switch"
+fi
+
 # 1c. When OpenWrt MIPS toolchain + staging_dir exist locally, cross-compile & link against real libubus + libubox
 MIPS_CC="$(find out/openwrt-work-nor/openwrt/staging_dir/toolchain-mips_24kc_gcc-*/bin -maxdepth 1 -name 'mips-openwrt-linux-musl-gcc' 2>/dev/null | head -n 1 || true)"
 MIPS_INC="out/openwrt-work-nor/openwrt/staging_dir/target-mips_24kc_musl/usr/include"
