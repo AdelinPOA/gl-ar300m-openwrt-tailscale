@@ -71,6 +71,7 @@ const methods = {
 		args: { async: false },
 		call: function(req) {
 			const guard = rpc.readGuardState().state || {};
+			const names = report.privateNames(cursor(), guard);
 			return jobs.run(req, 'support_report', function() {
 				const run = (argv) => rpc.execTaskCmd(argv, 5000, null).out || '';
 				const tail = (text, n) => {
@@ -81,7 +82,7 @@ const methods = {
 				const parts = [
 					`POA-WRT ${update.current()} on ${rpc.rf('/tmp/sysinfo/model', '?')}\n${rpc.rf('/proc/version', '')}`,
 					`== State ==\n${report.redactLog(sprintf('%.J', guard))}`,
-					`== Uplink ==\n${rpc.rf('/tmp/run/poa-uplink.json', 'none')}`,
+					`== Uplink ==\n${report.redactUplink(rpc.rf('/tmp/run/poa-uplink.json', 'none'))}`,
 					`== Unexpected starts (power pulled, crash or reset; ? = time unknown) ==\n${starts}`
 				];
 				for (let c in [
@@ -92,7 +93,7 @@ const methods = {
 					push(parts, `== uci ${pkg} ==\n${report.redactUci(run([ 'uci', 'show', pkg ]))}`);
 				push(parts, `== Kernel log ==\n${report.redactLog(tail(run([ 'dmesg' ]), 80))}`);
 				push(parts, `== System log ==\n${report.redactLog(tail(run([ 'logread' ]), 300))}`);
-				return { rc: 0, text: join('\n\n', parts) + '\n' };
+				return { rc: 0, text: report.hideNames(join('\n\n', parts) + '\n', names) };
 			}, {
 				asyncOnly: rpc.asBool(req.args?.async, false),
 				waitMs: 15000,

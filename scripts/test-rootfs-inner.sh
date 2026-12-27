@@ -261,3 +261,51 @@ POA_SMART_WAN_WAIT=1 smart travel
 [ "$(wc -l < /tmp/sm/asked)" -eq 2 ] || die "asked $(wc -l < /tmp/sm/asked) times in 1 s, wanted 2"
 grep -q "^apply krones_line 10.50.10.240 " /tmp/sm/switched || die "no line found without DHCP: $(cat /tmp/sm/state.json)"
 echo "[PASS] smart mode: Travel waits for the WAN port's own address"
+
+# --- Support report: no names, keys or sign-in tokens ----------------------
+LONG="A line name with exactly 64 letters, the most a profile can hold"
+[ ${#LONG} -eq 64 ] || die "test name has ${#LONG} letters"
+cat > /etc/config/fieldmode <<S
+config global 'global'
+	option mode 'krones_line'
+config profile 'p1'
+	option name 'Filler "K2" East'
+	option mode 'krones_line'
+	option customer 'O'\\''Brien Brewery'
+	option location 'Köln'
+	option plant_nr 'C123456'
+	option ot_ip '10.50.10.240'
+config profile 'p2'
+	option name '$LONG'
+	option customer 'GE'
+	option location 'x'
+	option plant_nr '10'
+S
+cat > /etc/config/wireless <<'S'
+config wifi-iface 'rep_sta'
+	option ssid 'o'\''brien brewery guest'
+	option key 'wifi-secret'
+S
+printf '%s\n' '{"mode":"krones_line","last_error":"","smart":{"matched_profile":"Renamed Line","evidence":"Krones Line responded (10.50.10.1, Profile: Filler \"K2\" East)","action_taken":"Suggested Krones Line (Renamed Line)","history":[{"ts":1,"action":"Select profile Filler \"K2\" East manually","evidence":"DHCP on eth1 is inside saved line '"$LONG"': plant network"}]}}' > /tmp/sm/state.json
+mkdir -p /tmp/run
+echo '{"phase":"ok","ssid":"Hotel","reason":"","portal_url":"http://login.hotel.example:8080/room/4711?mac=00-11-22-33-44-55&token=abc#s"}' > /tmp/run/poa-uplink.json
+cat > /tmp/stub/logread <<'S'
+#!/bin/sh
+echo 'user.notice poa-smart: Krones Line responded (Profile: Filler "K2" East) - auto-switching to Krones Line (Renamed Line)'
+echo "user.notice test: visit to O'Brien Brewery in Köln, plant C123456, by GE; GENERAL and TABLE stay"
+echo 'user.notice test: GET http://portal.example/login?user=me&pw=1 done'
+S
+chmod +x /tmp/stub/logread
+cat > /tmp/report.uc <<'S'
+import { writefile } from 'fs';
+const p = loadfile('/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys', { raw_mode: true })()['luci.poaui-sys'];
+writefile('/tmp/report.txt', p.support_report.call({ args: {} }).text);
+S
+ucode /tmp/report.uc 2>/tmp/err || die "support report: $(cat /tmp/err)"
+for t in 'K2' 'Brien' 'Köln' '123456' 'A line name' 'Renamed' 'by GE' 'wifi-secret' '4711' '00-11-22' 'token=' 'user=me'; do
+	! grep -qiF -- "$t" /tmp/report.txt || die "support report shows <$t>: $(grep -iF -- "$t" /tmp/report.txt | head -n 3)"
+done
+for t in 'krones_line' '10.50.10.1' '10.50.10.240' 'login.hotel.example:8080' '"phase"' 'GENERAL and TABLE stay' 'http://portal.example/login' "ot_ip='10.50.10.240'"; do
+	grep -qF -- "$t" /tmp/report.txt || die "support report lost <$t>"
+done
+echo "[PASS] support report hides line names, customers, keys and sign-in addresses, and stays readable"
