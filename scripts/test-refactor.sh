@@ -601,6 +601,7 @@ exit 0
 EOF
   chmod +x /tmp/mockbin/udhcpc
   export PATH="/tmp/mockbin:/usr/sbin:$PATH"
+  export POA_SMART_WAN_WAIT=0 # no netifd here; test-rootfs-inner.sh covers the waiting
   cp /repo/luci-app-fieldmode/usr/sbin/field-mode.sh /usr/sbin/field-mode.sh
   chmod +x /usr/sbin/field-mode.sh
   cp /repo/poa-command-center/usr/sbin/smart-mode.sh /usr/sbin/smart-mode.sh
@@ -745,7 +746,7 @@ EOF
   grep -q "Kept manual mode" /tmp/run/poa-state.json || { echo "FAIL: missing kept-manual advisory on unplug: $(cat /tmp/run/poa-state.json)"; exit 1; }
   printf "1\n" > /tmp/mockdb/carrier
   printf "{\"ip\":\"10.20.30.40\",\"subnet\":\"255.255.255.0\",\"router\":\"10.20.30.1\",\"dns\":\"1.1.1.1\"}\n" > /tmp/mockdb/dhcp_offer
-  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect --manual >/dev/null 2>&1
   rm -f /tmp/mockdb/dhcp_offer
   [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: manual_override violated on DHCP offer"; exit 1; }
   grep -q "Kept manual mode" /tmp/run/poa-state.json || { echo "FAIL: missing kept-manual advisory on DHCP: $(cat /tmp/run/poa-state.json)"; exit 1; }
@@ -1051,13 +1052,11 @@ EOF
   printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_line1_ot_netmask
   printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_line1_ot_gateway
   printf "{\"ip\":\"10.50.10.77\",\"subnet\":\"255.255.255.0\",\"router\":\"10.50.10.1\",\"dns\":\"\"}\n" > /tmp/mockdb/dhcp_offer
-  for m in krones_machine travel; do
-    printf "%s" "$m" > /tmp/mockdb/uci/fieldmode_global_mode
-    printf "{\"schema_version\":1,\"mode\":\"%s\",\"manual_override\":false}\n" "$m" > /tmp/run/poa-state.json
-    /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
-    [ "$(uci get fieldmode.global.mode)" = "$m" ] || { echo "FAIL: plant DHCP switched $m to $(uci get fieldmode.global.mode)"; exit 1; }
-    grep -q "inside saved line Line 1" /tmp/run/poa-state.json || { echo "FAIL: no plant DHCP advice: $(cat /tmp/run/poa-state.json)"; exit 1; }
-  done
+  printf "krones_machine" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "{\"schema_version\":1,\"mode\":\"krones_machine\",\"manual_override\":false}\n" > /tmp/run/poa-state.json
+  /usr/sbin/smart-mode.sh detect --manual >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: plant DHCP switched to $(uci get fieldmode.global.mode)"; exit 1; }
+  grep -q "inside saved line Line 1" /tmp/run/poa-state.json || { echo "FAIL: no plant DHCP advice: $(cat /tmp/run/poa-state.json)"; exit 1; }
   rm -f /tmp/mockdb/dhcp_offer /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
   unset POA_CARRIER_FILE
   echo "[PASS] DHCP inside a saved line never switches modes automatically"
@@ -1708,6 +1707,7 @@ assert(otNoCable.prefix == '192.168.0' && otNoCable.carrier === 0 && length(otNo
 
 const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
 assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
+assert(index(readfile('/tmp/ucmock/calls.log'), 'SM:detect --suggest --wait --manual\n') >= 0, 'smart_detect does not say that a person asked');
 assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
 
 // 6. luci.poaui tests (including zero-secret WireGuard dump parser & Split-DNS RPC)

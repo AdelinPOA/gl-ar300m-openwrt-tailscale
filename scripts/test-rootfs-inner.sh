@@ -168,3 +168,96 @@ for action in boot start shutdown; do sh /etc/rc.common /repo/files/etc/init.d/p
 stop="$(sed -n 's/^STOP=//p' /repo/files/etc/init.d/poa-restarts)"
 [ "$stop" -lt "$(sed -n 's/^STOP=//p' /etc/init.d/umount)" ] || die "the mark is written after the flash is unmounted"
 echo "[PASS] only restarts without a shutdown are recorded, with their time"
+
+# --- Smart mode: when it may ask for a DHCP server -------------------------
+mkdir -p /usr/lib/poa /tmp/sm
+cp /repo/files/usr/lib/poa/control.sh /usr/lib/poa/
+SM=/repo/poa-command-center/usr/sbin/smart-mode.sh
+for t in ip logger; do printf '#!/bin/sh\nexit 0\n' > "/tmp/stub/$t"; done
+cat > /tmp/stub/udhcpc <<'S'
+#!/bin/sh
+echo "$*" >> /tmp/sm/udhcpc
+[ ! -f /tmp/sm/offer ] || cp /tmp/sm/offer "$POA_SMART_DHCP_OUT"
+S
+cat > /tmp/stub/arping <<'S'
+#!/bin/sh
+for a in "$@"; do ip="$a"; done
+echo "$ip" >> /tmp/sm/arping
+! grep -qx "$ip" /tmp/sm/alive 2>/dev/null
+S
+# netifd: wan has no address for the first /tmp/sm/late questions, then the one in /tmp/sm/wan
+cat > /tmp/stub/ubus <<'S'
+#!/bin/sh
+case "$*" in *network.interface.wan*) ;; *) exit 4 ;; esac
+echo x >> /tmp/sm/asked
+if [ -f /tmp/sm/wan ] && [ "$(wc -l < /tmp/sm/asked)" -gt "$(cat /tmp/sm/late 2>/dev/null || echo 0)" ]; then
+	printf '{ "up": true, "ipv4-address": [ { "address": "%s", "mask": 24 } ] }\n' "$(cat /tmp/sm/wan)"
+else
+	echo '{ "up": false, "pending": true }'
+fi
+S
+cat > /tmp/stub/field-mode.sh <<'S'
+#!/bin/sh
+echo "$*" >> /tmp/sm/switched
+S
+chmod +x /tmp/stub/*
+export POA_FIELDMODE_BIN=/tmp/stub/field-mode.sh POA_CARRIER_FILE=/tmp/sm/carrier POA_STATE_FILE=/tmp/sm/state.json
+cat > /etc/config/fieldmode <<'S'
+config global 'global'
+	option mode 'travel'
+config profile 'line1'
+	option name 'Line 1'
+	option mode 'krones_line'
+	option ot_ip '10.50.10.240'
+	option ot_netmask '255.255.255.0'
+	option ot_gateway '10.50.10.1'
+S
+cat > /etc/config/poaui <<'S'
+config smart 'smart'
+	option policy 'auto'
+S
+smart() { # MODE [ARGUMENTS]; keeps offer, wan, late, alive as they are
+	rm -f /tmp/sm/udhcpc /tmp/sm/arping /tmp/sm/asked /tmp/sm/switched /tmp/sm/state.json
+	uci set fieldmode.global.mode="$1" && uci commit fieldmode
+	shift
+	sh $SM detect "$@" >/dev/null 2>/tmp/err || die "smart-mode.sh failed: $(cat /tmp/err)"
+}
+seen() { jsonfilter -i /tmp/sm/state.json -e "@.smart.$1"; }
+echo 1 > /tmp/sm/carrier
+echo '{"ip":"10.20.30.40","subnet":"255.255.255.0","router":"10.20.30.1","dns":""}' > /tmp/sm/offer
+
+for m in krones_machine krones_line; do
+	for flag in "" --suggest --wait; do
+		# shellcheck disable=SC2086 # no flag at all is one of the cases
+		smart $m $flag
+		[ ! -e /tmp/sm/udhcpc ] || die "asked for a DHCP server on the line by itself ($m $flag)"
+		[ -s /tmp/sm/arping ] || die "saved lines were not looked for ($m $flag)"
+		case "$(seen evidence)" in *"No DHCP"*|*"no DHCP"*) die "claims that there is no DHCP server without asking ($m $flag)" ;; esac
+	done
+	smart $m --suggest --manual
+	grep -q -- "-R" /tmp/sm/udhcpc || die "no DHCP check although a person asked ($m)"
+	[ "$(seen detected_type)" = wan_dhcp ] || die "DHCP server not reported ($m): $(cat /tmp/sm/state.json)"
+done
+echo 0 > /tmp/sm/carrier
+smart krones_line
+[ "$(cat /tmp/sm/switched)" = switch_travel ] || die "no return to Travel after the cable was unplugged"
+echo 1 > /tmp/sm/carrier
+echo "[PASS] smart mode: no DHCP request on a line unless a person asks; unplugging still returns to Travel"
+
+# Travel: netifd already asks for an address, a second client would only disturb it
+echo 10.20.30.40 > /tmp/sm/wan
+echo 2 > /tmp/sm/late
+smart travel
+[ ! -e /tmp/sm/udhcpc ] || die "started a second DHCP client in Travel"
+[ "$(seen detected_type)" = wan_dhcp ] && [ ! -e /tmp/sm/arping ] || die "did not wait for the address of the WAN port: $(cat /tmp/sm/state.json)"
+smart travel --suggest --manual
+[ ! -e /tmp/sm/udhcpc ] || die "started a second DHCP client in Travel on request"
+echo 10.50.10.77 > /tmp/sm/wan
+smart travel
+grep -q "inside saved line Line 1" /tmp/sm/state.json && [ ! -e /tmp/sm/switched ] || die "DHCP of a saved line: $(cat /tmp/sm/state.json)"
+rm /tmp/sm/wan
+echo 10.50.10.1 > /tmp/sm/alive
+POA_SMART_WAN_WAIT=1 smart travel
+[ "$(wc -l < /tmp/sm/asked)" -eq 2 ] || die "asked $(wc -l < /tmp/sm/asked) times in 1 s, wanted 2"
+grep -q "^apply krones_line 10.50.10.240 " /tmp/sm/switched || die "no line found without DHCP: $(cat /tmp/sm/state.json)"
+echo "[PASS] smart mode: Travel waits for the WAN port's own address"
