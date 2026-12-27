@@ -13,7 +13,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
   network as soon as one is in range. Wrong passwords are noticed at once.
 - **First setup from a phone**: a setup Wi-Fi and one form. Each router gets its own name; there are no personal defaults.
 - **Plain status** on the first page, with the next step as a button, including hotel sign-in pages.
-- **Updates** from the browser, **backup**, and a **support report** without passwords.
+- **Updates** from the browser, **backup**, and a **support report** without passwords or customer names.
 - **Share line profiles** with colleagues as a file.
 - **Split-DNS** for up to 6 domains of your own; the tailnet name is filled in by itself.
 

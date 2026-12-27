@@ -88,7 +88,7 @@
 - [x] `[P1]` Replace `curl` with `ucode-mod-socket` (~15 KiB) and remove `curl`, `libcurl4`, and `libnghttp2-14` (**~310 KiB net**); keep `zlib` (`apk-mbedtls`) and **explicitly add `CONFIG_PACKAGE_ca-bundle=y`** (required by `ts_omit_bakedroots`).
 - [x] `[P1]` Resolve untracked Argon theme: drop `luci-theme-argon` (**271 KiB** saved; keep `luci-theme-bootstrap` + POA UI) and align `99-ar300m-ultimate`.
 - [x] `[P1]` Remove disabled `travelmate` + `luci-app-travelmate` (**31 KiB**). `luci-proto-ppp` (2 KiB) stays in the image: `luci-ssl` needs `luci-light`, which needs it.
-- [ ] `[P2]` Decide optional Tier 2/3 cuts: USB stack (**100 KiB**), IPv6 userland (**72 KiB**), `ts_omit_iptables` / `ts_omit_portmapper` (~**50–150 KiB**), `ts_omit_ssh` (~**300–450 KiB**). *(Kept intact for zero feature loss; opt in later if needed.)*
+- [ ] `[P2]` Decide optional Tier 2/3 cuts: USB stack (**100 KiB**), IPv6 userland (**72 KiB**), `ts_omit_portmapper`, `ts_omit_ssh` (~**300–450 KiB**). *(Kept intact for zero feature loss; opt in later if needed.)*
 - [x] `[P1]` Pin `golang` tag/digest and fix `${VERSION}` quoting in `scripts/build-tailscale-slim.sh`; add reproducible `scripts/build-firmware.sh` orchestrator using `docker/Dockerfile`.
 - [x] `[P2]` Tune `files/etc/sysctl.d/99-tailscale.conf` socket/conntrack limits for 128 MiB RAM, replace hardcoded `firewall.@zone[1]` in `99-ar300m-ultimate`, disable `flow_offloading` (`0`) for `fq_codel`/Tailscale, and set `uhttpd` `max_requests=6` + `redirect_https=1`.
 
@@ -220,6 +220,9 @@ Design: [v4.1](docs/superpowers/specs/2026-12-26-v4.1-trust-design.md)
 - [x] Signed releases, update notice with a backup first, unexpected starts in the support report, quieter log.
 - [x] Line modes: search for the saved Wi-Fi even with devices connected; restart Tailscale when it is gone.
 - [x] Guided bench test script (`scripts/bench-test.sh`).
+- [x] Fixes from the review of 2026-12-27: VLAN-tagged frames no longer pass the line guards; no automatic DHCP request on
+  a line; no names or sign-in addresses in the support report; a failed update can be repeated. Tailscale without iptables
+  support saves only about 15 KiB compressed; the next build makes a new binary by itself (about 3 minutes).
 - [ ] Move the spare signing key (`~/.config/poa-wrt/spare.sec`) to a safe place away from the laptop.
 - [ ] Install 4.1.0 on the router; run the whole bench test; write down here what it showed.
 - [ ] Update path on the router: a wrongly signed release is refused, a signed one is offered.

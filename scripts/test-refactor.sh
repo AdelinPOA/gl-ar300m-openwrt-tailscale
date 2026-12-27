@@ -450,6 +450,44 @@ run_release_tests() {
   return "$FAIL"
 }
 
+# 5c. build-firmware.sh reuses the Tailscale binary only if version and build tags are the wanted ones.
+# Docker is a stub that "builds" a file with Go's build information; staging stops the script afterwards.
+run_tailscale_tests() {
+  local dir="$UCTEST_DIR/tsbuild" tags old
+  tags="$(sed -n 's/^TAGS="\(.*\)"$/\1/p' scripts/build-tailscale-slim.sh)"
+  mkdir -p "$dir/scripts" "$dir/bin" "$dir/out"
+  cp scripts/build-firmware.sh scripts/build-tailscale-slim.sh "$dir/scripts/"
+  printf '#!/bin/sh\necho staged >> "%s/log"\nexit 9\n' "$dir" > "$dir/scripts/stage-rootfs-files.sh"
+  cat > "$dir/bin/docker" <<'EOF'
+#!/bin/sh
+[ "$1" = run ] || exit 0
+for a; do case "$a" in *:/out) out="${a%:/out}" ;; VERSION=*) v="${a#VERSION=v}" ;; TAGS=*) t="${a#TAGS=}" ;; esac; done
+echo built >> "$out/../log"
+printf 'x\0%s-openwrt-slim\0y\nbuild\t-compiler=gc\nbuild\t-tags=%s\nbuild\tCGO_ENABLED=0\n' "$v" "$t$EXTRA" > "$out/tailscale.combined"
+EOF
+  chmod +x "$dir/bin/docker" "$dir/scripts/stage-rootfs-files.sh"
+  ts_build() { # $1 what is tested, $2 expected steps, rest: options
+    local what="$1" want="$2" got
+    shift 2
+    : > "$dir/log"
+    PATH="$dir/bin:$PATH" "$dir/scripts/build-firmware.sh" "$@" > "$dir/output" 2>&1 || true # stops at the staging stub
+    got="$(xargs < "$dir/log")"
+    [ "$got" = "$want" ] || fail "Tailscale build, $what: did '$got', expected '$want'"
+  }
+  ts_build "nothing there" "built staged"
+  ts_build "same version and tags" "staged"
+  ts_build "other version" "built staged" --tailscale-version v1.106.7
+  ts_build "back to the first version" "built staged"
+  for old in "${tags%,*}" "$tags,ts_omit_more" "${tags#*,}"; do
+    sed -i "s/^\(build.-tags=\).*/\1$old/" "$dir/out/tailscale.combined"
+    ts_build "other tags" "built staged"
+  done
+  EXTRA=,oops ts_build "wrong tags after the build" "built" --tailscale-version v1.106.7
+  case ",$tags," in *,ts_omit_iptables,*) ;; *) fail "Tailscale still contains iptables support" ;; esac
+  [ "$FAIL" -ne 0 ] || pass "build-firmware.sh rebuilds Tailscale when its version or build tags change"
+  return "$FAIL"
+}
+
 # 6. BusyBox ash syntax + mocked functional security/regression tests in Alpine container
 SH_FILES=(
   files/etc/init.d/tailscale
@@ -2047,6 +2085,7 @@ start_section() {
 }
 start_section run_ash_tests
 start_section run_release_tests
+start_section run_tailscale_tests
 start_section run_bench_tests
 start_section run_rootfs_tests
 start_section run_ucode_tests
