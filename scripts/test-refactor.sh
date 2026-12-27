@@ -340,6 +340,34 @@ else
   fail "Failed to generate synthetic Krones NDC test fixtures"
 fi
 
+# 3c. Classic LuCI Tailscale page: LuCI turns every option of E() that is not null into an attribute,
+# and a browser ticks a checkbox for any value of "checked", also "false"
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const boxes = {};
+function E(tag, attr, data) {
+  const el = { tag, attrs: {}, appendChild() {} };
+  if (attr && typeof attr === 'object' && !Array.isArray(attr)) {
+    for (const k in attr) if (attr[k] != null && typeof attr[k] !== 'function') el.attrs[k] = String(attr[k]);
+  }
+  if (el.attrs.type === 'checkbox') boxes[el.attrs.id] = 'checked' in el.attrs;
+  return el;
+}
+const src = fs.readFileSync('luci-app-tailscale/www/luci-static/resources/view/tailscale/status.js', 'utf8');
+const page = new Function('view', 'rpc', '_', 'E', 'window', src)({ extend: (o) => o }, { declare: () => () => {} }, (s) => s, E, {});
+const ids = ['ts-accept-routes', 'ts-ssh', 'ts-adv-exit', 'ts-accept-dns'];
+const shown = (prefs) => { page.render({ running: 1, data: {}, prefs }); return ids.map((id) => boxes[id]); };
+assert.deepStrictEqual(shown({ RouteAll: false, RunSSH: false, CorpDNS: false, AdvertiseRoutes: null }), [false, false, false, false], 'all off');
+assert.deepStrictEqual(shown({ RouteAll: true, RunSSH: true, CorpDNS: true, AdvertiseRoutes: ['0.0.0.0/0', '::/0'] }), [true, true, true, true], 'all on');
+assert.deepStrictEqual(shown({}), [true, true, false, false], 'nothing known yet');
+NODE
+then
+  pass "Classic Tailscale page ticks only what is switched on"
+else
+  fail "Classic Tailscale page shows wrong checkboxes"
+fi
+
 # 4. JSON validation
 while IFS= read -r jf; do
   if jq empty "$jf" >/dev/null 2>&1; then

@@ -65,10 +65,12 @@ return view.extend({
 
 		var prefs = (res && res.prefs) || {};
 		var advRoutes = Array.isArray(prefs.AdvertiseRoutes) ? prefs.AdvertiseRoutes : [];
-		var cbAcceptRoutes = E('input', { 'type': 'checkbox', 'checked': prefs.RouteAll !== undefined ? !!prefs.RouteAll : true, 'id': 'ts-accept-routes' });
-		var cbSsh = E('input', { 'type': 'checkbox', 'checked': prefs.RunSSH !== undefined ? !!prefs.RunSSH : true, 'id': 'ts-ssh' });
-		var cbAdvExit = E('input', { 'type': 'checkbox', 'checked': advRoutes.indexOf('0.0.0.0/0') >= 0 || advRoutes.indexOf('::/0') >= 0, 'id': 'ts-adv-exit' });
-		var cbAcceptDns = E('input', { 'type': 'checkbox', 'checked': !!prefs.CorpDNS, 'id': 'ts-accept-dns' });
+		// LuCI writes 'checked' for every value except null, and any value ticks the box
+		var tick = function(on) { return on ? '' : null; };
+		var cbAcceptRoutes = E('input', { 'type': 'checkbox', 'checked': tick(prefs.RouteAll !== undefined ? !!prefs.RouteAll : true), 'id': 'ts-accept-routes' });
+		var cbSsh = E('input', { 'type': 'checkbox', 'checked': tick(prefs.RunSSH !== undefined ? !!prefs.RunSSH : true), 'id': 'ts-ssh' });
+		var cbAdvExit = E('input', { 'type': 'checkbox', 'checked': tick(advRoutes.indexOf('0.0.0.0/0') >= 0 || advRoutes.indexOf('::/0') >= 0), 'id': 'ts-adv-exit' });
+		var cbAcceptDns = E('input', { 'type': 'checkbox', 'checked': tick(prefs.CorpDNS), 'id': 'ts-accept-dns' });
 		var statusMsg = E('div', { 'id': 'ts-msg', 'style': 'margin-top:10px;white-space:pre-wrap;font-family:monospace;' });
 
 		var doApply = function() {
