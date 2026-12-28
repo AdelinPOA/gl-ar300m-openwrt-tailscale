@@ -220,6 +220,8 @@ for js in \
   poa-command-center/www/poa/app.js \
   poa-command-center/www/poa/home-state.js \
   poa-command-center/www/poa/home.js \
+  poa-command-center/www/poa/line-state.js \
+  poa-command-center/www/poa/line.js \
   poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
   luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js \
@@ -236,6 +238,12 @@ if node scripts/test-home-state.js; then
   pass "Home page: every situation shows the right status and next step"
 else
   fail "Home page status test failed"
+fi
+
+if node scripts/test-line-state.js; then
+  pass "Line page: every situation shows the right status and next step"
+else
+  fail "Line page status test failed"
 fi
 
 # 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
@@ -2135,7 +2143,7 @@ for vf in luci_views:
                     errors.append(f"{vf}: param '{p}' not declared in ucode args for '{obj}.{meth}' (allowed: {sorted(allowed)})")
 
 # 3. POA Command Center app.js ubus()/ubusPollJob() calls must match object, method, and arg keys
-app_txt = "\n".join(open(f"poa-command-center/www/poa/{f}.js", "r", encoding="utf-8").read() for f in ("app", "home", "setup"))
+app_txt = "\n".join(open(f"poa-command-center/www/poa/{f}.js", "r", encoding="utf-8").read() for f in ("app", "home", "line", "setup"))
 sig["luci"] = {"setPassword": ["username", "password"]}
 for m in re.finditer(r"ubus(?:PollJob)?\(\s*'(luci(?:\.[^']+)?)'\s*,\s*'([^']+)'(?:\s*,\s*\{([^}]*)\})?", app_txt, re.S):
     obj, meth, argblk = m.group(1), m.group(2), m.group(3)

@@ -321,7 +321,7 @@ wireEye('rep-pass-eye', 'rep-pass');
 const TITLES = {
   overview: ['Home', ''],
   wifi: ['Wi-Fi & Turbo RF', 'Regulatory unlock, 2.4 GHz spectrum analyzer, Repeater & AP'],
-  krones: ['Krones OT Workbench', 'Industrial safe modes, ARP guard & PLC/HMI diagnostics'],
+  krones: ['Line', ''],
   vpn: ['VPN & Tailscale', 'Tailnet mesh, Exit Node switcher & Kernel WireGuard'],
   system: ['Tools & System', 'Diagnostics, logs, updates, network map & router health']
 };
@@ -333,11 +333,14 @@ window.switchTab = function(tab) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
-  document.querySelector('.main').classList.toggle('at-home', tab === 'overview');
+  document.querySelector('.main').classList.toggle('at-home', tab === 'overview' || tab === 'krones');
   $('page-title').textContent = TITLES[tab][0];
   $('page-sub').textContent = TITLES[tab][1];
   if (Date.now() - LAST_SEC_TS > 5000) refreshSecondary();
-  if (tab === 'krones') renderBlueprintNow();
+  if (tab === 'krones') {
+    renderBlueprintNow();
+    renderLine();
+  }
   if (tab === 'system' && !LAST_INSPECT) refreshInspector();
 };
 
@@ -352,15 +355,15 @@ function showTool(id) {
 const CMD_ACTIONS = [
   { name: 'Go to Home', hint: 'Tab', run: () => switchTab('overview') },
   { name: 'Go to Wi-Fi & Turbo RF', hint: 'Tab', run: () => switchTab('wifi') },
-  { name: 'Go to Krones OT Workbench', hint: 'Tab', run: () => switchTab('krones') },
+  { name: 'Go to Line', hint: 'Tab', run: () => switchTab('krones') },
   { name: 'Go to VPN & Tailscale', hint: 'Tab', run: () => switchTab('vpn') },
   { name: 'Go to Field Tools & Logs', hint: 'Tab', run: () => switchTab('system') },
   { name: 'Toggle TURBO RF Max-Range Mode', hint: 'RF', run: () => { switchTab('wifi'); $('wifi-turbo-btn').click(); } },
-  { name: 'Smart Auto-Detect eth1 Network', hint: 'Smart', run: () => { switchTab('krones'); $('smart-detect-btn').click(); } },
+  { name: 'Smart Auto-Detect eth1 Network', hint: 'Smart', run: () => openExpert('smart-detect-btn') },
   { name: 'Scan Nearby Wi-Fi & 2.4 GHz Spectrum', hint: 'Wi-Fi', run: () => { switchTab('wifi'); $('rep-scan-btn').click(); } },
   { name: 'Toggle Tailscale Exit Node (Direct ↔ Exit)', hint: 'VPN', run: () => $('quick-exit-btn').click() },
-  { name: 'Probe Krones PLC (.2) & HMI VNC (.250)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-probe-btn').click(); } },
-  { name: 'Find Free Technician IPs (ARP)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-scan-btn').click(); } },
+  { name: 'Probe Krones PLC (.2) & HMI VNC (.250)', hint: 'Krones', run: () => openExpert('fm-probe-btn') },
+  { name: 'Find Free Technician IPs (ARP)', hint: 'Krones', run: () => openExpert('fm-scan-btn') },
   { name: 'Show Map, Router Health & Traffic', hint: 'Tools', run: () => showTool('tools-live') },
   { name: 'Show Connected Clients', hint: 'Tools', run: () => showTool('clients-card') },
   { name: 'Check for Updates', hint: 'System', run: () => { switchTab('system'); $('upd-check-btn').click(); } },
@@ -412,7 +415,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeCmdk();
     if (ACTIVE_CONFIRM_DONE) ACTIVE_CONFIRM_DONE(false);
-    else if (!$('line-modal').classList.contains('hidden')) closeLineModal();
     if (ACTIVE_TURBO_DONE) ACTIVE_TURBO_DONE(null);
   }
 });
@@ -434,6 +436,8 @@ function showApp() {
 function logout() {
   SID = '';
   LAST_STATE_EPOCH = null;
+  LINE_RUN++;
+  LINE = null;
   window._fmInit = false;
   window._lastActiveMode = '';
   window._tsPrefsInit = false;
@@ -488,6 +492,7 @@ async function refreshFast() {
     LAST_STATE.ov = ov;
     renderOverviewMetrics(ov);
     renderHome();
+    renderLine();
     updateBwChart(ov);
     if (window.PoaTopo) PoaTopo.renderLiveTopology($('unifi-topo-wrap'), LAST_STATE);
     if (ov.state_epoch != null) {
@@ -512,6 +517,7 @@ async function refreshSecondary() {
     LAST_STATE.fm = fm;
     renderModeBadges(fm);
     renderKrones(fm);
+    renderLine();
 
     const ts = await ubus('luci.tailscale', 'status');
     LAST_STATE.ts = ts;
@@ -712,11 +718,10 @@ function renderOverviewMetrics(ov) {
   const lanErr = lg.state === 'isolated' ? `Unplug the cable from the LAN port: it looks like a production line (${lg.reason}). The line belongs in the WAN port. The LAN port works again after you unplug it.` : '';
   $('lan-alert').classList.toggle('hidden', !lanErr);
   if ($('lan-alert-msg').textContent !== lanErr) $('lan-alert-msg').textContent = lanErr;
-  $('line-disconnect-btn').classList.toggle('hidden', ACTIVE_ROUTER_MODE === 'travel');
 
   const ban = $('smart-banner');
   if (ov.smart_needs_action && ov.smart_recommended) {
-    $('smart-banner-title').textContent = 'Switch to ' + (MODE_NAMES[ov.smart_recommended] || ov.smart_recommended);
+    $('smart-banner-title').textContent = 'The WAN cable looks like: ' + (MODE_NAMES[ov.smart_recommended] || ov.smart_recommended);
     $('smart-banner-evid').textContent = ov.smart_evidence || '';
     ban.classList.remove('hidden');
   } else {
@@ -1096,6 +1101,25 @@ function renderBlueprintNow() {
   });
 }
 
+// What is wrong with a line's addresses, or ''
+function otInputError(mode, ip, mask, gw, routes) {
+  let msg = '';
+  if (!validIpv4(ip)) msg = 'Invalid Technician IPv4 address (e.g. 192.168.0.240).';
+  else if (!validNetmask(mask)) msg = 'Invalid contiguous Netmask (e.g. 255.255.255.0, /1 to /30).';
+  else if (!validHostInSubnet(ip, mask)) msg = 'Technician IP must be a valid host address (not network or broadcast).';
+  else if (mode === 'krones_line' && gw) {
+    if (!validIpv4(gw)) msg = 'Invalid Line Gateway IPv4 address.';
+    else if (!validHostInSubnet(gw, mask)) msg = 'Line Gateway must be a valid host address.';
+    else if (!sameSubnet(ip, gw, mask)) msg = 'Line Gateway must be inside the same subnet as Technician IP.';
+    else if (gw === ip) msg = 'Line Gateway cannot equal Technician IP.';
+  }
+  if (!msg && mode === 'krones_line' && routes) {
+    const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
+    if (bad) msg = `Invalid CIDR in Extra Line Subnets: '${bad}' (e.g. 10.50.0.0/16).`;
+  }
+  return msg;
+}
+
 function validateOtInputs() {
   const errEl = $('ot-val-err');
   if (SELECTED_MODE === 'travel' || SELECTED_MODE === 'krones_l2') {
@@ -1106,21 +1130,7 @@ function validateOtInputs() {
   const mask = $('fm-mask').value.trim();
   const gw = $('fm-gw').value.trim();
   const routes = $('fm-routes').value.trim();
-  let msg = '';
-  if (!validIpv4(ip)) msg = 'Invalid Technician IPv4 address (e.g. 192.168.0.240).';
-  else if (!validNetmask(mask)) msg = 'Invalid contiguous Netmask (e.g. 255.255.255.0, /1 to /30).';
-  else if (!validHostInSubnet(ip, mask)) msg = 'Technician IP must be a valid host address (not network or broadcast).';
-  else if (SELECTED_MODE === 'krones_line' && gw) {
-    if (!validIpv4(gw)) msg = 'Invalid Line Gateway IPv4 address.';
-    else if (!validHostInSubnet(gw, mask)) msg = 'Line Gateway must be a valid host address.';
-    else if (!sameSubnet(ip, gw, mask)) msg = 'Line Gateway must be inside the same subnet as Technician IP.';
-    else if (gw === ip) msg = 'Line Gateway cannot equal Technician IP.';
-  }
-  if (!msg && SELECTED_MODE === 'krones_line' && routes) {
-    const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
-    if (bad) msg = `Invalid CIDR in Extra Line Subnets: '${bad}' (e.g. 10.50.0.0/16).`;
-  }
-
+  const msg = otInputError(SELECTED_MODE, ip, mask, gw, routes);
   if (msg) {
     errEl.textContent = msg;
     errEl.classList.remove('hidden');
@@ -1195,41 +1205,6 @@ function renderKrones(fm) {
   const profs = fm.profiles || [];
   const activeProfId = fm.active_profile || '';
   if (!SELECTED_PROFILE_ID && activeProfId) SELECTED_PROFILE_ID = activeProfId;
-  $('fm-profiles-tbody').innerHTML = profs.map((p, idx) => {
-    const techList = (p.tech_ips || '').trim().split(/\s+/).filter(Boolean);
-    const isLiveProf = activeProfId && p.id === activeProfId && fm.mode === 'krones_line';
-    const badges = [ `<span class="badge blue">${esc(MODE_NAMES[p.mode] || p.mode)}</span>` ];
-    if (p.has_catalog) badges.push(`<span class="badge cyan mono">NDC${techList.length ? ' • ' + techList.length + ' Tech' : ''}</span>`);
-    if (p.vlan_id) badges.push(`<span class="badge gray mono">V${esc(p.vlan_id)}</span>`);
-    if (isLiveProf) badges.push('<span class="badge green">ACTIVE</span>');
-    const cfgIp = p.ot_gateway ? `${p.ot_ip || ''} → GW ${p.ot_gateway}` : (p.ot_ip || '');
-    const inspectBtn = p.has_catalog ? `<button class="btn sm ghost" data-prof-inspect="${idx}">Devices</button>` : '';
-    return `
-    <tr class="${p.id === SELECTED_PROFILE_ID ? 'row-selected' : ''}">
-      <td><strong>${esc(p.name)}</strong>${p.plant_nr ? `<div class="muted sm mono">${esc(p.plant_nr)}${p.location ? ' • ' + esc(p.location) : ''}</div>` : ''}</td>
-      <td><div class="btn-row" style="gap:4px;">${badges.join('')}</div><code style="display:inline-block;margin-top:3px;">${esc(cfgIp)}</code></td>
-      <td style="text-align:right;white-space:nowrap;">
-        ${inspectBtn}
-        <button class="btn sm primary" data-prof-apply="${idx}">Connect</button>
-        <button class="btn sm ghost" data-prof-share="${idx}" title="Save as a file for a colleague">Share</button>
-        <button class="btn sm danger ghost" data-prof-del="${esc(p.id)}">✕</button>
-      </td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="3" class="muted">No saved profiles yet</td></tr>';
-
-  $('fm-profiles-tbody').querySelectorAll('[data-prof-inspect]').forEach(btn => {
-    btn.onclick = () => inspectLineProfile(profs[Number(btn.dataset.profInspect)]);
-  });
-  $('fm-profiles-tbody').querySelectorAll('[data-prof-apply]').forEach(btn => {
-    btn.onclick = () => connectProfile(profs[Number(btn.dataset.profApply)]);
-  });
-  $('fm-profiles-tbody').querySelectorAll('[data-prof-share]').forEach(btn => {
-    btn.onclick = () => shareProfile(profs[Number(btn.dataset.profShare)]).catch(e => toast('Share error: ' + e.message, 'error'));
-  });
-  $('fm-profiles-tbody').querySelectorAll('[data-prof-del]').forEach(btn => {
-    btn.onclick = () => delProfile(btn.dataset.profDel);
-  });
-
   // Update NDC overwrite dropdown while keeping user selection
   const owSel = $('ndc-overwrite-sel');
   if (owSel) {
@@ -1241,15 +1216,6 @@ function renderKrones(fm) {
     if (prevOw && lineProfs.some(p => p.id === prevOw)) owSel.value = prevOw;
   }
 
-  // Auto-load active NDC catalog once when switching onto an active krones_line profile
-  if (fm.mode === 'krones_line' && activeProfId && activeProfId !== NDC_LAST_LOADED_CAT_ID) {
-    const ap = profs.find(p => p.id === activeProfId && p.has_catalog);
-    if (ap) {
-      NDC_LAST_LOADED_CAT_ID = activeProfId;
-      inspectLineProfile(ap, true);
-    }
-  }
-  updateDirDnsBadge(fm);
 }
 
 function renderVpn(ts) {
@@ -1933,7 +1899,7 @@ async function applySmartRecommendation() {
   }
 }
 $('smart-apply-rec-btn').onclick = applySmartRecommendation;
-$('smart-banner-apply').onclick = applySmartRecommendation;
+$('smart-banner-apply').onclick = () => switchTab('krones'); // the guided steps, not a direct switch
 
 document.querySelectorAll('.mode-card').forEach(c => {
   c.onclick = () => {
@@ -1944,6 +1910,7 @@ document.querySelectorAll('.mode-card').forEach(c => {
 });
 
 $('fm-apply-btn').onclick = async () => {
+  LINE_TESTED = null; // a test of the previous connection says nothing about this one
   if (!validateOtInputs()) return toast('Fix invalid OT IP / Netmask before applying', 'error');
   let l2Client = '';
   if (SELECTED_MODE === 'krones_l2') {
@@ -2256,153 +2223,18 @@ async function saveNdcProfile(autoConnect) {
     NDC_DIR_PROFILE_ID = savedId;
     NDC_DIR_CATALOG = { schema_version: 1, id: savedId, meta: catObj.meta, tech_ips: NDC_TECH_SELECTED.slice(), devices: catObj.devices };
     NDC_LAST_LOADED_CAT_ID = savedId;
-    renderNdcDirectory();
     setBanner('ndc-status-msg', `Saved '${name}' (${r.devices_count || 0} devices, ${r.tech_ips_count || 0} technician IPs).`, 'success');
     toast(`Saved Krones line '${name}'`, 'success');
 
     if (autoConnect) {
       LAST_STATE.fm = await ubus('luci.fieldmode', 'status');
-      openLineWizard(savedId);
+      openLinePanel('');
+      const p = (LAST_STATE.fm.profiles || []).find(x => x.id === savedId);
+      if (p) connectProfile(p);
       return;
     }
 
     refreshSecondary();
-  });
-}
-
-function updateDirDnsBadge(fm) {
-  const b = $('ndc-dir-dns-badge');
-  if (!b) return;
-  const active = fm && fm.mode === 'krones_line' && fm.active_profile && fm.active_profile === NDC_DIR_PROFILE_ID;
-  b.textContent = active ? 'Local DNS: Active' : 'Local DNS: Standby';
-  b.className = 'badge mono ' + (active ? 'green' : 'gray');
-}
-
-async function inspectLineProfile(p, silent) {
-  if (!p || !p.id) return;
-  try {
-    const r = await ubus('luci.fieldmode', 'get_line_catalog', { id: p.id });
-    if (!r || !r.ok || !r.catalog) {
-      if (!silent) toast((r && r.error) || 'Catalog not found', 'warn');
-      return;
-    }
-    NDC_DIR_PROFILE_ID = p.id;
-    NDC_DIR_CATALOG = r.catalog;
-    NDC_DIR_ROLE = 'all';
-    document.querySelectorAll('#ndc-role-chips .chip').forEach(c => c.classList.toggle('active', c.dataset.nrole === 'all'));
-    renderNdcDirectory();
-    if (!silent) $('ndc-dir-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  } catch (e) {
-    if (!silent) toast('Load catalog error: ' + e.message, 'error');
-  }
-}
-
-function rolePorts(role) {
-  if (role === 'plc') return '102,80';
-  if (role === 'hmi') return '5900,80';
-  if (role === 'ipc') return '5900,3389,80';
-  if (role === 'switch' || role === 'router') return '80,443,22';
-  return '80';
-}
-
-function roleBadgeClass(role) {
-  if (role === 'plc') return 'green';
-  if (role === 'hmi') return 'cyan';
-  if (role === 'switch' || role === 'router') return 'blue';
-  if (role === 'ipc') return 'amber';
-  if (role === 'drive') return 'gray';
-  return 'gray';
-}
-
-function renderNdcDirectory() {
-  const card = $('ndc-dir-card');
-  if (!card || !NDC_DIR_CATALOG) return;
-  card.classList.remove('hidden');
-  const m = NDC_DIR_CATALOG.meta || {};
-  const tech = NDC_DIR_CATALOG.tech_ips || [];
-  const devs = NDC_DIR_CATALOG.devices || [];
-  $('ndc-dir-title').textContent = `${m.customer || m.source_file || NDC_DIR_PROFILE_ID} (${devs.length})`;
-  $('ndc-dir-meta').textContent = [
-    m.plant_nr ? 'Plant ' + m.plant_nr : '',
-    m.description || '',
-    m.subnet_id ? `${m.subnet_id} / ${m.netmask || ''}` : '',
-    m.gateway ? 'GW ' + m.gateway : '',
-    m.vlan_id ? 'VLAN ' + m.vlan_id : '',
-    tech.length ? `Tech Pool: ${tech[0]}..${tech[tech.length - 1]} (${tech.length})` : ''
-  ].filter(Boolean).join(' • ');
-  updateDirDnsBadge(LAST_STATE.fm);
-
-  const q = ($('ndc-dir-search').value || '').trim().toLowerCase();
-  const filtered = devs.filter(d => {
-    if (NDC_DIR_ROLE === 'net') { if (d.role !== 'switch' && d.role !== 'router') return false; }
-    else if (NDC_DIR_ROLE === 'oem') { if (d.role !== 'oem' && d.role !== 'energy' && d.role !== 'device') return false; }
-    else if (NDC_DIR_ROLE !== 'all' && d.role !== NDC_DIR_ROLE) return false;
-    if (!q) return true;
-    return [d.ip, d.eq, d.machine, d.desc, d.host, d.role].join(' ').toLowerCase().includes(q);
-  });
-
-  const tb = $('ndc-dir-tbody');
-  tb.innerHTML = filtered.map((d, idx) => {
-    const showVnc = (d.role === 'hmi' || d.role === 'ipc');
-    const vncBtns = showVnc
-      ? `<a class="btn xs accent" href="vnc://${esc(d.ip)}:5900">VNC ↗</a><button type="button" class="btn xs ghost" data-ndc-dlvnc="${idx}">.vnc</button><button type="button" class="btn xs ghost" data-ndc-copy="${idx}">Copy</button>`
-      : '';
-    return `
-      <tr>
-        <td><code class="mono">${esc(d.ip)}</code>${d.real_ip ? `<div class="muted sm mono">real ${esc(d.real_ip)}</div>` : ''}</td>
-        <td><span class="badge ${roleBadgeClass(d.role)} mono">${esc((d.role || 'device').toUpperCase())}</span></td>
-        <td><strong>${esc(d.machine || d.eq || '—')}</strong>${d.eq && d.machine ? `<div class="muted sm mono">${esc(d.eq)}</div>` : ''}</td>
-        <td>${esc(d.desc || '—')}${d.host ? `<div class="muted sm mono">${esc(d.host)}</div>` : ''}</td>
-        <td style="white-space:nowrap;">
-          <div class="btn-row" style="gap:4px;">
-            <button type="button" class="btn xs ghost" data-ndc-probe="${idx}">Probe</button>
-            <a class="btn xs ghost" href="http://${esc(d.ip)}" target="_blank" rel="noopener noreferrer">Web ↗</a>
-            ${vncBtns}
-          </div>
-          <div class="ndc-probe-inline" id="ndc-prb-${idx}"></div>
-        </td>
-      </tr>`;
-  }).join('') || '<tr><td colspan="5" class="muted">No matching devices</td></tr>';
-
-  tb.querySelectorAll('[data-ndc-dlvnc]').forEach(btn => {
-    btn.onclick = () => {
-      const d = filtered[Number(btn.dataset.ndcDlvnc)];
-      downloadVncFile(d.ip, d.host || d.machine || d.eq || d.ip);
-    };
-  });
-  tb.querySelectorAll('[data-ndc-copy]').forEach(btn => {
-    btn.onclick = () => {
-      const d = filtered[Number(btn.dataset.ndcCopy)];
-      navigator.clipboard?.writeText(d.ip + ':5900');
-      toast('Copied ' + d.ip + ':5900', 'success', 2000);
-    };
-  });
-  tb.querySelectorAll('[data-ndc-probe]').forEach(btn => {
-    btn.onclick = async () => {
-      const idx = Number(btn.dataset.ndcProbe);
-      const d = filtered[idx];
-      const outEl = $('ndc-prb-' + idx);
-      if (outEl) outEl.innerHTML = '<span class="muted sm">Probing...</span>';
-      await withBusy(btn, '...', async () => {
-        try {
-          const portsStr = rolePorts(d.role);
-          const pr = await ubusPollJob('luci.poaui-diag', 'device_probe', { ip: d.ip, ports: portsStr });
-          if (!outEl) return;
-          if (!pr || pr.error) {
-            outEl.innerHTML = `<span class="muted sm">${esc((pr && pr.error) || 'Failed')}</span>`;
-            return;
-          }
-          const pills = [ `<span class="badge ${pr.ping ? 'green' : 'gray'}">ICMP ${pr.ping ? 'OK' : '—'}</span>` ];
-          const pMap = pr.ports || {};
-          Object.keys(pMap).forEach(port => {
-            pills.push(`<span class="badge ${pMap[port] ? 'green' : 'gray'}">:${esc(port)} ${pMap[port] ? 'OPEN' : '—'}</span>`);
-          });
-          outEl.innerHTML = pills.join('');
-        } catch (e) {
-          if (outEl) outEl.innerHTML = `<span class="muted sm">${esc(e.message)}</span>`;
-        }
-      });
-    };
   });
 }
 
@@ -2448,15 +2280,6 @@ function renderNdcDirectory() {
     $('ndc-preview').classList.add('hidden');
     $('ndc-sheet-row').classList.add('hidden');
   };
-  const dirSearch = $('ndc-dir-search');
-  if (dirSearch) dirSearch.oninput = renderNdcDirectory;
-  document.querySelectorAll('#ndc-role-chips .chip').forEach(btn => {
-    btn.onclick = () => {
-      NDC_DIR_ROLE = btn.dataset.nrole;
-      document.querySelectorAll('#ndc-role-chips .chip').forEach(x => x.classList.toggle('active', x === btn));
-      renderNdcDirectory();
-    };
-  });
   const dirScanBtn = $('ndc-dir-scan-btn');
   if (dirScanBtn) dirScanBtn.onclick = async () => {
     if (!NDC_DIR_CATALOG || !(NDC_DIR_CATALOG.tech_ips || []).length) return toast('No technician IPs in this line catalog', 'warn');
@@ -2498,223 +2321,6 @@ $('fm-prof-save').onclick = async () => {
   }
 };
 
-// Guided connect / disconnect. Each step is checked on the router before the next one unlocks.
-let LINE_RUN = 0; // bumped to cancel whatever the dialog is currently waiting for
-const LINE_STEPS = ['Profile', 'Cable out', 'Set address', 'Cable in', 'Check address', 'Test line'];
-
-function lineView(step, msg, kind, buttons) {
-  $('line-steps').innerHTML = LINE_STEPS.map((s, i) =>
-    `<li class="${i < step ? 'done' : (i === step ? 'now' : '')}">${esc(s)}</li>`).join('');
-  $('line-steps').classList.toggle('hidden', step < 0);
-  $('line-msg').className = 'line-msg ' + (kind || 'info');
-  $('line-msg').textContent = msg;
-  $('line-actions').innerHTML = '';
-  (buttons || []).forEach(([label, cls, fn]) => {
-    const b = document.createElement('button');
-    b.className = 'btn ' + cls;
-    b.textContent = label;
-    b.onclick = fn;
-    $('line-actions').appendChild(b);
-  });
-}
-
-function closeLineModal() {
-  LINE_RUN++;
-  $('line-modal').classList.add('hidden');
-  setTimeout(() => { refreshFast(); refreshSecondary(); }, 300);
-}
-$('line-close').onclick = closeLineModal;
-
-// Polls fn every 1.5 s until it returns something truthy; null on timeout or cancel
-async function lineWait(run, seconds, fn) {
-  const end = Date.now() + seconds * 1000;
-  while (run === LINE_RUN && Date.now() < end) {
-    try {
-      const v = await fn();
-      if (run !== LINE_RUN) return null;
-      if (v) return v;
-    } catch (e) {}
-    await new Promise(res => setTimeout(res, 1500));
-  }
-  return null;
-}
-const lineStatus = () => ubus('luci.poaui', 'overview');
-const cableIs = (v) => async () => { const o = await lineStatus(); return Number(o.eth1_link) === v; };
-
-function lineFail(step, reason, p) {
-  lineView(step, reason, 'bad', [
-    ['Try again', 'ghost', () => runLineWizard(p)],
-    ['Disconnect', 'danger', () => disconnectLine()]
-  ]);
-}
-
-// Line and Machine profiles go through the guided connect; others only fill the form
-function connectProfile(p) {
-  if (p.has_catalog) inspectLineProfile(p, true);
-  if (p.mode === 'krones_line' || p.mode === 'krones_machine') return openLineWizard(p.id);
-  SELECTED_MODE = p.mode;
-  SELECTED_PROFILE_ID = '';
-  updateOtFormVisibility();
-  $('fm-apply-btn').click();
-}
-
-function openLineWizard(id) {
-  const profs = ((LAST_STATE.fm && LAST_STATE.fm.profiles) || []).filter(p => p.mode === 'krones_line' || p.mode === 'krones_machine');
-  LINE_RUN++;
-  $('line-title').textContent = 'Connect to line';
-  $('line-prof-row').classList.remove('hidden');
-  $('line-modal').classList.remove('hidden');
-  if (!profs.length) {
-    $('line-prof-row').classList.add('hidden');
-    lineView(0, 'No saved Line or Machine profile. Import the NDC file or save a profile first.', 'bad', []);
-    return;
-  }
-  $('line-prof').innerHTML = profs.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.ot_ip)}${p.ot_gateway ? ' via ' + esc(p.ot_gateway) : ''}</option>`).join('');
-  if (id && profs.some(p => p.id === id)) $('line-prof').value = id;
-  lineView(0, 'Pick the line or machine you are standing at.', 'info', [
-    ['Next', 'primary', () => runLineWizard(profs.find(p => p.id === $('line-prof').value))]
-  ]);
-}
-
-async function applyLineProfile(p, ip) {
-  const line = p.mode === 'krones_line';
-  const r = await ubusPollJob('luci.fieldmode', 'apply', {
-    mode: p.mode,
-    ot_ip: ip,
-    ot_netmask: p.ot_netmask || '255.255.255.0',
-    ot_gateway: line ? (p.ot_gateway || '') : '',
-    ot_routes: line ? (p.ot_routes || '') : '',
-    profile_id: line ? p.id : ''
-  });
-  window._fmInit = false;
-  return r && !r.pending ? r : { rc: 1, output: 'The router did not confirm the mode change' };
-}
-
-// Waits until the router owns ip on the line, or reports why it does not
-async function waitLineAddress(run, ip) {
-  return await lineWait(run, 25, async () => {
-    const o = await lineStatus();
-    if (Number(o.eth1_link) !== 1) return { err: 'The cable was unplugged.' };
-    if (String(o.eth1_ip || '').split('/')[0] === ip) return { ok: true };
-    if (/^CONFLICT/.test(o.last_error || '') && o.last_error.includes(ip + ' ')) return { conflict: true };
-    return null;
-  }) || { err: 'The router could not claim ' + ip + '.' };
-}
-
-async function linePlcTargets(p) {
-  if (p.has_catalog) {
-    try {
-      const r = await ubus('luci.fieldmode', 'get_line_catalog', { id: p.id });
-      const plcs = ((r && r.catalog && r.catalog.devices) || []).filter(d => d.role === 'plc' && validIpv4(d.ip)).map(d => d.ip);
-      if (plcs.length) return plcs.slice(0, 3);
-    } catch (e) {}
-  }
-  const saved = String(p.probe_ips || '').split(/\s+/).filter(validIpv4).filter(ip => ip !== p.ot_gateway);
-  if (saved.length) return saved.slice(0, 3);
-  return p.mode === 'krones_machine' ? [p.ot_ip.split('.').slice(0, 3).join('.') + '.2'] : [];
-}
-
-async function lineAnswers(run, ip) {
-  for (let i = 0; i < 2 && run === LINE_RUN; i++) {
-    const r = await ubusPollJob('luci.poaui-diag', 'device_probe', { ip: ip, ports: '102' });
-    if (r && (r.ping || (r.ports && r.ports['102']))) return true;
-  }
-  return false;
-}
-
-async function runLineWizard(p) {
-  if (!p) return;
-  const run = ++LINE_RUN;
-  const live = () => run === LINE_RUN;
-  $('line-prof-row').classList.add('hidden');
-  $('line-title').textContent = 'Connect to ' + p.name;
-  try {
-    lineView(1, 'Unplug the cable from the router\'s WAN port. Leave the LAN port empty or on your laptop, never on the line.', 'info', []);
-    if (!await lineWait(run, 300, cableIs(0))) {
-      if (live()) lineFail(1, 'The WAN cable is still plugged in.', p);
-      return;
-    }
-
-    let ip = p.ot_ip;
-    lineView(2, `Setting the router to ${ip}...`, 'info', []);
-    let r = await applyLineProfile(p, ip);
-    if (!live()) return;
-    if (r.rc !== 0) return lineFail(2, r.output || 'The mode change failed.', p);
-
-    lineView(3, 'Now plug the line cable into the router\'s WAN port.', 'info', []);
-    if (!await lineWait(run, 300, cableIs(1))) {
-      if (live()) lineFail(3, 'No cable detected in the WAN port.', p);
-      return;
-    }
-
-    lineView(4, `Checking that nobody else uses ${ip}...`, 'info', []);
-    let a = await waitLineAddress(run, ip);
-    if (!live()) return;
-    if (a.conflict) {
-      lineView(4, `${ip} is already in use. Looking for a free technician address...`, 'warn', []);
-      const pool = String(p.tech_ips || '').split(/\s+/).filter(validIpv4);
-      if (!pool.length) return lineFail(4, `Unplug the cable. ${ip} is in use and this profile has no other technician address.`, p);
-      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: ip.split('.').slice(0, 3).join('.'), profile_id: p.id, ips: pool.join(' ') });
-      if (!live()) return;
-      const next = ((sr && sr.suggested_free) || []).find(x => x !== ip);
-      if (!next) return lineFail(4, 'Unplug the cable. Every technician address of this profile is in use.', p);
-      ip = next;
-      lineView(4, `Switching to free address ${ip}...`, 'info', []);
-      r = await applyLineProfile(p, ip);
-      if (!live()) return;
-      if (r.rc !== 0) return lineFail(4, 'Unplug the cable. ' + (r.output || 'The mode change failed.'), p);
-      a = await waitLineAddress(run, ip);
-      if (!live()) return;
-    }
-    if (!a.ok) return lineFail(4, 'Unplug the cable. ' + (a.err || `${ip} is in use as well.`), p);
-
-    lineView(5, 'Testing the connection to the line...', 'info', []);
-    const gw = p.mode === 'krones_line' ? p.ot_gateway : '';
-    if (gw && !await lineAnswers(run, gw)) {
-      if (live()) lineFail(5, `Unplug the cable. The gateway ${gw} does not answer: wrong switch port, wrong VLAN or wrong profile.`, p);
-      return;
-    }
-    const plcs = await linePlcTargets(p);
-    let plc = '';
-    for (const x of plcs) {
-      if (!live()) return;
-      if (await lineAnswers(run, x)) { plc = x; break; }
-    }
-    if (!live()) return;
-    if (plcs.length && !plc) return lineFail(5, `Unplug the cable. No PLC answers (${plcs.join(', ')}). It may be switched off, or this is the wrong port or profile.`, p);
-    if (!plcs.length && !gw) return lineFail(5, 'Unplug the cable. This profile has no gateway or PLC address, so the connection cannot be verified.', p);
-    lineView(6, `You can work. Router address ${ip}` + (gw ? `, gateway ${gw} OK` : '') +
-      (plc ? `, PLC ${plc} OK.` : '. This profile lists no PLC, so only the gateway was tested.'), 'good', [['Close', 'primary', closeLineModal]]);
-  } catch (e) {
-    if (live()) lineFail(4, 'Unplug the cable. Lost contact with the router: ' + e.message, p);
-  }
-}
-
-async function disconnectLine() {
-  const run = ++LINE_RUN;
-  $('line-title').textContent = 'Disconnect from line';
-  $('line-prof-row').classList.add('hidden');
-  $('line-modal').classList.remove('hidden');
-  lineView(-1, 'Unplug the cable from the router\'s WAN port. The router then returns to Travel mode.', 'info', []);
-  if (!await lineWait(run, 300, cableIs(0))) {
-    if (run === LINE_RUN) lineView(-1, 'The WAN cable is still plugged in. Nothing was changed.', 'bad', [['Try again', 'primary', disconnectLine]]);
-    return;
-  }
-  lineView(-1, 'Returning to Travel mode...', 'info', []);
-  let r;
-  try {
-    r = await ubusPollJob('luci.fieldmode', 'apply', { mode: 'travel' });
-  } catch (e) {
-    r = { rc: 1, output: e.message };
-  }
-  if (run !== LINE_RUN) return;
-  window._fmInit = false;
-  if (r && r.rc === 0) lineView(-1, 'Disconnected. The router is in Travel mode.', 'good', [['Close', 'primary', closeLineModal]]);
-  else lineView(-1, 'Leave the cable unplugged. ' + ((r && r.output) || 'The mode change failed.'), 'bad', [['Try again', 'primary', disconnectLine]]);
-}
-$('line-connect-btn').onclick = () => openLineWizard(SELECTED_PROFILE_ID);
-$('line-disconnect-btn').onclick = disconnectLine;
-
 // L2 Bridge: exactly one laptop may reach the line. Resolves to its MAC, or '' when cancelled.
 function pickL2Client() {
   const ov = LAST_STATE.ov || {};
@@ -2752,8 +2358,6 @@ async function delProfile(id) {
     NDC_DIR_PROFILE_ID = '';
     NDC_DIR_CATALOG = null;
     NDC_LAST_LOADED_CAT_ID = '';
-    const card = $('ndc-dir-card');
-    if (card) card.classList.add('hidden');
   }
   toast('Profile removed', 'info');
   refreshSecondary();
