@@ -47,6 +47,7 @@ jobs:
             scripts/stage-rootfs-files.sh \
             scripts/test-otstatic-inner.sh \
             scripts/test-rootfs-inner.sh \
+            scripts/test-uplinkd-inner.sh \
             scripts/find-usign.sh \
             scripts/make-keys.sh \
             scripts/sign-latest.sh \

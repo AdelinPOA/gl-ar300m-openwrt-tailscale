@@ -35,7 +35,7 @@ let LAST_STATE = { ov: {}, fm: {}, ts: {}, bw: { rx: 0, tx: 0 } };
 let PREV_CPU = null;
 let FAST_FAILS = 0;
 let REP_SELECTED_SSID = '';
-let REP_CONNECT = { active: false, targetSsid: '', startedAt: 0, hadReload: false, prevSsid: '', prevConnected: false, timer: null, tickTimer: null, collapseTimer: null };
+let REP_CONNECT = { active: false, joined: false, targetSsid: '', startedAt: 0, hadReload: false, prevSsid: '', prevConnected: false, timer: null, tickTimer: null, collapseTimer: null };
 let SELECTED_PROFILE_ID = '';
 let NDC_PARSED = null;
 let NDC_SHEET_IDX = 0;
@@ -1550,6 +1550,7 @@ function startRepeaterMonitor(targetSsid) {
   REP_CONNECT.targetSsid = targetSsid;
   REP_CONNECT.startedAt = Date.now();
   REP_CONNECT.hadReload = false;
+  REP_CONNECT.joined = false;
   REP_CONNECT.prevSsid = (LAST_STATE.rep && LAST_STATE.rep.ssid) || '';
   REP_CONNECT.prevConnected = !!(LAST_STATE.rep && LAST_STATE.rep.connected);
   hideBanner('rep-err');
@@ -1575,7 +1576,8 @@ function startRepeaterMonitor(targetSsid) {
     if (!REP_CONNECT.active) return;
     const elapsedMs = Date.now() - REP_CONNECT.startedAt;
     const elapsed = Math.round(elapsedMs / 1000);
-    if (elapsedMs >= 30000) {
+    // Once the Wi-Fi is joined, the router may still have to find an access point that gives an address
+    if (elapsedMs >= (REP_CONNECT.joined ? 90000 : 30000)) {
       const lastRep = LAST_STATE.rep || {};
       stopRepeaterMonitor();
       $('rep-badge').textContent = 'Timed Out';
@@ -1583,8 +1585,10 @@ function startRepeaterMonitor(targetSsid) {
       setRepeaterStepUI({
         boxClass: 'is-warn', spin: false, title: `Timeout connecting to ${targetSsid}`,
         wpa: lastRep.wpa_state || 'TIMEOUT', wpaClass: 'amber', elapsed,
-        doneUpTo: 1, activeStep: 2,
-        msg: lastRep.error_hint || 'Did not receive an IP within 30s. Check password, signal strength, or channel.',
+        doneUpTo: REP_CONNECT.joined ? 3 : 1, activeStep: REP_CONNECT.joined ? 4 : 2,
+        msg: REP_CONNECT.joined
+          ? 'The Wi-Fi accepts the router, but gives it no address. The router keeps trying; another place in the building or another network may work.'
+          : lastRep.error_hint || 'Could not join within 30 s. Check password, signal strength, or channel.',
         eventText: lastRep.last_event || '',
         showActions: true
       });
@@ -1596,6 +1600,7 @@ function startRepeaterMonitor(targetSsid) {
       const rep = await ubus('luci.repeater', 'status');
       LAST_STATE.rep = rep;
       setLinkHealth(true);
+      if (elapsedMs >= 2500 && rep.state === 'dhcp') REP_CONNECT.joined = true;
 
       const isOldAp = rep.connected && rep.ssid && rep.ssid !== targetSsid && !REP_CONNECT.hadReload;
       if (elapsedMs < 2500 || isOldAp) {

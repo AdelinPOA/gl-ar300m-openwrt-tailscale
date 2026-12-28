@@ -223,6 +223,8 @@ Design: [v4.1](docs/superpowers/specs/2026-12-26-v4.1-trust-design.md)
 - [x] Fixes from the review of 2026-12-27: VLAN-tagged frames no longer pass the line guards; no automatic DHCP request on
   a line; no names or sign-in addresses in the support report; a failed update can be repeated. Tailscale without iptables
   support saves only about 15 KiB compressed; the next build makes a new binary by itself (about 3 minutes).
+- [x] Hotel access point that accepts the Wi-Fi but swallows DHCP requests (seen 2026-12-28): `poa-uplinkd` moves to the
+  next access point of the same network after 20 s without an address; the Wi-Fi page and the first page say what is wrong.
 - [ ] Move the spare signing key (`~/.config/poa-wrt/spare.sec`) to a safe place away from the laptop.
 - [ ] Install 4.1.0 on the router; run the whole bench test; write down here what it showed.
 - [ ] Update path on the router: a wrongly signed release is refused, a signed one is offered.

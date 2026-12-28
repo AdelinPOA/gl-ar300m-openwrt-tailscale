@@ -158,6 +158,10 @@ function buildStatusReply(base, diag) {
 		state = 'waiting';
 	} else if (base.wpa_state == 'COMPLETED') {
 		state = 'dhcp';
+		if (up.reason == 'no_address')
+			d.error_hint = 'Connected, but this access point gives the router no address. Trying another access point of the same network.';
+		else if (up.reason == 'no_address_locked')
+			d.error_hint = 'Connected, but the locked access point gives the router no address. Clear Lock BSSID under Advanced, then connect again.';
 	} else if (base.wpa_state == '4WAY_HANDSHAKE' || base.wpa_state == 'GROUP_HANDSHAKE') {
 		state = 'handshake';
 	} else if (base.wpa_state == 'AUTHENTICATING' || base.wpa_state == 'ASSOCIATING' || base.wpa_state == 'ASSOCIATED') {

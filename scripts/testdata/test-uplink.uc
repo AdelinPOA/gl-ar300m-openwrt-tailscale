@@ -93,5 +93,39 @@ ok(gone(saved(12), 'Net1') == 'n1', 'a new password for the oldest network');
 ok(index(up.portalGone({ mode: 'travel', internet_ok: true }), 'you are online') >= 0, 'signed in');
 for (let g in [ { mode: 'travel', internet_ok: false }, { mode: 'krones_line', internet_ok: false }, null ])
 	ok(index(up.portalGone(g), 'online') < 0, `claims to be online: ${g}`);
+// Connected, but no address: some access points swallow DHCP requests; another one of the same network may not
+const B1 = 'c0:00:00:00:00:01', B2 = 'c0:00:00:00:00:02', B3 = 'c0:00:00:00:00:03';
+const joined = (x) => obs({ wpa_state: 'COMPLETED', bssid: B1, has_ip: false, pinned: false, ...x });
+s = up.newState(0); up.step(s, joined({}), 0);
+ok(up.step(s, joined({}), 19) === null && s.reason == '', 'DHCP gets 20 s');
+ok(up.step(s, joined({}), 20) == 'move' && s.reason == 'no_address' && s.phase == 'ok', `no address after 20 s: ${s}`);
+ok(up.step(s, joined({}), 25) === null, 'does not move at every tick');
+ok(up.step(s, joined({}), 30) == 'move' && up.step(s, joined({}), 40) == 'move', 'a second and a third chance after new scans');
+ok(up.step(s, joined({}), 60) === null && up.step(s, joined({}), 339) === null && up.step(s, joined({}), 340) == 'move', 'then only every 5 minutes');
+ok(up.step(s, joined({ bssid: B2 }), 341) === null && up.step(s, joined({ bssid: B2 }), 360) === null, 'the next access point gets its own 20 s');
+ok(up.step(s, joined({ bssid: B2, has_ip: true }), 361) === null && s.reason == '', 'an address ends it');
+ok(up.step(s, joined({ bssid: B2 }), 400) === null && up.step(s, joined({ bssid: B2 }), 420) == 'move', 'a lost address counts from its loss');
+s = up.newState(0); up.step(s, joined({ pinned: true }), 0);
+ok(up.step(s, joined({ pinned: true }), 20) === null && s.reason == 'no_address_locked', 'a locked access point is kept, but reported');
+s = up.newState(0); up.step(s, joined({ quiet: true }), 0);
+ok(up.step(s, joined({ quiet: true }), 20) === null && s.reason == 'no_address', 'never interrupts somebody working on a line');
+s = up.newState(0); up.step(s, joined({ hold: true }), 0);
+ok(up.step(s, joined({ hold: true }), 50) === null, 'no move during a mode switch');
+// Which access point next
+const row = (b, sig, flags, ssid) => join('\t', [ b, '2437', sig, flags, ssid ]);
+const wpa2 = '[WPA2-PSK-CCMP][ESS]';
+const air = join('\n', [ 'bssid / frequency / signal level / flags / ssid', row(B1, -50, wpa2, 'Beach'), row(B2, -64, wpa2, 'Beach'), row(B3, -57, wpa2, 'Beach'),
+	row('c0:00:00:00:00:04', -40, '[ESS]', 'Beach'), row('c0:00:00:00:00:05', -40, wpa2, 'Beach-EXT'), row('c0:00:00:00:00:06', -90, wpa2, 'Beach') ]);
+s = up.newState(0); up.step(s, joined({}), 0); up.step(s, joined({}), 20);
+ok(up.otherAp(s, B1, air, 20) == B3, 'strongest other access point with the same name and security');
+ok(up.otherAp(s, B3, air, 45) == B2, 'then the next one, not back to the first');
+ok(up.otherAp(s, B2, air, 70) == '', 'all tried');
+ok(up.otherAp(s, B2, air, 1821) == B1, 'and again after half an hour');
+ok(up.otherAp(up.newState(0), B1, '', 0) == '' && up.otherAp(up.newState(0), B1, null, 0) == '', 'no scan result');
+ok(up.otherAp(up.newState(0), 'c0:00:00:00:00:09', air, 0) == '', 'own access point not in the list: name unknown');
+s = up.newState(0); up.step(s, joined({}), 0); up.step(s, joined({}), 20);
+ok(up.otherAp(s, B3, air, 21) == B2, 'an access point without an address is not tried again');
+up.step(s, joined({ cfg_id: 'B' }), 30);
+ok(up.otherAp(s, B3, air, 31) == B1, 'pressing Connect starts over');
 print(fails ? 'FAILED\n' : '[PASS] uplink decisions\n');
 exit(fails ? 1 : 0);

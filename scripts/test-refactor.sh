@@ -407,6 +407,58 @@ else
   fail "Log download is broken"
 fi
 
+# 3e. Connecting to a hotel: poa-uplinkd needs up to a minute to find an access point that gives an address
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const read = (f) => fs.readFileSync('poa-command-center/www/poa/' + f, 'utf8');
+const fn = (src, name) => src.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0];
+const app = read('app.js');
+
+// Runs the progress display with a clock of its own; steps: [from second, status]
+async function connect(steps) {
+  let now = 0, next = null, badge = {}, last = {};
+  const el = { classList: { add() {}, remove() {} }, set textContent(v) { this.t = v; badge.text = v; }, get textContent() { return this.t; } };
+  const make = new Function('$', 'setRepeaterStepUI', 'ubus', 'Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'env',
+    'const { hideBanner, toast, setLinkHealth, refreshFast, refreshSecondary, renderWifi, LAST_STATE } = env; let LAST_AP = {};' +
+    app.match(/^let REP_CONNECT = .*$/m)[0] + fn(app, 'stopRepeaterMonitor') + fn(app, 'startRepeaterMonitor') + '; return startRepeaterMonitor;');
+  const quiet = () => {};
+  make((id) => (id === 'rep-badge' ? el : { classList: el.classList }), (o) => { last = o; },
+    async () => steps.filter((s) => s[0] <= now / 1000).pop()[1], { now: () => now }, (f, ms) => { next = { f, at: now + ms }; return 1; }, quiet, quiet, quiet,
+    { hideBanner: quiet, toast: quiet, setLinkHealth: quiet, refreshFast: quiet, refreshSecondary: quiet, renderWifi: quiet, LAST_STATE: {} })('Beach');
+  while (next && now < 300000) {
+    const n = next;
+    next = null;
+    now = n.at;
+    await n.f();
+    if (/Timed Out|Connected:/.test(badge.text)) break;
+  }
+  return { badge: badge.text, sec: Math.round(now / 1000), msg: last.msg };
+}
+const scanning = { state: 'scanning' }, dhcp = { state: 'dhcp', uplink_reason: 'no_address' }, up = { state: 'connected', connected: true, ssid: 'Beach', ip: '192.0.2.10/24' };
+// What the first page says meanwhile
+function home(uplink) {
+  const LAST_STATE = { ov: { guard_running: true, uplink }, rep: {}, fm: { mode: 'travel' } };
+  return new Function('LAST_STATE', 'CURRENT_EXIT', 'ACTIVE_ROUTER_MODE', 'MODE_NAMES', 'pickOther', 'goWifi', fn(read('home.js'), 'homeStatus') + '; return homeStatus();')(LAST_STATE, '', 'travel', {}, ['Choose a Wi-Fi'], () => {});
+}
+(async () => {
+  let r = await connect([[0, scanning], [8, dhcp], [33, { state: 'authenticating' }], [40, dhcp], [55, up]]);
+  assert.strictEqual(r.badge, 'Connected: Beach', `gave up after ${r.sec} s although another access point was found`);
+  r = await connect([[0, scanning]]);
+  assert(r.badge === 'Timed Out' && r.sec <= 33, `network not found: ${JSON.stringify(r)}`);
+  r = await connect([[0, scanning], [8, dhcp]]);
+  assert(r.badge === 'Timed Out' && r.sec >= 75 && r.sec <= 100 && /no address/.test(r.msg), `no address at all: ${JSON.stringify(r)}`);
+  assert(/no address/.test(home({ phase: 'ok', ssid: 'Beach', reason: 'no_address' }).join(' ')), 'first page says nothing about the missing address');
+  assert(/Lock BSSID/.test(home({ phase: 'ok', ssid: 'Beach', reason: 'no_address_locked' }).join(' ')), 'first page does not mention the lock');
+  assert(!/no address/.test(home({ phase: 'ok', ssid: 'Beach', reason: '' }).join(' ')), 'false alarm on the first page');
+})().catch((e) => { console.error(e.message); process.exit(1); });
+NODE
+then
+  pass "Repeater page waits while the router looks for an access point that gives an address"
+else
+  fail "Repeater page gives up too early or hides the missing address"
+fi
+
 # 4. JSON validation
 while IFS= read -r jf; do
   if jq empty "$jf" >/dev/null 2>&1; then
@@ -502,6 +554,7 @@ SH_FILES=(
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
   scripts/test-rootfs-inner.sh
+  scripts/test-uplinkd-inner.sh
   scripts/find-usign.sh
   scripts/make-keys.sh
   scripts/sign-latest.sh
@@ -1396,6 +1449,7 @@ function connect() {
 					]
 				};
 			}
+			if (obj == 'network.interface.trm_wwan' && method == 'status' && access('/tmp/ucmock/no-wwan')) return { up: false, pending: true };
 			if (obj == 'network.interface.trm_wwan' && method == 'status') {
 				return {
 					uptime: 42,
@@ -1565,7 +1619,7 @@ chmod +x "$UCTEST_DIR/mockbin/"*
 
 cat > "$UCTEST_DIR/test-plugins.uc" <<'EOF'
 'use strict';
-import { readfile, writefile, access } from 'fs';
+import { readfile, writefile, access, unlink } from 'fs';
 import * as uloop from 'uloop';
 import * as socket from 'socket';
 import * as rpc from 'poa.rpc';
@@ -1692,6 +1746,16 @@ for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 
 	assert(exists(repSt, f), 'repeater.status missing field: ' + f);
 }
 assert(repSt.ssid == 'Hotel "VIP" 2.4G' && repSt.channel == '6', 'repeater.status failed to recover quoted SSID/channel via wpa_supplicant: ' + sprintf('%J', repSt));
+// Wi-Fi connected, but no address: say what is going on instead of just waiting
+writefile('/tmp/ucmock/no-wwan', '1');
+for (let t in [ [ 'no_address', 'another access point' ], [ 'no_address_locked', 'Lock BSSID' ], [ '', '' ] ]) {
+	writefile('/tmp/run/poa-uplink.json', sprintf('%J', { phase: 'ok', reason: t[0] }));
+	const st = rep.status.call({ args: {} });
+	assert(st.state == 'dhcp' && st.uplink_reason == t[0], `no address: ${st}`);
+	assert(t[1] ? index(st.error_hint, t[1]) >= 0 : st.error_hint == '', `hint for '${t[0]}': ${st.error_hint}`);
+}
+unlink('/tmp/ucmock/no-wwan');
+unlink('/tmp/run/poa-uplink.json');
 const scanRes = runJobToDone(rep, 'scan', {});
 assert(type(scanRes.results) == 'array' && length(scanRes.results) == 1, 'repeater.scan async result invalid');
 assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: '' } }).rc == 1, 'repeater must not fall back to an open network');

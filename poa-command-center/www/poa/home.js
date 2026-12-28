@@ -82,6 +82,8 @@ function homeStatus() {
     return ['amber', `${net} ${why}`, 'The router keeps looking and joins a saved network as soon as it sees one.', pickOther];
   }
   if (up.phase === 'lost' || up.phase === 'trying') return ['amber', `Connecting to ${net}...`, 'This takes up to half a minute.'];
+  if (up.reason === 'no_address') return ['amber', `${net} gives no address`, 'The Wi-Fi works, but gives the router no address. It looks for another access point of the same network.', pickOther];
+  if (up.reason === 'no_address_locked') return ['amber', `${net} gives no address`, 'The locked access point gives the router no address. Clear Lock BSSID on the Wi-Fi page, then connect again.', ['Open Wi-Fi', goWifi], pickOther];
   if (ov.wan_up) return ['amber', 'Connected, but no internet', `The network behind ${via} answers, but the internet does not.`, null, pickOther];
   return ['gray', 'No internet yet', 'Pick a Wi-Fi, or plug an internet cable into the WAN port.', pickOther];
 }

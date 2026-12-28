@@ -2,6 +2,7 @@
 // Keeps the router reachable and online while travelling:
 //  - brings the router's own Wi-Fi back when the uplink Wi-Fi is gone or refuses the password
 //  - remembers networks that worked and rejoins them when they are in range
+//  - moves to another access point of the same network when the current one gives no address
 //  - finds the hotel sign-in page and lets its address through dnsmasq
 //  - switches the setup Wi-Fi off if nobody finishes the first setup
 //  - looks for a newer firmware once a day and leaves the answer for the first page
@@ -37,15 +38,22 @@ let savedId = '';
 let scanning = false;
 let lastJson = '';
 let kicked = 0;
+let lastReason = '';
 
 function wpa(command) {
 	const r = rpc.ubCall(`wpa_supplicant.${STA}`, 'control', { command: command });
 	return type(r?.result) == 'string' ? r.result : null;
 }
 
-function wpaState() {
-	const m = match(wpa('STATUS') || '', /(^|\n)wpa_state=([A-Z0-9_]+)/);
-	return m ? m[2] : '';
+function wpaStatus() {
+	const raw = wpa('STATUS') || '';
+	const state = match(raw, /(^|\n)wpa_state=([A-Z0-9_]+)/);
+	const bssid = match(raw, /(^|\n)bssid=([0-9a-f:]{17})/);
+	return { state: state ? state[2] : '', bssid: bssid ? bssid[2] : '' };
+}
+
+function hasAddress() {
+	return !!rpc.ubCall('network.interface.trm_wwan', 'status', {})?.['ipv4-address']?.[0];
 }
 
 function netId(n) { return `${n.ssid}\n${n.encryption}\n${n.key}`; }
@@ -57,6 +65,7 @@ function currentNet(u) {
 		encryption: u.get('wireless', 'rep_sta', 'encryption') || 'none',
 		key: u.get('wireless', 'rep_sta', 'key') || '',
 		macaddr: u.get('wireless', 'rep_sta', 'macaddr') || '',
+		bssid: u.get('wireless', 'rep_sta', 'bssid') || '',
 		enabled: u.get('wireless', 'rep_sta', 'disabled') != '1' && u.get('wireless', 'radio0', 'disabled') != '1'
 	};
 }
@@ -121,6 +130,18 @@ function rescue() {
 		if (st.phase != 'rescue' || apIsUp()) return;
 		rpc.ubCall('hostapd', 'apsta_state', { phy: 'phy0', up: true });
 	});
+}
+
+// The settings stay as they are: the next start may find a healthy access point by itself
+function move(bssid) {
+	const ap = up.otherAp(st, bssid, wpa('SCAN_RESULTS'), now());
+	if (!ap) {
+		// Refreshes the list for the next try, without letting wpa_supplicant switch by itself
+		wpa('SCAN TYPE=ONLY');
+		return;
+	}
+	note(`Trying another access point of '${st.target}': ${ap}`);
+	wpa(`ROAM ${ap}`);
 }
 
 function join(net, current) {
@@ -291,7 +312,9 @@ function tick() {
 	const u = openUci();
 	const cur = currentNet(u);
 	const id = cur ? netId(cur) : '';
-	const state = cur?.enabled ? wpaState() : '';
+	const link = cur?.enabled ? wpaStatus() : { state: '', bssid: '' };
+	const state = link.state;
+	const hasIp = state == 'COMPLETED' && hasAddress();
 	const ot = (guard.mode ?? 'travel') != 'travel';
 	const searching = cur?.enabled && state && state != 'COMPLETED';
 
@@ -318,21 +341,27 @@ function tick() {
 		cfg_id: id,
 		ssid: cur?.ssid ?? '',
 		wpa_state: state,
+		bssid: link.bssid,
+		has_ip: hasIp,
+		pinned: !!cur?.bssid,
 		temp_disabled: searching && index(wpa('LIST_NETWORKS') || '', 'TEMP-DISABLED') >= 0,
 		verified: length(filter(knownNets(u), (n) => netId(n) == id)) > 0,
 		// Somebody works on a line over the router's Wi-Fi: search rarely, joining interrupts them
 		quiet: ot && apClients() > 0
 	}, now());
 
+	if (st.reason != lastReason) {
+		lastReason = st.reason;
+		if (index(st.reason, 'no_address') == 0)
+			note(`'${st.target}' gives no address through access point ${link.bssid}${cur?.bssid ? ', which is locked in the settings' : ''}`);
+	}
 	if (act == 'rescue') rescue();
 	else if (act == 'scan') scan();
+	else if (act == 'move') move(link.bssid);
 
-	if (st.phase == 'ok' && savedId != id) {
-		const wwan = rpc.ubCall('network.interface.trm_wwan', 'status', {});
-		if (wwan?.['ipv4-address']?.[0]) {
-			remember(cur);
-			savedId = id;
-		}
+	if (st.phase == 'ok' && hasIp && savedId != id) {
+		remember(cur);
+		savedId = id;
 	}
 
 	watchPortal(guard);
