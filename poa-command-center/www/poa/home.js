@@ -45,65 +45,195 @@ function waitingText(rep) {
   return `'${name}' ${why}. The router keeps its own Wi-Fi on and joins a saved network as soon as it sees one.`;
 }
 
-const goWifi = () => switchTab('wifi');
-const pickOther = ['Choose a Wi-Fi', () => { switchTab('wifi'); $('rep-scan-btn').click(); }];
+let HOME_JOIN = null;    // our own attempt to join: { phase, ssid, msg, at }, see homeState
+let HOME_NET = null;     // the network whose password is asked, or that was tried last
+let HOME_ASK = false;    // the password form is open
+let HOME_PICK = false;   // choosing a Wi-Fi although there is a connection
+let HOME_SCANNED = false;
+let HOME_DRAWN = {};
 
-function homeStatus() {
-  const ov = LAST_STATE.ov || {};
+const JOIN_MSGS = ['', 'Starting the radio.', 'Looking for the network.', 'Checking the password.', 'Getting an address.'];
+
+function homeJoin(phase, ssid, step) {
+  HOME_JOIN = phase ? { phase, ssid, msg: JOIN_MSGS[step || 0], at: Date.now() } : null;
+  if (!phase) return;
+  HOME_PICK = HOME_ASK = false;
+  if (phase === 'checking') HOME_NET = null;
+  renderHome();
+}
+
+const HOME_ACTS = {
+  restart: ['Restart router', () => $('sys-reboot-btn').click()],
+  devices: ['Show the devices', () => {
+    switchTab('krones');
+    const dir = $('ndc-dir-card');
+    if (!dir.classList.contains('hidden')) dir.scrollIntoView({ block: 'start' });
+  }],
+  disconnect: ['Disconnect from line', () => $('line-disconnect-btn').click()],
+  // Opened from this device, so the hotel page sees a normal browser
+  portal: ['Open sign-in page', () => {
+    const url = ((LAST_STATE.ov || {}).uplink || {}).portal_url || '';
+    window.open(/^https?:\/\//.test(url) ? url : 'http://neverssl.com/', '_blank', 'noopener');
+  }],
+  pick: ['Choose another Wi-Fi', () => {
+    HOME_JOIN = null;
+    HOME_PICK = true;
+    renderHome();
+    runWifiScan();
+  }],
+  wifi: ['Open Wi-Fi', () => switchTab('wifi')],
+  unpick: ['Cancel', () => { HOME_PICK = false; renderHome(); }],
+  password: ['Enter password', () => {
+    const ssid = (HOME_JOIN || {}).ssid || ((LAST_STATE.ov || {}).uplink || {}).ssid || '';
+    askPassword(HOME_NET && HOME_NET.ssid === ssid ? HOME_NET : { ssid, encryption: (savedNets().find(n => n.ssid === ssid) || {}).encryption || 'psk2' });
+  }],
+  retry: ['Try again', () => {
+    const net = HOME_NET || { ssid: HOME_JOIN.ssid, encryption: 'psk2' };
+    if (net.password || net.encryption === 'none' || isSavedNet(net.ssid)) joinFromHome(net);
+    else askPassword(net);
+  }]
+};
+
+function askPassword(net) {
+  HOME_NET = net;
+  HOME_ASK = true;
+  $('home-pass-label').textContent = `Password for '${net.ssid}'`;
+  $('home-pass').value = '';
+  $('home-pass').type = 'password';
+  $('home-pass-eye').textContent = 'Show';
+  $('home-join-err').textContent = '';
+  renderHome();
+  $('home-pass').focus();
+}
+
+async function joinFromHome(net) {
+  HOME_NET = net;
+  const err = await joinWifi({
+    ssid: net.ssid, password: net.password || '', encryption: net.encryption, channel: String(net.channel || ''), bssid: '', macaddr: ''
+  });
+  if (!err) return;
+  if (HOME_ASK) $('home-join-err').textContent = err;
+  else toast(err, 'error', 5500);
+}
+
+$('home-pass-eye').onclick = () => {
+  const show = $('home-pass').type === 'password';
+  $('home-pass').type = show ? 'text' : 'password';
+  $('home-pass-eye').textContent = show ? 'Hide' : 'Show';
+};
+$('home-join').onsubmit = (e) => {
+  e.preventDefault();
+  $('home-join-err').textContent = '';
+  // An empty field would silently use the saved password that was just refused
+  if (!$('home-pass').value) $('home-join-err').textContent = 'Enter the Wi-Fi password.';
+  else withBusy(e.submitter || $('home-join').querySelector('[type=submit]'), 'Connecting...', () => joinFromHome({ ...HOME_NET, password: $('home-pass').value }));
+};
+$('home-join-cancel').onclick = () => { HOME_ASK = false; renderHome(); };
+$('home-scan-btn').onclick = () => runWifiScan();
+
+// Write only what changed: the page refreshes every 5 seconds and must not lose focus
+function homeDraw(id, html, wire) {
+  if (HOME_DRAWN[id] === html) return;
+  HOME_DRAWN[id] = html;
+  $(id).innerHTML = html;
+  $(id).querySelectorAll('[data-i]').forEach(b => { b.onclick = () => wire(Number(b.dataset.i)); });
+}
+
+const homeRow = (title, sub, end, i) => {
+  const body = `<span class="home-row-txt"><strong>${esc(title)}</strong>${sub ? `<span class="home-sub">${esc(sub)}</span>` : ''}</span>${end || ''}`;
+  return i === undefined ? `<div class="home-row">${body}</div>`
+    : `<button type="button" class="home-row" data-i="${i}">${body}<span class="home-chev" aria-hidden="true">›</span></button>`;
+};
+
+function homeNets() {
   const rep = LAST_STATE.rep || {};
-  const up = ov.uplink || {};
-  const mode = (LAST_STATE.fm || {}).mode || ACTIVE_ROUTER_MODE;
-  const net = up.ssid ? `'${up.ssid}'` : 'The saved Wi-Fi';
-  const via = rep.connected ? `Wi-Fi '${rep.ssid}'` : 'the WAN cable';
-  const exit = CURRENT_EXIT ? ' All traffic goes through your Tailscale exit node.' : '';
+  const near = PoaHome.groupNetworks(LAST_SCAN_APS);
+  const away = savedNets().filter(n => !near.some(ap => ap.ssid === n.ssid));
+  const all = near.map(ap => ({ ssid: ap.ssid, channel: ap.channel, encryption: PoaHome.joinType(ap), signal: ap.signal })).concat(away);
+  const row = (n, i) => {
+    if (rep.connected && rep.ssid === n.ssid) return homeRow(n.ssid, 'Connected', wifiBarsSvg(n.signal ?? rep.signal));
+    if (n.signal === undefined) return homeRow(n.ssid, near.length ? 'Not seen now. Joins by itself when it is in range.' : 'Saved', '', i);
+    if (!n.encryption) return homeRow(n.ssid, 'Needs a user name or is too old. This router cannot join it.', wifiBarsSvg(n.signal));
+    return homeRow(n.ssid, isSavedNet(n.ssid) ? 'Saved' : (n.encryption === 'none' ? 'Open' : 'Needs a password'), wifiBarsSvg(n.signal), i);
+  };
+  const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => row(n, from + k)).join('')}</div>` : '';
+  const empty = near.length ? '' : `<p class="home-sub">${SCAN_IN_FLIGHT ? 'Looking for networks...' : (HOME_SCANNED ? 'No networks found.' : '')}</p>`;
+  homeDraw('home-nets-list', list('Nearby', 0, near.length) + empty + list('Your networks', near.length, all.length), i => {
+    const n = all[i];
+    if (n.encryption === 'none' || isSavedNet(n.ssid)) joinFromHome(n);
+    else askPassword(n);
+  });
+  $('home-scan-btn').disabled = SCAN_IN_FLIGHT;
+  $('home-scan-btn').textContent = SCAN_IN_FLIGHT ? 'Looking...' : 'Look again';
+}
 
-  if (!ov.guard_running && ov.uptime_sec > 120) {
-    return ['red', 'The router needs a restart', 'Its control service is not running.', ['Restart', () => $('sys-reboot-btn').click()]];
+function homeRows(kind, exit) {
+  const ov = LAST_STATE.ov, fm = LAST_STATE.fm || {}, n = (ov.clients || []).length;
+  const vpn = ['VPN', PoaHome.vpnText(LAST_STATE.ts, ov.wg_status, exit), '', () => switchTab('vpn')];
+  const lines = (fm.profiles || []).length;
+  const rows = [];
+  if (kind.startsWith('line')) {
+    // Only an address the router really has: after a conflict it has none
+    if (/^\d/.test(ov.eth1_ip || '')) rows.push(['Router address on the line', '', `<span class="mono">${esc(ov.eth1_ip.split('/')[0])}</span>`]);
+    rows.push(['Internet', ov.internet_ok ? `Works through ${PoaHome.wifiUplink(LAST_STATE) ? `Wi-Fi '${PoaHome.wifiUplink(LAST_STATE)}'` : 'the uplink'}` : 'No connection']);
+    rows.push(vpn);
+  } else {
+    if (kind === 'online') {
+      const ssid = PoaHome.wifiUplink(LAST_STATE);
+      const sig = Number((LAST_STATE.rep || {}).signal);
+      const good = !sig ? '' : sig >= -68 ? ', good signal' : sig >= -78 ? ', fair signal' : ', weak signal';
+      rows.push(ssid ? ['Wi-Fi', ssid + good, '<span class="home-link">Change</span>', HOME_ACTS.pick[1]]
+        : ['WAN cable', 'Internet comes through the cable', '<span class="home-link">Use Wi-Fi</span>', HOME_ACTS.pick[1]]);
+      rows.push(vpn);
+    }
+    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => showTool('clients-card')]);
+    rows.push(['Going to a machine?', lines ? 'Connect to a saved line' : 'Set up a line', '', () => switchTab('krones')]);
   }
-  if (mode && mode !== 'travel') {
-    const inet = ov.internet_ok ? `Internet works through ${via}.` : 'No internet connection.';
-    return [ov.last_error ? 'red' : 'green', `Connected to a line (${MODE_NAMES[mode] || mode})`, ov.last_error || inet,
-      ['Disconnect from line', () => $('line-disconnect-btn').click()]];
-  }
-  if (ov.captive_portal) {
-    // Opened from this device, so the hotel page sees a normal browser
-    return ['amber', 'This Wi-Fi wants you to sign in first', 'Open its page, sign in, and come back. All your devices are then online.',
-      ['Open sign-in page', () => window.open(/^https?:\/\//.test(up.portal_url || '') ? up.portal_url : 'http://neverssl.com/', '_blank', 'noopener')], ['Choose another Wi-Fi', pickOther[1]]];
-  }
-  if (ov.internet_ok) return ['green', 'You are online', `Through ${via}.${exit}`, null, ['Change Wi-Fi', goWifi]];
-  if (up.phase === 'rescue') {
-    if (up.reason === 'refused') return ['red', `${net} refused the password`, 'Enter the password again.', ['Enter password', () => {
-      switchTab('wifi');
-      $('rep-ssid').value = up.ssid;
-      $('rep-pass').value = '';
-      $('rep-pass').focus();
-    }], pickOther];
-    const why = up.reason === 'no_answer' ? 'does not answer' : 'is not in range';
-    return ['amber', `${net} ${why}`, 'The router keeps looking and joins a saved network as soon as it sees one.', pickOther];
-  }
-  if (up.phase === 'lost' || up.phase === 'trying') return ['amber', `Connecting to ${net}...`, 'This takes up to half a minute.'];
-  if (up.reason === 'no_address') return ['amber', `${net} gives no address`, 'The Wi-Fi works, but gives the router no address. It looks for another access point of the same network.', pickOther];
-  if (up.reason === 'no_address_locked') return ['amber', `${net} gives no address`, 'The locked access point gives the router no address. Clear Lock BSSID on the Wi-Fi page, then connect again.', ['Open Wi-Fi', goWifi], pickOther];
-  if (ov.wan_up) return ['amber', 'Connected, but no internet', `The network behind ${via} answers, but the internet does not.`, null, pickOther];
-  return ['gray', 'No internet yet', 'Pick a Wi-Fi, or plug an internet cable into the WAN port.', pickOther];
+  homeDraw('home-rows', rows.map((r, i) => homeRow(r[0], r[1], r[2], r[3] ? i : undefined)).join(''), i => rows[i][3]());
 }
 
 function renderHome() {
-  if (!LAST_STATE.ov || LAST_STATE.ov.uptime_sec === undefined) return;
-  const [color, title, msg, main, second] = homeStatus();
-  const fresh = LAST_STATE.ov.update_version || '';
+  const ov = LAST_STATE.ov;
+  if (!ov || ov.uptime_sec === undefined) return;
+  const fm = LAST_STATE.fm || {};
+  // The router takes a moment to test the internet after joining
+  if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
+  const line = ((fm.profiles || []).find(p => p.id === fm.active_profile) || {}).name || '';
+  const exit = CURRENT_EXIT ? $('kpi-exit').textContent : '';
+  const mode = fm.mode || '';
+  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, mode, modeName: MODE_NAMES[mode] || mode, line, exit, join: HOME_JOIN, picking: HOME_PICK });
+
+  $('home-state').className = 'home-state ' + st.color;
+  [['home-label', st.label], ['home-title', st.title], ['home-msg', st.msg]].forEach(([id, txt]) => {
+    if ($(id).textContent !== txt) $(id).textContent = txt;
+  });
+  const ask = HOME_ASK && mode === 'travel' && st.kind !== 'joining';
+  $('home-join').classList.toggle('hidden', !ask);
+  [$('home-btn'), $('home-btn2')].forEach((btn, i) => {
+    const act = HOME_ACTS[st.acts[i]];
+    btn.classList.toggle('hidden', !act);
+    if (!act) return;
+    if (btn.textContent !== act[0]) btn.textContent = act[0];
+    btn.onclick = act[1];
+  });
+  $('home-btn').classList.toggle('primary', st.main);
+  $('home-btn').classList.toggle('ghost', !st.main);
+  $('home-acts').classList.toggle('hidden', !st.acts.length || ask);
+  $('home-steps').classList.toggle('hidden', st.kind !== 'portal' || ask);
+  $('home-nets').classList.toggle('hidden', !st.nets || ask);
+  if (st.nets) homeNets();
+  $('home-rows').classList.toggle('hidden', st.kind === 'loading');
+  if (st.kind !== 'loading') homeRows(st.kind, exit);
+
+  const fresh = ov.update_version || '';
   $('home-update').classList.toggle('hidden', !fresh);
   $('home-update-txt').textContent = fresh ? `Version ${fresh} is available.` : '';
-  $('home-dot').className = 'home-dot ' + color;
-  if ($('home-title').textContent !== title) $('home-title').textContent = title;
-  if ($('home-msg').textContent !== msg) $('home-msg').textContent = msg;
-  [[$('home-btn'), main], [$('home-btn2'), second]].forEach(([btn, act]) => {
-    btn.classList.toggle('hidden', !act);
-    if (act) {
-      btn.textContent = act[0];
-      btn.onclick = act[1];
-    }
-  });
+
+  // Look for networks once by itself; every scan briefly disturbs the router's own Wi-Fi
+  if (!HOME_SCANNED && (st.kind === 'none' || st.kind === 'missing') && LAST_STATE.rep && ACTIVE_TAB === 'overview' && !ov.setup_pending && !ov.transition_in_progress) {
+    HOME_SCANNED = true;
+    runWifiScan();
+  }
 }
 
 // --- Saved networks -------------------------------------------------------

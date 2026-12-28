@@ -218,6 +218,7 @@ done
 for js in \
   poa-command-center/www/poa/ndc.js \
   poa-command-center/www/poa/app.js \
+  poa-command-center/www/poa/home-state.js \
   poa-command-center/www/poa/home.js \
   poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
@@ -230,6 +231,12 @@ for js in \
     fail "JS syntax ERROR: $js"
   fi
 done
+
+if node scripts/test-home-state.js; then
+  pass "Home page: every situation shows the right status and next step"
+else
+  fail "Home page status test failed"
+fi
 
 # 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
 if python3 - "$UCTEST_DIR" <<'PY'
@@ -420,12 +427,12 @@ async function connect(steps) {
   let now = 0, next = null, badge = {}, last = {};
   const el = { classList: { add() {}, remove() {} }, set textContent(v) { this.t = v; badge.text = v; }, get textContent() { return this.t; } };
   const make = new Function('$', 'setRepeaterStepUI', 'ubus', 'Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'env',
-    'const { hideBanner, toast, setLinkHealth, refreshFast, refreshSecondary, renderWifi, LAST_STATE } = env; let LAST_AP = {};' +
+    'const { homeJoin, hideBanner, toast, setLinkHealth, refreshFast, refreshSecondary, renderWifi, LAST_STATE } = env; let LAST_AP = {};' +
     app.match(/^let REP_CONNECT = .*$/m)[0] + fn(app, 'stopRepeaterMonitor') + fn(app, 'startRepeaterMonitor') + '; return startRepeaterMonitor;');
   const quiet = () => {};
   make((id) => (id === 'rep-badge' ? el : { classList: el.classList }), (o) => { last = o; },
     async () => steps.filter((s) => s[0] <= now / 1000).pop()[1], { now: () => now }, (f, ms) => { next = { f, at: now + ms }; return 1; }, quiet, quiet, quiet,
-    { hideBanner: quiet, toast: quiet, setLinkHealth: quiet, refreshFast: quiet, refreshSecondary: quiet, renderWifi: quiet, LAST_STATE: {} })('Beach');
+    { homeJoin: quiet, hideBanner: quiet, toast: quiet, setLinkHealth: quiet, refreshFast: quiet, refreshSecondary: quiet, renderWifi: quiet, LAST_STATE: {} })('Beach');
   while (next && now < 300000) {
     const n = next;
     next = null;
@@ -438,8 +445,9 @@ async function connect(steps) {
 const scanning = { state: 'scanning' }, dhcp = { state: 'dhcp', uplink_reason: 'no_address' }, up = { state: 'connected', connected: true, ssid: 'Beach', ip: '192.0.2.10/24' };
 // What the first page says meanwhile
 function home(uplink) {
-  const LAST_STATE = { ov: { guard_running: true, uplink }, rep: {}, fm: { mode: 'travel' } };
-  return new Function('LAST_STATE', 'CURRENT_EXIT', 'ACTIVE_ROUTER_MODE', 'MODE_NAMES', 'pickOther', 'goWifi', fn(read('home.js'), 'homeStatus') + '; return homeStatus();')(LAST_STATE, '', 'travel', {}, ['Choose a Wi-Fi'], () => {});
+  const ov = { guard_running: true, uplink };
+  const st = require('./poa-command-center/www/poa/home-state.js').homeState({ ov, rep: {}, mode: 'travel' });
+  return [st.title, st.msg];
 }
 (async () => {
   let r = await connect([[0, scanning], [8, dhcp], [33, { state: 'authenticating' }], [40, dhcp], [55, up]]);

@@ -319,11 +319,11 @@ wireEye('rep-pass-eye', 'rep-pass');
 
 // Navigation
 const TITLES = {
-  overview: ['Overview', 'Live telemetry, throughput & UniFi-style topology'],
+  overview: ['Home', ''],
   wifi: ['Wi-Fi & Turbo RF', 'Regulatory unlock, 2.4 GHz spectrum analyzer, Repeater & AP'],
   krones: ['Krones OT Workbench', 'Industrial safe modes, ARP guard & PLC/HMI diagnostics'],
   vpn: ['VPN & Tailscale', 'Tailnet mesh, Exit Node switcher & Kernel WireGuard'],
-  system: ['Tools & System', 'Ping/TCP/DNS/Trace diagnostics, inspector & live logs']
+  system: ['Tools & System', 'Diagnostics, logs, updates, network map & router health']
 };
 
 window.switchTab = function(tab) {
@@ -333,6 +333,7 @@ window.switchTab = function(tab) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
+  document.querySelector('.main').classList.toggle('at-home', tab === 'overview');
   $('page-title').textContent = TITLES[tab][0];
   $('page-sub').textContent = TITLES[tab][1];
   if (Date.now() - LAST_SEC_TS > 5000) refreshSecondary();
@@ -342,9 +343,14 @@ window.switchTab = function(tab) {
 
 document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
+function showTool(id) {
+  switchTab('system');
+  $(id).scrollIntoView({ block: 'start' });
+}
+
 // Command Palette (Ctrl+K / Cmd+K) with full keyboard navigation
 const CMD_ACTIONS = [
-  { name: 'Go to Overview', hint: 'Tab', run: () => switchTab('overview') },
+  { name: 'Go to Home', hint: 'Tab', run: () => switchTab('overview') },
   { name: 'Go to Wi-Fi & Turbo RF', hint: 'Tab', run: () => switchTab('wifi') },
   { name: 'Go to Krones OT Workbench', hint: 'Tab', run: () => switchTab('krones') },
   { name: 'Go to VPN & Tailscale', hint: 'Tab', run: () => switchTab('vpn') },
@@ -355,6 +361,8 @@ const CMD_ACTIONS = [
   { name: 'Toggle Tailscale Exit Node (Direct ↔ Exit)', hint: 'VPN', run: () => $('quick-exit-btn').click() },
   { name: 'Probe Krones PLC (.2) & HMI VNC (.250)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-probe-btn').click(); } },
   { name: 'Find Free Technician IPs (ARP)', hint: 'Krones', run: () => { switchTab('krones'); $('fm-scan-btn').click(); } },
+  { name: 'Show Map, Router Health & Traffic', hint: 'Tools', run: () => showTool('tools-live') },
+  { name: 'Show Connected Clients', hint: 'Tools', run: () => showTool('clients-card') },
   { name: 'Check for Updates', hint: 'System', run: () => { switchTab('system'); $('upd-check-btn').click(); } },
   { name: 'Download Support Report', hint: 'System', run: () => { switchTab('system'); $('rpt-btn').click(); } },
   { name: 'Inspect Live Routes & Services', hint: 'Tools', run: () => { switchTab('system'); refreshInspector(); } },
@@ -434,6 +442,8 @@ function logout() {
   clearInterval(SLOW_TIMER);
   clearInterval(LOG_AUTO_TIMER);
   stopRepeaterMonitor();
+  HOME_NET = null;
+  HOME_PICK = HOME_ASK = false;
   setLinkHealth(true);
   LOG_AUTO_TIMER = null;
   $('app-shell').classList.add('hidden');
@@ -690,7 +700,7 @@ function renderOverviewMetrics(ov) {
     }
   }
 
-  // Update topbar Smart pill & Overview advisory banner from overview
+  // Update topbar Smart pill & the suggestion on Home
   const sp = ov.smart_policy || 'suggest';
   const spLabel = ov.smart_needs_action ? 'Smart Suggestion' : ('Smart: ' + (sp === 'auto' ? 'Auto' : (sp === 'suggest' ? 'Suggest' : 'Off')));
   $('top-smart-pill').textContent = spLabel;
@@ -848,6 +858,7 @@ function stopRepeaterMonitor() {
   REP_CONNECT.tickTimer = null;
   REP_CONNECT.collapseTimer = null;
   REP_CONNECT.active = false;
+  homeJoin(null);
 }
 
 function setRepeaterStepUI(opts) {
@@ -1436,6 +1447,7 @@ let SCAN_IN_FLIGHT = false;
 async function runWifiScan() {
   if (SCAN_IN_FLIGHT) return;
   SCAN_IN_FLIGHT = true;
+  renderHome();
   const b1 = $('rep-scan-btn'), b2 = $('spec-scan-btn');
   const h1 = b1.innerHTML, h2 = b2.innerHTML;
   b1.disabled = true; b2.disabled = true;
@@ -1453,15 +1465,7 @@ async function runWifiScan() {
 
     renderSpectrumPanel();
 
-    const best = {};
-    raw.forEach(ap => {
-      if (!best[ap.ssid] || (ap.signal || -100) > (best[ap.ssid].signal || -100)) {
-        best[ap.ssid] = { ...ap, count: (best[ap.ssid]?.count || 0) + 1 };
-      } else {
-        best[ap.ssid].count++;
-      }
-    });
-    const list = Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
+    const list = PoaHome.groupNetworks(raw);
     if (!list.length) { $('rep-scan-results').innerHTML = '<p class="muted sm">No networks found. Click Scan again.</p>'; return; }
     const curSsid = (LAST_STATE.rep && LAST_STATE.rep.connected) ? LAST_STATE.rep.ssid : '';
     $('rep-scan-results').innerHTML = `<table>
@@ -1491,6 +1495,7 @@ async function runWifiScan() {
   } catch (e) { toast('Scan error: ' + e.message, 'error'); }
   finally {
     SCAN_IN_FLIGHT = false;
+    renderHome();
     b1.classList.remove('is-busy'); b2.classList.remove('is-busy');
     b1.innerHTML = h1; b2.innerHTML = h2;
     b1.disabled = false; b2.disabled = false;
@@ -1553,6 +1558,7 @@ function startRepeaterMonitor(targetSsid) {
   REP_CONNECT.joined = false;
   REP_CONNECT.prevSsid = (LAST_STATE.rep && LAST_STATE.rep.ssid) || '';
   REP_CONNECT.prevConnected = !!(LAST_STATE.rep && LAST_STATE.rep.connected);
+  homeJoin('busy', targetSsid);
   hideBanner('rep-err');
   $('rep-connected-box').classList.add('hidden');
   $('rep-info').classList.add('hidden');
@@ -1580,6 +1586,7 @@ function startRepeaterMonitor(targetSsid) {
     if (elapsedMs >= (REP_CONNECT.joined ? 90000 : 30000)) {
       const lastRep = LAST_STATE.rep || {};
       stopRepeaterMonitor();
+      homeJoin('timeout', targetSsid);
       $('rep-badge').textContent = 'Timed Out';
       $('rep-badge').className = 'badge amber';
       setRepeaterStepUI({
@@ -1613,6 +1620,7 @@ function startRepeaterMonitor(targetSsid) {
         });
       } else if (rep.state === 'connected' && (rep.ssid === targetSsid || elapsedMs >= 4000)) {
         stopRepeaterMonitor();
+        homeJoin('checking', rep.ssid || targetSsid);
         $('rep-badge').textContent = 'Connected: ' + (rep.ssid || targetSsid);
         $('rep-badge').className = 'badge green';
         setRepeaterStepUI({
@@ -1638,6 +1646,7 @@ function startRepeaterMonitor(targetSsid) {
         return;
       } else if (rep.state === 'auth_failed') {
         stopRepeaterMonitor();
+        homeJoin(/rejected/.test(rep.error_hint || '') ? 'rejected' : 'refused', targetSsid);
         $('rep-badge').textContent = 'Auth Failed';
         $('rep-badge').className = 'badge red';
         setRepeaterStepUI({
@@ -1654,6 +1663,7 @@ function startRepeaterMonitor(targetSsid) {
         if (!rep.connected) REP_CONNECT.hadReload = true;
         const stepMap = { starting: 1, scanning: 2, authenticating: 2, handshake: 3, dhcp: 4 };
         const cur = stepMap[rep.state] || 2;
+        homeJoin('busy', targetSsid, cur);
         const msgs = {
           1: 'Reloading wireless configuration...',
           2: `Scanning & associating with "${targetSsid}"...`,
@@ -1705,45 +1715,34 @@ $('rep-act-cancel').onclick = () => $('rep-disc-btn').click();
   });
 });
 
+// Starts joining a network and follows it. Returns '' once started, or what is wrong.
+async function joinWifi(net) {
+  const { ssid, password, encryption, channel, bssid, macaddr } = net;
+  if (!ssid) return 'Enter or select an upstream Wi-Fi network first.';
+  if (encryption !== 'none') {
+    if (!password && !isSavedNet(ssid)) return 'Enter the Wi-Fi password.';
+    if (password && (password.length < 8 || password.length > 63)) return 'The Wi-Fi password has 8 to 63 characters.';
+  }
+  try {
+    const r = await ubus('luci.repeater', 'connect', { ssid, password, encryption, channel, bssid, macaddr });
+    if (r.rc !== 0) return r.output || 'Failed to start repeater connection.';
+  } catch (e) { return 'The router did not answer: ' + e.message; }
+  REP_SELECTED_SSID = ssid;
+  startRepeaterMonitor(ssid);
+  return '';
+}
+
 $('rep-conn-btn').onclick = async () => {
   hideBanner('rep-err');
-  const ssid = $('rep-ssid').value.trim();
-  const pass = $('rep-pass').value;
-  const enc = $('rep-enc').value;
-  if (!ssid) {
-    setBanner('rep-err', 'Enter or select an upstream Wi-Fi network first.', 'error');
-    $('rep-ssid').focus();
-    return;
-  }
-  if (enc !== 'none' && !pass && !isSavedNet(ssid)) {
-    setBanner('rep-err', 'Enter the Wi-Fi password, or switch Security to Open.', 'error');
-    $('rep-pass').focus();
-    return;
-  }
-  if (enc !== 'none' && pass && (pass.length < 8 || pass.length > 63)) {
-    setBanner('rep-err', 'WPA2/WPA3 password must be between 8 and 63 characters.', 'error');
-    $('rep-pass').focus();
-    return;
-  }
-
   await withBusy($('rep-conn-btn'), 'Sending...', async () => {
-    try {
-      const r = await ubus('luci.repeater', 'connect', {
-        ssid, password: pass, encryption: enc,
-        channel: $('rep-chan').value.trim(), bssid: $('rep-bssid').value.trim(), macaddr: $('rep-mac').value.trim()
-      });
-      if (r.rc !== 0) {
-        setBanner('rep-err', r.output || 'Failed to start repeater connection.', 'error');
-        toast(r.output || 'Connect failed', 'error', 5500);
-        return;
-      }
-      REP_SELECTED_SSID = ssid;
-      toast(`Connecting to "${ssid}" — tracking live progress...`, 'info', 3500);
-      startRepeaterMonitor(ssid);
-    } catch (e) {
-      setBanner('rep-err', 'RPC error: ' + e.message, 'error');
-      toast('Connect error: ' + e.message, 'error');
-    }
+    const ssid = $('rep-ssid').value.trim();
+    const err = await joinWifi({
+      ssid, password: $('rep-pass').value, encryption: $('rep-enc').value,
+      channel: $('rep-chan').value.trim(), bssid: $('rep-bssid').value.trim(), macaddr: $('rep-mac').value.trim()
+    });
+    if (!err) return toast(`Connecting to "${ssid}" — tracking live progress...`, 'info', 3500);
+    setBanner('rep-err', err, 'error');
+    $(ssid ? 'rep-pass' : 'rep-ssid').focus();
   });
 };
 
@@ -2961,10 +2960,10 @@ $('sys-reboot-btn').onclick = async () => {
   toast('Router is rebooting (~60s)...', 'warn', 8000);
 };
 
-// Auto-resume session
-if (SID) {
-  ubus('luci.poaui', 'overview').then(showApp).catch(logout);
-}
+// Auto-resume session, once home.js is there too
+document.addEventListener('DOMContentLoaded', () => {
+  if (SID) ubus('luci.poaui', 'overview').then(showApp).catch(logout);
+});
 
 document.querySelectorAll('[data-goto]').forEach(b => { b.addEventListener('click', () => switchTab(b.dataset.goto)); });
 document.querySelectorAll('[data-tool]').forEach(b => {
