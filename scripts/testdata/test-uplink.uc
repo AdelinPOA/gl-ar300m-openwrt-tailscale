@@ -111,6 +111,13 @@ s = up.newState(0); up.step(s, joined({ quiet: true }), 0);
 ok(up.step(s, joined({ quiet: true }), 20) === null && s.reason == 'no_address', 'never interrupts somebody working on a line');
 s = up.newState(0); up.step(s, joined({ hold: true }), 0);
 ok(up.step(s, joined({ hold: true }), 50) === null, 'no move during a mode switch');
+// The password worked on the first access point. A handshake error on the next one is no wrong password.
+s = up.newState(0); up.step(s, joined({ verified: false }), 0); up.step(s, joined({ verified: false }), 20);
+const shaky = obs({ wpa_state: 'DISCONNECTED', temp_disabled: true, verified: false });
+ok(up.step(s, shaky, 25) === null && s.reason != 'refused', 'handshake error after a move is not a refused password');
+ok(up.step(s, joined({ verified: false, bssid: B2, has_ip: true }), 30) === null && s.phase == 'ok', 'and the next attempt counts');
+up.step(s, obs({ cfg_id: 'B', wpa_state: 'SCANNING', verified: false }), 40);
+ok(up.step(s, { ...shaky, cfg_id: 'B' }, 45) == 'rescue' && s.reason == 'refused', 'a new password has to prove itself again');
 // Which access point next
 const row = (b, sig, flags, ssid) => join('\t', [ b, '2437', sig, flags, ssid ]);
 const wpa2 = '[WPA2-PSK-CCMP][ESS]';

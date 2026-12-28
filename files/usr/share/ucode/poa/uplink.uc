@@ -26,7 +26,7 @@ function newState(now) {
 	return {
 		phase: 'idle', since: now, target: '', reason: '', cfg_id: '',
 		next_scan: 0, backoff: SCAN_MIN_SEC, last_blind: now, fails: {},
-		ap: '', next_move: 0, moves: 0, tried: {},
+		ap: '', next_move: 0, moves: 0, tried: {}, joined: false,
 		down_since: now, last_scan: null
 	};
 }
@@ -87,6 +87,7 @@ function step(st, o, now) {
 		st.reason = '';
 		st.ap = '';
 		st.tried = {};
+		st.joined = false;
 		delete st.fails[o.ssid];
 		if (st.phase == 'ok' || st.phase == 'idle') st.down_since = now;
 		enter(st, 'lost', now);
@@ -99,6 +100,7 @@ function step(st, o, now) {
 			delete st.fails[o.ssid];
 		}
 		st.target = o.ssid;
+		st.joined = true;
 		return checkAddress(st, o, now);
 	}
 	if (!o.wpa_state) {
@@ -114,10 +116,12 @@ function step(st, o, now) {
 
 	if (st.phase == 'lost' || st.phase == 'trying') {
 		const refused = !!o.temp_disabled;
-		const limit = (refused && !o.verified) ? 0 : (st.phase == 'trying' ? TRY_SEC : GRACE_SEC);
+		// A password that worked once is right; some access points just break off the handshake
+		const wrongKey = refused && !o.verified && !st.joined;
+		const limit = wrongKey ? 0 : (st.phase == 'trying' ? TRY_SEC : GRACE_SEC);
 		if (now - st.since < limit) return null;
 		st.reason = refused ? 'refused' : (st.phase == 'trying' ? 'no_answer' : 'out_of_range');
-		if (refused || st.phase == 'trying') block(st, st.target, now, refused && !o.verified);
+		if (refused || st.phase == 'trying') block(st, st.target, now, wrongKey);
 		enter(st, 'rescue', now);
 		st.next_scan = now + 8;
 		st.backoff = SCAN_MIN_SEC;

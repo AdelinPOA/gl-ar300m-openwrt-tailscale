@@ -117,7 +117,7 @@ function parseRecentLogDiagnostics(logText) {
 	let buf = [];
 	for (let i = start; i < length(lines); i++) {
 		const ln = lines[i];
-		if (match(ln, /poa-repeater: (connect|disconnect)-attempt/)) {
+		if (match(ln, /poa-repeater(\[[0-9]+\])?: (connect|disconnect)-attempt/)) {
 			buf = [];
 			continue;
 		}
@@ -131,6 +131,8 @@ function parseRecentLogDiagnostics(logText) {
 	last = replace(last, /^.* (wpa_supplicant\[[0-9]+\]|kernel|netifd|udhcpc\[[0-9]+\]): /, '');
 	out.last_event = substr(last, 0, 160);
 
+	// A password that worked in this attempt is right; some access points just break off the handshake
+	if (index(joined, 'Key negotiation completed') >= 0) return out;
 	if (match(joined, /WRONG_KEY|4-Way Handshake failed|pre-shared key may be incorrect|REASON_MIC_FAILURE|reason=15|reason=2 locally_generated=0/i)) {
 		out.auth_err = true;
 		out.error_hint = 'Authentication failed — check the Wi-Fi password (4-Way Handshake failed).';

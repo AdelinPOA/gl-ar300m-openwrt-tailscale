@@ -1615,6 +1615,7 @@ cat > "$UCTEST_DIR/mockbin/ts-init" <<'EOF'
 printf 'TSINIT:%s\n' "$*" >> /tmp/ucmock/calls.log
 exit 0
 EOF
+printf '#!/bin/sh\ncat /tmp/ucmock/logread 2>/dev/null\n' > "$UCTEST_DIR/mockbin/logread"
 chmod +x "$UCTEST_DIR/mockbin/"*
 
 cat > "$UCTEST_DIR/test-plugins.uc" <<'EOF'
@@ -1754,6 +1755,18 @@ for (let t in [ [ 'no_address', 'another access point' ], [ 'no_address_locked',
 	assert(st.state == 'dhcp' && st.uplink_reason == t[0], `no address: ${st}`);
 	assert(t[1] ? index(st.error_hint, t[1]) >= 0 : st.error_hint == '', `hint for '${t[0]}': ${st.error_hint}`);
 }
+// A handshake that breaks off means a wrong password only if the password never worked in this attempt
+const broken = 'daemon.notice wpa_supplicant[1]: phy0-sta0: CTRL-EVENT-DISCONNECTED bssid=c0:00:00:00:00:01 reason=15\n';
+const joinedOnce = 'daemon.notice wpa_supplicant[1]: phy0-sta0: WPA: Key negotiation completed with c0:00:00:00:00:02 [PTK=CCMP GTK=CCMP]\n';
+const attempt = 'daemon.info poa-repeater[1]: connect-attempt\n';
+for (let t in [ [ attempt + broken, 'auth_failed' ], [ attempt + joinedOnce + broken, 'dhcp' ], [ joinedOnce + attempt + broken, 'auth_failed' ] ]) {
+	writefile('/tmp/ucmock/logread', t[0]);
+	let answer = null;
+	rep.status.call({ args: {}, defer: () => ({}), reply: (r) => { answer = r; } });
+	for (let i = 0; i < 20 && !answer; i++) uloop.run(50);
+	assert(answer?.state == t[1], `broken handshake: ${answer?.state}, expected ${t[1]}`);
+}
+unlink('/tmp/ucmock/logread');
 unlink('/tmp/ucmock/no-wwan');
 unlink('/tmp/run/poa-uplink.json');
 const scanRes = runJobToDone(rep, 'scan', {});
