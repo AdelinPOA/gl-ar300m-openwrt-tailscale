@@ -131,8 +131,8 @@
 
       <nav class="nav">
         <button class="nav-item active" data-tab="overview">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-          <span>Overview</span>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg>
+          <span>Home</span>
         </button>
         <button class="nav-item" data-tab="wifi">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
@@ -175,11 +175,11 @@
       </div>
     </aside>
 
-    <main class="main">
+    <main class="main at-home">
       <header class="topbar">
         <div>
-          <h2 id="page-title">Overview</h2>
-          <div id="page-sub" class="muted sm">Live telemetry, throughput &amp; UniFi-style topology</div>
+          <h2 id="page-title">Home</h2>
+          <div id="page-sub" class="muted sm"></div>
         </div>
         <div class="topbar-right">
           <span id="top-conn-pill" class="pill amber hidden">Reconnecting...</span>
@@ -203,170 +203,53 @@
         <div><strong>LAN port isolated</strong><div id="lan-alert-msg" class="sm"></div></div>
       </div>
 
-      <!-- TAB 1: OVERVIEW -->
+      <!-- TAB 1: HOME (one status, one next step; see home-state.js) -->
       <section id="tab-overview" class="tab-panel active">
-        <!-- Smart Auto-Mode Advisory Banner (shown only when recommendation differs from active mode) -->
-        <div id="smart-banner" class="smart-banner hidden">
-          <div class="smart-banner-txt">
-            <span class="badge amber">Smart Recommendation</span>
-            <strong id="smart-banner-title">Suggested mode available</strong>
-            <span id="smart-banner-evid" class="muted sm"></span>
-          </div>
-          <div class="btn-row">
-            <button id="smart-banner-apply" class="btn sm accent">Apply Recommended</button>
-            <button class="btn sm ghost" data-goto="krones">Inspect →</button>
-          </div>
-        </div>
-
-        <!-- What is going on, in plain words -->
-        <div id="home-card" class="card home-card">
-          <span id="home-dot" class="home-dot gray"></span>
-          <div class="home-txt">
-            <h3 id="home-title">Checking the connection...</h3>
-            <p id="home-msg" class="muted sm"></p>
-            <p id="home-update" class="home-update sm hidden"><span id="home-update-txt"></span> <button id="home-update-btn" class="btn xs ghost">Show</button></p>
-          </div>
-          <div class="btn-row">
-            <button id="home-btn" class="btn primary hidden"></button>
-            <button id="home-btn2" class="btn ghost hidden"></button>
-          </div>
-        </div>
-
-        <!-- Dynamic UniFi-Style SVG Topology Hero -->
-        <div class="card hero-card">
-          <div class="card-head">
-            <div class="head-left">
-              <h3>Live Network Topology</h3>
-              <span id="topo-guard" class="badge green">ar300m-guard</span>
-              <span id="topo-led" class="badge green">LED: Solid</span>
-              <span id="topo-bbr" class="badge blue mono">BBR</span>
+        <div class="home">
+          <div class="home-main">
+            <div role="status" aria-live="polite">
+              <p id="home-state" class="home-state gray"><span class="home-dot"></span><span id="home-label">One moment</span></p>
+              <h3 id="home-title">Checking the connection...</h3>
+              <p id="home-msg" class="home-msg"></p>
             </div>
-            <span id="ov-uptime" class="muted sm mono">Uptime: —</span>
-          </div>
-          <div id="unifi-topo-wrap" class="unifi-canvas"></div>
-        </div>
-
-        <!-- 6 High-Signal Telemetry KPI Cards -->
-        <div class="kpi-grid-6">
-          <div class="card kpi">
-            <div class="kpi-top">
-              <span class="kpi-label">Active Field Mode</span>
-              <span class="badge blue" id="kpi-mode-tag">WAN</span>
+            <div id="home-acts" class="home-acts hidden">
+              <button id="home-btn" class="btn hidden"></button>
+              <button id="home-btn2" class="btn ghost hidden"></button>
             </div>
-            <div id="kpi-mode" class="kpi-val">—</div>
-            <button class="btn sm ghost full" data-goto="krones">Switch Mode →</button>
-          </div>
-
-          <div class="card kpi">
-            <div class="kpi-top">
-              <span class="kpi-label">Tailscale Exit Node</span>
-              <span id="kpi-exit-tag" class="badge gray">Direct</span>
-            </div>
-            <div id="kpi-exit" class="kpi-val">Direct Internet</div>
-            <button id="quick-exit-btn" class="btn sm accent full" disabled>No Exit Node Available</button>
-          </div>
-
-          <div class="card kpi" id="kpi-rf-card">
-            <div class="kpi-top">
-              <span class="kpi-label">Wi-Fi RF &amp; Range</span>
-              <span id="kpi-rf-badge" class="badge green mono">—</span>
-            </div>
-            <div id="kpi-rf-val" class="kpi-val mono">— dBm</div>
-            <div class="kpi-sub-row">
-              <span id="kpi-rf-sub" class="muted sm mono">Ch — • HT20</span>
-              <button class="btn xs ghost" data-goto="wifi">RF / Turbo →</button>
-            </div>
-          </div>
-
-          <div class="card kpi">
-            <div class="kpi-top">
-              <span class="kpi-label">CPU &amp; Load</span>
-              <span id="kpi-load" class="muted sm mono">—</span>
-            </div>
-            <div id="kpi-cpu" class="kpi-val mono">—%</div>
-            <div class="bar"><div id="bar-cpu" class="bar-fill cyan" style="width:0%"></div></div>
-          </div>
-
-          <div class="card kpi">
-            <div class="kpi-top">
-              <span class="kpi-label">Memory &amp; ZRAM</span>
-              <span id="kpi-ram-pct" class="muted sm mono">—</span>
-            </div>
-            <div id="kpi-ram" class="kpi-val mono">—</div>
-            <div class="bar"><div id="bar-ram" class="bar-fill blue" style="width:0%"></div></div>
-          </div>
-
-          <div class="card kpi">
-            <div class="kpi-top">
-              <span class="kpi-label">Flash &amp; Ports</span>
-              <span id="kpi-flash-pct" class="muted sm mono">—</span>
-            </div>
-            <div id="kpi-flash" class="kpi-val mono">—</div>
-            <div class="kpi-sub-row">
-              <span id="kpi-ports" class="muted sm mono">LAN — • WAN —</span>
-            </div>
-            <div class="bar" style="margin-top:6px;"><div id="bar-flash" class="bar-fill green" style="width:0%"></div></div>
-          </div>
-        </div>
-
-        <!-- Live Throughput Sparkline + Connected Clients -->
-        <div class="two-col-wide">
-          <div class="card">
-            <div class="card-head">
-              <div class="head-left">
-                <h3>Live Throughput</h3>
-                <span id="tr-dev-badge" class="badge gray mono">eth1</span>
-                <span id="tr-peak-badge" class="badge blue mono">Peak 0.0M</span>
+            <ol id="home-steps" class="home-steps hidden">
+              <li>Open its sign-in page.</li>
+              <li>Sign in there, for example with your room number.</li>
+              <li>Come back here. All your devices are then online.</li>
+            </ol>
+            <form id="home-join" class="home-join hidden">
+              <label for="home-pass" id="home-pass-label">Password</label>
+              <div class="input-eye">
+                <input id="home-pass" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="63">
+                <button id="home-pass-eye" type="button" class="btn ghost">Show</button>
               </div>
-              <div class="tr-legend">
-                <span class="leg down">↓ <strong id="tr-rx" class="mono">0.00</strong> Mbps</span>
-                <span class="leg up">↑ <strong id="tr-tx" class="mono">0.00</strong> Mbps</span>
+              <p id="home-join-err" class="err-msg" role="alert"></p>
+              <div class="home-acts">
+                <button type="submit" class="btn primary">Connect</button>
+                <button id="home-join-cancel" type="button" class="btn ghost">Cancel</button>
+              </div>
+            </form>
+            <div id="home-nets" class="hidden">
+              <div id="home-nets-list"></div>
+              <button id="home-scan-btn" class="btn ghost full">Look again</button>
+            </div>
+          </div>
+          <div class="home-side">
+            <div id="home-update" class="home-note hidden">
+              <span id="home-update-txt"></span><button id="home-update-btn" class="btn ghost">Show</button>
+            </div>
+            <div id="smart-banner" class="home-note hidden">
+              <div><strong id="smart-banner-title"></strong><div id="smart-banner-evid" class="home-sub"></div></div>
+              <div class="home-acts">
+                <button id="smart-banner-apply" class="btn primary">Switch</button>
+                <button class="btn ghost" data-goto="krones">Details</button>
               </div>
             </div>
-            <div class="chart-box">
-              <svg id="bw-chart" viewBox="0 0 420 110" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="gradRx" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--green)" stop-opacity="0.38"/>
-                    <stop offset="100%" stop-color="var(--green)" stop-opacity="0"/>
-                  </linearGradient>
-                  <linearGradient id="gradTx" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="var(--blue)" stop-opacity="0.30"/>
-                    <stop offset="100%" stop-color="var(--blue)" stop-opacity="0"/>
-                  </linearGradient>
-                </defs>
-                <line x1="34" y1="16" x2="420" y2="16" class="chart-grid"/>
-                <line x1="34" y1="56" x2="420" y2="56" class="chart-grid"/>
-                <line x1="34" y1="96" x2="420" y2="96" class="chart-grid"/>
-                <text id="chart-y-max" x="30" y="19" text-anchor="end" class="chart-ylabel">1M</text>
-                <text id="chart-y-mid" x="30" y="59" text-anchor="end" class="chart-ylabel">0.5</text>
-                <text x="30" y="99" text-anchor="end" class="chart-ylabel">0</text>
-                <path id="path-rx-area" fill="url(#gradRx)"/>
-                <path id="path-tx-area" fill="url(#gradTx)"/>
-                <path id="path-rx" fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linejoin="round"/>
-                <path id="path-tx" fill="none" stroke="var(--blue)" stroke-width="1.9" stroke-linejoin="round"/>
-              </svg>
-            </div>
-            <div class="chart-foot muted sm mono">
-              <span>Uplink Total: ↓ <b id="tot-rx">0 MB</b> / ↑ <b id="tot-tx">0 MB</b></span>
-              <span>Tailscale: ↓ <b id="tot-ts-rx">0 MB</b> / ↑ <b id="tot-ts-tx">0 MB</b></span>
-            </div>
-          </div>
-
-          <div id="clients-card" class="card">
-            <div class="card-head">
-              <div class="head-left">
-                <h3>Connected Clients</h3>
-                <span id="clients-count" class="badge blue">0</span>
-              </div>
-              <input id="client-filter" type="text" class="search-sm" placeholder="Filter host / IP / MAC...">
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Device</th><th>IP</th><th>Link / Signal</th><th>Traffic</th></tr></thead>
-                <tbody id="clients-tbody"><tr><td colspan="4" class="muted">Loading...</td></tr></tbody>
-              </table>
-            </div>
+            <div id="home-rows" class="home-list hidden"></div>
           </div>
         </div>
       </section>
@@ -1095,6 +978,146 @@
           </div>
           <div id="logs-out" class="log-console">Click "Load Logs" to inspect recent router events.</div>
         </div>
+
+        <!-- Live view of the router: map, health, traffic, devices -->
+        <h3 id="tools-live" class="section-title">Map, health and traffic</h3>
+        <!-- Dynamic UniFi-Style SVG Topology Hero -->
+        <div class="card hero-card">
+          <div class="card-head">
+            <div class="head-left">
+              <h3>Live Network Topology</h3>
+              <span id="topo-guard" class="badge green">ar300m-guard</span>
+              <span id="topo-led" class="badge green">LED: Solid</span>
+              <span id="topo-bbr" class="badge blue mono">BBR</span>
+            </div>
+            <span id="ov-uptime" class="muted sm mono">Uptime: —</span>
+          </div>
+          <div id="unifi-topo-wrap" class="unifi-canvas"></div>
+        </div>
+
+        <!-- 6 High-Signal Telemetry KPI Cards -->
+        <div class="kpi-grid-6">
+          <div class="card kpi">
+            <div class="kpi-top">
+              <span class="kpi-label">Active Field Mode</span>
+              <span class="badge blue" id="kpi-mode-tag">WAN</span>
+            </div>
+            <div id="kpi-mode" class="kpi-val">—</div>
+            <button class="btn sm ghost full" data-goto="krones">Switch Mode →</button>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-top">
+              <span class="kpi-label">Tailscale Exit Node</span>
+              <span id="kpi-exit-tag" class="badge gray">Direct</span>
+            </div>
+            <div id="kpi-exit" class="kpi-val">Direct Internet</div>
+            <button id="quick-exit-btn" class="btn sm accent full" disabled>No Exit Node Available</button>
+          </div>
+
+          <div class="card kpi" id="kpi-rf-card">
+            <div class="kpi-top">
+              <span class="kpi-label">Wi-Fi RF &amp; Range</span>
+              <span id="kpi-rf-badge" class="badge green mono">—</span>
+            </div>
+            <div id="kpi-rf-val" class="kpi-val mono">— dBm</div>
+            <div class="kpi-sub-row">
+              <span id="kpi-rf-sub" class="muted sm mono">Ch — • HT20</span>
+              <button class="btn xs ghost" data-goto="wifi">RF / Turbo →</button>
+            </div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-top">
+              <span class="kpi-label">CPU &amp; Load</span>
+              <span id="kpi-load" class="muted sm mono">—</span>
+            </div>
+            <div id="kpi-cpu" class="kpi-val mono">—%</div>
+            <div class="bar"><div id="bar-cpu" class="bar-fill cyan" style="width:0%"></div></div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-top">
+              <span class="kpi-label">Memory &amp; ZRAM</span>
+              <span id="kpi-ram-pct" class="muted sm mono">—</span>
+            </div>
+            <div id="kpi-ram" class="kpi-val mono">—</div>
+            <div class="bar"><div id="bar-ram" class="bar-fill blue" style="width:0%"></div></div>
+          </div>
+
+          <div class="card kpi">
+            <div class="kpi-top">
+              <span class="kpi-label">Flash &amp; Ports</span>
+              <span id="kpi-flash-pct" class="muted sm mono">—</span>
+            </div>
+            <div id="kpi-flash" class="kpi-val mono">—</div>
+            <div class="kpi-sub-row">
+              <span id="kpi-ports" class="muted sm mono">LAN — • WAN —</span>
+            </div>
+            <div class="bar" style="margin-top:6px;"><div id="bar-flash" class="bar-fill green" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <!-- Live Throughput Sparkline + Connected Clients -->
+        <div class="two-col-wide">
+          <div class="card">
+            <div class="card-head">
+              <div class="head-left">
+                <h3>Live Throughput</h3>
+                <span id="tr-dev-badge" class="badge gray mono">eth1</span>
+                <span id="tr-peak-badge" class="badge blue mono">Peak 0.0M</span>
+              </div>
+              <div class="tr-legend">
+                <span class="leg down">↓ <strong id="tr-rx" class="mono">0.00</strong> Mbps</span>
+                <span class="leg up">↑ <strong id="tr-tx" class="mono">0.00</strong> Mbps</span>
+              </div>
+            </div>
+            <div class="chart-box">
+              <svg id="bw-chart" viewBox="0 0 420 110" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="gradRx" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--green)" stop-opacity="0.38"/>
+                    <stop offset="100%" stop-color="var(--green)" stop-opacity="0"/>
+                  </linearGradient>
+                  <linearGradient id="gradTx" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--blue)" stop-opacity="0.30"/>
+                    <stop offset="100%" stop-color="var(--blue)" stop-opacity="0"/>
+                  </linearGradient>
+                </defs>
+                <line x1="34" y1="16" x2="420" y2="16" class="chart-grid"/>
+                <line x1="34" y1="56" x2="420" y2="56" class="chart-grid"/>
+                <line x1="34" y1="96" x2="420" y2="96" class="chart-grid"/>
+                <text id="chart-y-max" x="30" y="19" text-anchor="end" class="chart-ylabel">1M</text>
+                <text id="chart-y-mid" x="30" y="59" text-anchor="end" class="chart-ylabel">0.5</text>
+                <text x="30" y="99" text-anchor="end" class="chart-ylabel">0</text>
+                <path id="path-rx-area" fill="url(#gradRx)"/>
+                <path id="path-tx-area" fill="url(#gradTx)"/>
+                <path id="path-rx" fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linejoin="round"/>
+                <path id="path-tx" fill="none" stroke="var(--blue)" stroke-width="1.9" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="chart-foot muted sm mono">
+              <span>Uplink Total: ↓ <b id="tot-rx">0 MB</b> / ↑ <b id="tot-tx">0 MB</b></span>
+              <span>Tailscale: ↓ <b id="tot-ts-rx">0 MB</b> / ↑ <b id="tot-ts-tx">0 MB</b></span>
+            </div>
+          </div>
+
+          <div id="clients-card" class="card">
+            <div class="card-head">
+              <div class="head-left">
+                <h3>Connected Clients</h3>
+                <span id="clients-count" class="badge blue">0</span>
+              </div>
+              <input id="client-filter" type="text" class="search-sm" placeholder="Filter host / IP / MAC...">
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Device</th><th>IP</th><th>Link / Signal</th><th>Traffic</th></tr></thead>
+                <tbody id="clients-tbody"><tr><td colspan="4" class="muted">Loading...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -1193,6 +1216,7 @@
   <script src="topo.js"></script>
   <script src="ndc.js"></script>
   <script src="app.js"></script>
+  <script src="home-state.js"></script>
   <script src="home.js"></script>
   <script src="setup.js"></script>
 </body>

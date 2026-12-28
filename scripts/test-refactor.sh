@@ -203,6 +203,7 @@ done
 for js in \
   poa-command-center/www/poa/ndc.js \
   poa-command-center/www/poa/app.js \
+  poa-command-center/www/poa/home-state.js \
   poa-command-center/www/poa/home.js \
   poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
@@ -215,6 +216,12 @@ for js in \
     fail "JS syntax ERROR: $js"
   fi
 done
+
+if node scripts/test-home-state.js; then
+  pass "Home page: every situation shows the right status and next step"
+else
+  fail "Home page status test failed"
+fi
 
 # 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
 if python3 - "$UCTEST_DIR" <<'PY'
