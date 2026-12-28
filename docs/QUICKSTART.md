@@ -38,8 +38,8 @@ The first page says what is going on and offers the next step.
 | Use hotel Wi-Fi | **Choose a Wi-Fi**, pick it, type its password. It is remembered. |
 | Pass a hotel sign-in page | **Open sign-in page**, sign in, come back. All your devices are then online. |
 | Use Tailscale | **VPN** → **Apply & Connect**, then open the link it shows and sign in. |
-| Work on a line | **Krones OT** → **Connect to line**. Plug the line into **WAN** only when it says so. |
-| Get a line from a colleague | **Krones OT** → **Import**, choose the file they sent (they press **Share**). |
+| Work on a line | **Line** → **Connect** next to its name. Plug the line into **WAN** only when it says so. |
+| Get a line from a colleague | **Line** → **File from a colleague**, choose the file they sent (they press **More** → **Share**). |
 | Update | The first page says when a new version is available: press **Show**, then **Install**. Settings are kept. |
 | Ask for help | **Tools** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
 

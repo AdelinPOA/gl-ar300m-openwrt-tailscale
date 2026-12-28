@@ -229,10 +229,10 @@ case_assistant() {
     { failed "the profile could not be saved"; return 1; }
   peer ip link set "$PORT" up
   peer_ip "$PLC_IP"
-  say "Open https://${ROUTER#*@} -> Krones OT -> 'Connect to line', choose the profile 'Bench' and do what it says."
+  say "Open https://${ROUTER#*@} -> Line, press 'Connect' next to 'Bench' and do what it says."
   yes_no "Did it end with 'You can work'?" || { failed "the assistant did not finish"; return 1; }
   mode_is krones_machine && router_has "$OT_IP" || { failed "the page said yes, the router says no"; return 1; }
-  say "Now press 'Disconnect' and follow the steps."
+  say "Now press 'Disconnect from line' and follow the steps."
   yes_no "Did it end with 'Disconnected'?" || { failed "Disconnect did not finish"; return 1; }
   mode_is travel || failed "not in Travel after Disconnect"
 }
