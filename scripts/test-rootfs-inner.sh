@@ -168,3 +168,209 @@ for action in boot start shutdown; do sh /etc/rc.common /repo/files/etc/init.d/p
 stop="$(sed -n 's/^STOP=//p' /repo/files/etc/init.d/poa-restarts)"
 [ "$stop" -lt "$(sed -n 's/^STOP=//p' /etc/init.d/umount)" ] || die "the mark is written after the flash is unmounted"
 echo "[PASS] only restarts without a shutdown are recorded, with their time"
+
+# --- Smart mode: when it may ask for a DHCP server -------------------------
+mkdir -p /usr/lib/poa /tmp/sm
+cp /repo/files/usr/lib/poa/control.sh /usr/lib/poa/
+SM=/repo/poa-command-center/usr/sbin/smart-mode.sh
+for t in ip logger; do printf '#!/bin/sh\nexit 0\n' > "/tmp/stub/$t"; done
+cat > /tmp/stub/udhcpc <<'S'
+#!/bin/sh
+echo "$*" >> /tmp/sm/udhcpc
+[ ! -f /tmp/sm/offer ] || cp /tmp/sm/offer "$POA_SMART_DHCP_OUT"
+S
+cat > /tmp/stub/arping <<'S'
+#!/bin/sh
+for a in "$@"; do ip="$a"; done
+echo "$ip" >> /tmp/sm/arping
+! grep -qx "$ip" /tmp/sm/alive 2>/dev/null
+S
+# netifd: wan has no address for the first /tmp/sm/late questions, then the one in /tmp/sm/wan
+cat > /tmp/stub/ubus <<'S'
+#!/bin/sh
+case "$*" in *network.interface.wan*) ;; *) exit 4 ;; esac
+echo x >> /tmp/sm/asked
+if [ -f /tmp/sm/wan ] && [ "$(wc -l < /tmp/sm/asked)" -gt "$(cat /tmp/sm/late 2>/dev/null || echo 0)" ]; then
+	printf '{ "up": true, "ipv4-address": [ { "address": "%s", "mask": 24 } ] }\n' "$(cat /tmp/sm/wan)"
+else
+	echo '{ "up": false, "pending": true }'
+fi
+S
+cat > /tmp/stub/field-mode.sh <<'S'
+#!/bin/sh
+echo "$*" >> /tmp/sm/switched
+S
+chmod +x /tmp/stub/*
+export POA_FIELDMODE_BIN=/tmp/stub/field-mode.sh POA_CARRIER_FILE=/tmp/sm/carrier POA_STATE_FILE=/tmp/sm/state.json
+cat > /etc/config/fieldmode <<'S'
+config global 'global'
+	option mode 'travel'
+config profile 'line1'
+	option name 'Line 1'
+	option mode 'krones_line'
+	option ot_ip '10.50.10.240'
+	option ot_netmask '255.255.255.0'
+	option ot_gateway '10.50.10.1'
+S
+cat > /etc/config/poaui <<'S'
+config smart 'smart'
+	option policy 'auto'
+S
+smart() { # MODE [ARGUMENTS]; keeps offer, wan, late, alive as they are
+	rm -f /tmp/sm/udhcpc /tmp/sm/arping /tmp/sm/asked /tmp/sm/switched /tmp/sm/state.json
+	uci set fieldmode.global.mode="$1" && uci commit fieldmode
+	shift
+	sh $SM detect "$@" >/dev/null 2>/tmp/err || die "smart-mode.sh failed: $(cat /tmp/err)"
+}
+seen() { jsonfilter -i /tmp/sm/state.json -e "@.smart.$1"; }
+echo 1 > /tmp/sm/carrier
+echo '{"ip":"10.20.30.40","subnet":"255.255.255.0","router":"10.20.30.1","dns":""}' > /tmp/sm/offer
+
+for m in krones_machine krones_line; do
+	for flag in "" --suggest --wait; do
+		# shellcheck disable=SC2086 # no flag at all is one of the cases
+		smart $m $flag
+		[ ! -e /tmp/sm/udhcpc ] || die "asked for a DHCP server on the line by itself ($m $flag)"
+		[ -s /tmp/sm/arping ] || die "saved lines were not looked for ($m $flag)"
+		case "$(seen evidence)" in *"No DHCP"*|*"no DHCP"*) die "claims that there is no DHCP server without asking ($m $flag)" ;; esac
+	done
+	smart $m --suggest --manual
+	grep -q -- "-R" /tmp/sm/udhcpc || die "no DHCP check although a person asked ($m)"
+	[ "$(seen detected_type)" = wan_dhcp ] || die "DHCP server not reported ($m): $(cat /tmp/sm/state.json)"
+done
+echo 0 > /tmp/sm/carrier
+smart krones_line
+[ "$(cat /tmp/sm/switched)" = switch_travel ] || die "no return to Travel after the cable was unplugged"
+echo 1 > /tmp/sm/carrier
+echo "[PASS] smart mode: no DHCP request on a line unless a person asks; unplugging still returns to Travel"
+
+# Travel: netifd already asks for an address, a second client would only disturb it
+echo 10.20.30.40 > /tmp/sm/wan
+echo 2 > /tmp/sm/late
+smart travel
+[ ! -e /tmp/sm/udhcpc ] || die "started a second DHCP client in Travel"
+[ "$(seen detected_type)" = wan_dhcp ] && [ ! -e /tmp/sm/arping ] || die "did not wait for the address of the WAN port: $(cat /tmp/sm/state.json)"
+smart travel --suggest --manual
+[ ! -e /tmp/sm/udhcpc ] || die "started a second DHCP client in Travel on request"
+echo 10.50.10.77 > /tmp/sm/wan
+smart travel
+grep -q "inside saved line Line 1" /tmp/sm/state.json && [ ! -e /tmp/sm/switched ] || die "DHCP of a saved line: $(cat /tmp/sm/state.json)"
+rm /tmp/sm/wan
+echo 10.50.10.1 > /tmp/sm/alive
+POA_SMART_WAN_WAIT=1 smart travel
+[ "$(wc -l < /tmp/sm/asked)" -eq 2 ] || die "asked $(wc -l < /tmp/sm/asked) times in 1 s, wanted 2"
+grep -q "^apply krones_line 10.50.10.240 " /tmp/sm/switched || die "no line found without DHCP: $(cat /tmp/sm/state.json)"
+echo "[PASS] smart mode: Travel waits for the WAN port's own address"
+
+# --- Support report: no names, keys or sign-in tokens ----------------------
+LONG="A line name with exactly 64 letters, the most a profile can hold"
+[ ${#LONG} -eq 64 ] || die "test name has ${#LONG} letters"
+cat > /etc/config/fieldmode <<S
+config global 'global'
+	option mode 'krones_line'
+config profile 'p1'
+	option name 'Filler "K2" East'
+	option mode 'krones_line'
+	option customer 'O'\\''Brien Brewery'
+	option location 'Köln'
+	option plant_nr 'C123456'
+	option ot_ip '10.50.10.240'
+config profile 'p2'
+	option name '$LONG'
+	option customer 'GE'
+	option location 'x'
+	option plant_nr '10'
+S
+cat > /etc/config/wireless <<'S'
+config wifi-iface 'rep_sta'
+	option ssid 'o'\''brien brewery guest'
+	option key 'wifi-secret'
+S
+printf '%s\n' '{"mode":"krones_line","last_error":"","smart":{"matched_profile":"Renamed Line","evidence":"Krones Line responded (10.50.10.1, Profile: Filler \"K2\" East)","action_taken":"Suggested Krones Line (Renamed Line)","history":[{"ts":1,"action":"Select profile Filler \"K2\" East manually","evidence":"DHCP on eth1 is inside saved line '"$LONG"': plant network"}]}}' > /tmp/sm/state.json
+mkdir -p /tmp/run
+echo '{"phase":"ok","ssid":"Hotel","reason":"","portal_url":"http://login.hotel.example:8080/room/4711?mac=00-11-22-33-44-55&token=abc#s"}' > /tmp/run/poa-uplink.json
+cat > /tmp/stub/logread <<'S'
+#!/bin/sh
+echo 'user.notice poa-smart: Krones Line responded (Profile: Filler "K2" East) - auto-switching to Krones Line (Renamed Line)'
+echo "user.notice test: visit to O'Brien Brewery in Köln, plant C123456, by GE; GENERAL and TABLE stay"
+echo 'user.notice test: GET http://portal.example/login?user=me&pw=1 done'
+S
+chmod +x /tmp/stub/logread
+cat > /tmp/report.uc <<'S'
+import { writefile } from 'fs';
+const p = loadfile('/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys', { raw_mode: true })()['luci.poaui-sys'];
+writefile('/tmp/report.txt', p.support_report.call({ args: {} }).text);
+S
+ucode /tmp/report.uc 2>/tmp/err || die "support report: $(cat /tmp/err)"
+for t in 'K2' 'Brien' 'Köln' '123456' 'A line name' 'Renamed' 'by GE' 'wifi-secret' '4711' '00-11-22' 'token=' 'user=me'; do
+	! grep -qiF -- "$t" /tmp/report.txt || die "support report shows <$t>: $(grep -iF -- "$t" /tmp/report.txt | head -n 3)"
+done
+for t in 'krones_line' '10.50.10.1' '10.50.10.240' 'login.hotel.example:8080' '"phase"' 'GENERAL and TABLE stay' 'http://portal.example/login' "ot_ip='10.50.10.240'"; do
+	grep -qF -- "$t" /tmp/report.txt || die "support report lost <$t>"
+done
+echo "[PASS] support report hides line names, customers, keys and sign-in addresses, and stays readable"
+
+# --- Installing an update: a failed download must not block the next try ---
+printf 'MemAvailable: 60000 kB\n' > /tmp/meminfo
+publish 9.9.9
+rm -f "$POA_UPDATE_FILE"
+cat > /tmp/install.uc <<'S'
+import { readfile, writefile, access } from 'fs';
+import * as uloop from 'uloop';
+uloop.init();
+const p = loadfile('/repo/poa-command-center/usr/share/rpcd/ucode/luci.poaui-sys', { raw_mode: true })()['luci.poaui-sys'];
+const IMAGE = '/tmp/poa-update.bin';
+let fails = '';
+// Running a command redirects stderr, so the answers go into a file
+function ok(c, m) { if (!c) fails += `${m}\n`; }
+function memory(kb) { writefile('/tmp/meminfo', `MemAvailable: ${kb} kB\n`); }
+
+const c = p.update_check.call({ args: {} });
+ok(c.rc == 0 && c.newer, `update_check: ${c}`);
+ok(json(readfile(getenv('POA_UPDATE_FILE')) || '{}').latest?.version == '9.9.9', 'a check by hand is not remembered for the notice on the first page');
+
+function install() {
+	const r = p.update_install.call({ args: { version: '9.9.9' } });
+	for (let i = 0; i < 50 && r.job_id; i++) {
+		uloop.run(100);
+		const st = p.job_status.call({ args: { job_id: r.job_id } });
+		if (st.status != 'running') return st.result;
+	}
+	return r;
+}
+ok(index(install().output, 'The download failed') == 0, 'wrong answer after a failed download');
+ok(!access(IMAGE), 'half a download stays in memory');
+
+// Left over from an earlier try: it counts as used memory until it is deleted
+writefile(IMAGE, 'old');
+memory(1000);
+ok(index(install().output, 'Not enough free memory') == 0, 'no memory check');
+ok(!access(IMAGE), 'the memory check ran before the old download was deleted');
+
+// Pressed twice: the second call must not delete what the first one is downloading
+memory(60000);
+writefile('/tmp/slow', '1');
+const first = p.update_install.call({ args: { version: '9.9.9' } });
+for (let i = 0; i < 30 && !access(IMAGE); i++) uloop.run(100);
+ok(access(IMAGE), 'test is blind: no download in progress');
+memory(1000);
+const second = p.update_install.call({ args: { version: '9.9.9' } });
+ok(access(IMAGE) && second.job_id == first.job_id, 'a second call disturbs the running download');
+writefile('/tmp/result', fails || 'ok');
+S
+cat > /tmp/stub/uclient-fetch <<'S'
+#!/bin/sh
+while [ $# -gt 1 ]; do [ "$1" = -O ] && out="$2"; shift; done
+case "$1" in
+*.bin)
+	echo half > "$out"
+	[ ! -e /tmp/slow ] || sleep 3
+	exit 4 ;;
+esac
+cp "/tmp/site/${1##*/}" "$out" 2>/dev/null || exit 8
+S
+uci set fieldmode.global.mode=travel && uci commit fieldmode
+rm -f /tmp/result
+POA_MEMINFO=/tmp/meminfo ucode /tmp/install.uc 2>/tmp/err
+[ "$(cat /tmp/result)" = ok ] || die "update by hand: $(cat /tmp/result /tmp/err)"
+echo "[PASS] a failed update leaves nothing in memory; a check by hand updates the notice"

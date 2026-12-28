@@ -76,6 +76,7 @@ const HOME_ACTS = {
     renderHome();
     runWifiScan();
   }],
+  wifi: ['Open Wi-Fi settings', () => switchTab('wifi')],
   unpick: ['Cancel', () => { HOME_PICK = false; renderHome(); }],
   password: ['Enter password', () => {
     const ssid = (HOME_JOIN || {}).ssid || ((LAST_STATE.ov || {}).uplink || {}).ssid || '';
@@ -146,10 +147,12 @@ $('home-join-cancel').onclick = () => { HOME_ASK = false; renderHome(); };
 $('home-scan-btn').onclick = () => runWifiScan();
 
 // Write only what changed: the page refreshes every 5 seconds and must not lose focus
+// The buttons get the new data every time: it can change without changing the text, like a line's gateway
 function homeDraw(id, html, wire) {
-  if (HOME_DRAWN[id] === html) return;
-  HOME_DRAWN[id] = html;
-  $(id).innerHTML = html;
+  if (HOME_DRAWN[id] !== html) {
+    HOME_DRAWN[id] = html;
+    $(id).innerHTML = html;
+  }
   $(id).querySelectorAll('[data-forget]').forEach(b => { b.onclick = () => forgetNet(b.dataset.forget); });
   $(id).querySelectorAll('[data-i]').forEach(b => { b.onclick = () => wire(Number(b.dataset.i)); });
 }
@@ -163,22 +166,23 @@ const homeRow = (title, sub, end, i) => {
 function homeNets() {
   const rep = LAST_STATE.rep || {};
   const near = PoaHome.groupNetworks(LAST_SCAN_APS);
-  const away = savedNets().filter(n => !near.some(ap => ap.ssid === n.ssid));
+  const away = savedNets().filter(n => !near.some(ap => ap.ssid === n.ssid && (PoaHome.joinType(ap) === 'none') === (n.encryption === 'none')));
   const all = near.map(ap => ({ ssid: ap.ssid, channel: ap.channel, encryption: PoaHome.joinType(ap), signal: ap.signal })).concat(away);
   const row = (n, i) => {
-    if (rep.connected && rep.ssid === n.ssid) return homeRow(n.ssid, 'Connected', wifiBarsSvg(n.signal ?? rep.signal));
+    const open = n.encryption === 'none', saved = isSavedNet(n.ssid, open);
+    if (rep.connected && rep.ssid === n.ssid && (saved || !isSavedNet(n.ssid))) return homeRow(n.ssid, 'Connected', wifiBarsSvg(n.signal ?? rep.signal));
     if (n.signal === undefined) return homeRow(n.ssid, near.length ? 'Not seen now. Joins by itself when it is in range.' : 'Saved', '', i);
     if (!n.encryption) return homeRow(n.ssid, 'Needs a user name or is too old. This router cannot join it.', wifiBarsSvg(n.signal));
-    return homeRow(n.ssid, isSavedNet(n.ssid) ? 'Saved' : (n.encryption === 'none' ? 'Open' : 'Needs a password'), wifiBarsSvg(n.signal), i);
+    return homeRow(n.ssid, saved ? 'Saved' : (open ? (isSavedNet(n.ssid) ? 'Open, not the network you saved' : 'Open') : 'Needs a password'), wifiBarsSvg(n.signal), i);
   };
   // Settings also offers to forget a network
-  const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid)
+  const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid, n.encryption === 'none')
     ? `<div class="set-net">${row(n, i)}<button type="button" class="btn ghost" data-forget="${esc(n.ssid)}" aria-label="Forget ${esc(n.ssid)}">Forget</button></div>` : row(n, i);
   const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => full(n, from + k)).join('')}</div>` : '';
   const empty = near.length ? '' : `<p class="home-sub">${SCAN_IN_FLIGHT ? 'Looking for networks...' : (HOME_SCANNED ? 'No networks found.' : '')}</p>`;
   homeDraw('home-nets-list', list('Nearby', 0, near.length) + empty + list('Your networks', near.length, all.length), i => {
     const n = all[i];
-    if (n.encryption === 'none' || isSavedNet(n.ssid)) joinFromHome(n);
+    if (n.encryption === 'none' || isSavedNet(n.ssid, false)) joinFromHome(n);
     else askPassword(n);
   });
   $('home-scan-btn').disabled = SCAN_IN_FLIGHT;
@@ -259,7 +263,10 @@ function renderHome() {
 
 // --- Saved networks -------------------------------------------------------
 const savedNets = () => (LAST_STATE.rep && LAST_STATE.rep.saved) || [];
-function isSavedNet(ssid) { return savedNets().some(n => n.ssid === ssid); }
+// open: true or false asks for a saved network of that kind; left out, the name is enough
+function isSavedNet(ssid, open) {
+  return savedNets().some(n => n.ssid === ssid && (open === undefined || (n.encryption === 'none') === open));
+}
 
 // --- DNS domains ----------------------------------------------------------
 function renderDnsSites(sites) {

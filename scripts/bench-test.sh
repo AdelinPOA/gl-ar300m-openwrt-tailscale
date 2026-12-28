@@ -207,9 +207,11 @@ case_lan_guard() {
   for i in 1 2 3; do peer_tool send "$PORT" arp "02:00:00:00:00:1$i"; done
   wait_for 12 lan_is isolated || { failed "several devices were not isolated"; return 1; }
 
-  lan_replug && wait_for 30 lan_is open || { failed "the port did not open again"; return 1; }
-  peer_tool send "$PORT" profinet "$mac"
-  wait_for 12 lan_is isolated || failed "PROFINET traffic was not isolated"
+  for i in profinet profinet-tagged; do
+    lan_replug && wait_for 30 lan_is open || { failed "the port did not open again"; return 1; }
+    peer_tool send "$PORT" "$i" "$mac"
+    wait_for 12 lan_is isolated || { failed "PROFINET traffic was not isolated ($i)"; return 1; }
+  done
 }
 
 in_line_mode() { case "$(guard mode)" in krones_machine|krones_line) return 0 ;; *) return 1 ;; esac; }

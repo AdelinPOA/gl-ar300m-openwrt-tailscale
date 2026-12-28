@@ -25,6 +25,8 @@ for (const [name, o, rep, mode, join, kind, value, acts] of [
   ['not let in', ov, {}, 'travel', at('rejected'), 'rejected', 'Not connected', ['retry']],
   ['timed out', ov, {}, 'travel', at('timeout'), 'timeout', 'Not connected', ['retry']],
   ['out of range', lost('missing'), {}, 'travel', null, 'missing', 'Out of reach', []],
+  ['joined, but no address', ov, {}, 'travel', at('no_address'), 'no_address', 'No address', []],
+  ['locked access point gives no address', { ...ov, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address_locked' } }, {}, 'travel', null, 'no_address_locked', 'No address', []],
   ['router is trying', { ...ov, uplink: { phase: 'trying', ssid: 'Hotel' } }, {}, 'travel', null, 'connecting', 'Connecting', []],
   ['on a line, online', online, on, 'krones_line', null, 'online', 'Hotel', []],
   ['on a line, joining', ov, {}, 'krones_machine', at('busy'), 'joining', 'Connecting', []],

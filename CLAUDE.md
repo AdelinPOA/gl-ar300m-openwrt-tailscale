@@ -4,7 +4,7 @@ OpenWrt 25.12.7 + slim Tailscale for the GL-AR300M16 (NOR only, 16 MB flash, 128
 and the GitHub repo is **public**: no personal domains, IPs, names or keys in the code.
 
 ## Commands
-- Tests (offline, ~1 min, needs Docker): `./scripts/test-refactor.sh`
+- Tests (offline, ~30 s, needs Docker): `./scripts/test-refactor.sh`
 - Build: `./scripts/build-firmware.sh` (a few minutes with the cached tree in `out/`)
 - Release files: raise `VERSION`, build, then `./scripts/make-release.sh "note" ...`. Upload all five, including
   `latest.json.sig`: routers refuse unsigned releases

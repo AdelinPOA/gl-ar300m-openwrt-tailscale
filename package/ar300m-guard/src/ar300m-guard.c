@@ -724,6 +724,20 @@ static long get_mem_available_kb(void) {
     return val;
 }
 
+/* The real 1.1.1.1 redirects to its own start page. Any other address there, also on the same host,
+ * is somebody's sign-in page. */
+static bool is_probe_home(const char *url) {
+    static const char *const homes[] = { "https://1.1.1.1", "https://one.one.one.one" };
+    for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
+        size_t n = strlen(homes[i]);
+        if (strncasecmp(url, homes[i], n) != 0) continue;
+        const char *end = url + n;
+        if (*end == '/') end++;
+        if (*end == '\0' || isspace((unsigned char)*end)) return true;
+    }
+    return false;
+}
+
 /*
  * Classify an HTTP response to GET http://1.1.1.1/ for captive-portal detection.
  * Returns 1 if captive portal detected, 0 otherwise (204 or normal Cloudflare HTTPS redirect).
@@ -747,11 +761,7 @@ static int is_captive_http_response(const char *resp) {
             if (strncasecmp(p, "location:", 9) == 0) {
                 const char *loc = p + 9;
                 while (*loc == ' ' || *loc == '\t') loc++;
-                if (strncasecmp(loc, "https://1.1.1.1", 15) == 0 ||
-                    strncasecmp(loc, "https://one.one.one.one", 23) == 0) {
-                    return 0;
-                }
-                return 1;
+                return is_probe_home(loc) ? 0 : 1;
             }
             p = strchr(p, '\n');
         }
@@ -1132,7 +1142,12 @@ static int run_self_test(void) {
     CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\n\r\n") == 0, "301 to https://1.1.1.1 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one/\r\n\r\n") == 0, "301 to one.one.one.one not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1\r\n\r\n") == 0, "301 to https://1.1.1.1 without a slash not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: http://hotel.local/login\r\n\r\n") == 1, "301 to hotel portal is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/login.html\r\n\r\n") == 1, "301 to a sign-in page on 1.1.1.1 is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/?mac=1\r\n\r\n") == 1, "301 to 1.1.1.1 with a query is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.10/\r\n\r\n") == 1, "301 to 1.1.1.10 is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one.hotel.example/\r\n\r\n") == 1, "301 to a lookalike name is captive");
     CHECK(is_captive_http_response("HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/portal\r\n\r\n") == 1, "302 is captive");
     CHECK(is_captive_http_response("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>login</html>") == 1, "200 HTML is captive");
 
@@ -1373,8 +1388,9 @@ static int64_t g_last_mem_warn = 0;
 
 static void start_probe(void);
 static void dispatch_btn_if_ready(void);
-static void dispatch_detect(enum detect_req want);
+static void dispatch_detect(enum detect_req want, bool wait);
 static void dispatch_pending_detect(void);
+static void suggest_pending_detect(void);
 static void run_watchdog_and_led(void);
 
 static int64_t blob_get_i64_def(struct blob_attr *attr, int64_t def) {
@@ -1658,10 +1674,18 @@ static void on_detect_proc_exit(struct uloop_process *p, int ret) {
 static void dispatch_pending_detect(void) {
     enum detect_req want = g_detect_pending;
     g_detect_pending = DETECT_NONE;
-    if (want != DETECT_NONE) dispatch_detect(want);
+    /* field-mode.sh reports the end of a switch while it still holds the lock */
+    if (want != DETECT_NONE) dispatch_detect(want, true);
 }
 
-static void dispatch_detect(enum detect_req want) {
+/* After a switch that failed: look again, but leave the next switch to a person */
+static void suggest_pending_detect(void) {
+    if (g_detect_pending == DETECT_NONE) return;
+    g_detect_pending = DETECT_SUGGEST;
+    if (!g_btn_proc_running) dispatch_pending_detect();
+}
+
+static void dispatch_detect(enum detect_req want, bool wait) {
     if (read_smart_policy_off()) return;
     if (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running) {
         if (want > g_detect_pending) g_detect_pending = want;
@@ -1669,15 +1693,13 @@ static void dispatch_detect(enum detect_req want) {
     }
     const char *flag_arg = (want == DETECT_APPLY) ? "--apply" : (want == DETECT_SUGGEST) ? "--suggest" : NULL;
     const char *bin = cfg_path("POA_SMARTMODE_BIN", DEFAULT_SMARTMODE_BIN);
-    char *argv[4];
-    argv[0] = (char *)bin;
-    argv[1] = (char *)"detect";
-    if (flag_arg) {
-        argv[2] = (char *)flag_arg;
-        argv[3] = NULL;
-    } else {
-        argv[2] = NULL;
-    }
+    char *argv[5];
+    int n = 0;
+    argv[n++] = (char *)bin;
+    argv[n++] = (char *)"detect";
+    if (flag_arg) argv[n++] = (char *)flag_arg;
+    if (wait) argv[n++] = (char *)"--wait";
+    argv[n] = NULL;
     pid_t pid = spawn_cmd(bin, argv, NULL, NULL);
     if (pid > 0) {
         g_detect_proc.pid = pid;
@@ -1781,6 +1803,7 @@ static void run_watchdog_and_led(void) {
                 sync_led(now);
                 persist_state();
                 emit_state_changed("watchdog_recover");
+                suggest_pending_detect();
             }
             close(cfd);
         }
@@ -2006,6 +2029,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         (void)sync_split_dns(false);
         persist_state();
         emit_state_changed("transition_abort");
+        suggest_pending_detect();
     } else {
         blob_buf_init(&g_bb, 0);
         blobmsg_add_u32(&g_bb, "rc", 1);
@@ -2175,7 +2199,7 @@ static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *o
     }
 
     bool busy = (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running);
-    dispatch_detect(want);
+    dispatch_detect(want, false);
 
     blob_buf_init(&g_bb, 0);
     blobmsg_add_u32(&g_bb, "rc", 0);

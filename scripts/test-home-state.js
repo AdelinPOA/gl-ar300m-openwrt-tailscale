@@ -31,6 +31,8 @@ const cases = [
   ['saved Wi-Fi silent', rescue('no_answer'), 'missing', 'amber', undefined, 'does not answer'],
   ['router is connecting', { ov: { ...base, uplink: { phase: 'trying', ssid: 'Hotel' } } }, 'connecting', 'amber', undefined, "'Hotel'"],
   ['connection lost', { ov: { ...base, uplink: { phase: 'lost', ssid: '' } } }, 'connecting', 'amber', undefined, 'saved Wi-Fi'],
+  ['Wi-Fi gives no address', { ov: { ...base, eth1_link: 0, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address' } } }, 'no_address', 'amber', 'pick', 'gives no address'],
+  ['locked access point gives no address', { ov: { ...base, eth1_link: 0, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address_locked' } } }, 'no_address_locked', 'amber', 'wifi', 'Only this access point'],
   ['no internet behind the Wi-Fi', { ov: wifi, rep }, 'no_internet', 'amber', 'pick', 'the internet does not'],
   ['nothing connected', { ov: { ...base, eth1_link: 0 } }, 'none', 'gray', undefined, 'Choose a Wi-Fi'],
   ['choosing while online', { ov: { ...wifi, internet_ok: true }, rep, picking: true }, 'pick', 'gray', 'unpick', 'Choose a Wi-Fi'],
@@ -40,7 +42,8 @@ const cases = [
   ['joined a hotel Wi-Fi', { ov: { ...wifi, captive_portal: true }, join: { phase: 'checking', ssid: 'Cafe' } }, 'portal', 'amber', 'portal', 'sign in'],
   ['new network refused the password', { ...rescue('out_of_range'), join: { phase: 'refused', ssid: 'Cafe' } }, 'refused', 'red', 'password', "'Cafe' refused"],
   ['new network rejects the router', { ov: base, join: { phase: 'rejected', ssid: 'Cafe' } }, 'rejected', 'red', 'retry', 'did not let'],
-  ['new network too slow', { ov: base, join: { phase: 'timeout', ssid: 'Cafe' } }, 'timeout', 'amber', 'retry', 'in time']
+  ['new network too slow', { ov: base, join: { phase: 'timeout', ssid: 'Cafe' } }, 'timeout', 'amber', 'retry', 'in time'],
+  ['new network joined, but no address', { ov: base, join: { phase: 'no_address', ssid: 'Cafe' } }, 'no_address', 'amber', 'pick', 'keeps trying']
 ];
 for (const [name, input, kind, color, act, text] of cases) {
   const r = homeState({ mode: 'travel', modeName: 'Travel Mode', ...input });
@@ -66,4 +69,6 @@ assert.strictEqual(joinType(enc({})), 'psk2');
 
 const g = groupNetworks([{ ssid: 'a', signal: -80 }, { ssid: '', signal: -20 }, { ssid: 'b', signal: -60 }, { ssid: 'a', signal: -50, channel: 6 }]);
 assert.deepStrictEqual(g, [{ ssid: 'a', signal: -50, channel: 6, count: 2 }, { ssid: 'b', signal: -60, count: 1 }]);
+const twins = groupNetworks([{ ...enc({ authentication: ['psk'] }), signal: -70 }, { ssid: 'x', signal: -40, encryption: { enabled: false } }]);
+assert.deepStrictEqual(twins.map(n => [joinType(n), n.count]), [['none', 1], ['psk2', 1]], 'an open network does not hide a protected one of the same name');
 console.log(`home state: ${cases.length} situations OK`);

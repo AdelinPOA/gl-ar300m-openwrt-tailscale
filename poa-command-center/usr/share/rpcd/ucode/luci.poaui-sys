@@ -21,7 +21,11 @@ const methods = {
 				asyncOnly: rpc.asBool(req.args?.async, false),
 				waitMs: 12000,
 				dedupKey: 'update_check',
-				onResult: function(r) { if (r.rc == 0) latest = r.latest; }
+				onResult: function(r) {
+					if (r.rc == 0) latest = r.latest;
+					// The notice on the first page follows a check by hand too
+					update.record(r, time());
+				}
 			});
 		}
 	},
@@ -39,13 +43,17 @@ const methods = {
 				return { rc: 1, output: 'Disconnect from the line first.' };
 			const l = latest;
 			const base = update.updateUrl();
-			// The image and the installer both live in RAM
-			const mem = match(readfile('/proc/meminfo') || '', /MemAvailable: +([0-9]+)/);
-			if (mem && int(mem[1]) * 1024 < l.size + 16000000)
+			// The image and the installer both live in RAM, and so does what an earlier try left behind
+			const busy = jobs.isBusy('update_install');
+			if (!busy) unlink(IMAGE);
+			const mem = match(readfile(getenv('POA_MEMINFO') || '/proc/meminfo') || '', /MemAvailable: +([0-9]+)/);
+			if (!busy && mem && int(mem[1]) * 1024 < l.size + 16000000)
 				return { rc: 1, output: 'Not enough free memory. Restart the router, then install the update first.' };
 			return jobs.run(req, 'update_install', function() {
-				if (!update.download(`${base}/${l.file}`, IMAGE, 900000))
+				if (!update.download(`${base}/${l.file}`, IMAGE, 900000)) {
+					unlink(IMAGE);
 					return { rc: 1, output: 'The download failed. Nothing was changed.' };
+				}
 				const sum = split(rpc.execTaskCmd([ 'sha256sum', IMAGE ], 60000, null).out, ' ')[0];
 				if (stat(IMAGE)?.size != l.size || sum != l.sha256) {
 					unlink(IMAGE);
@@ -71,6 +79,7 @@ const methods = {
 		args: { async: false },
 		call: function(req) {
 			const guard = rpc.readGuardState().state || {};
+			const names = report.privateNames(cursor(), guard);
 			return jobs.run(req, 'support_report', function() {
 				const run = (argv) => rpc.execTaskCmd(argv, 5000, null).out || '';
 				const tail = (text, n) => {
@@ -81,7 +90,7 @@ const methods = {
 				const parts = [
 					`POA-WRT ${update.current()} on ${rpc.rf('/tmp/sysinfo/model', '?')}\n${rpc.rf('/proc/version', '')}`,
 					`== State ==\n${report.redactLog(sprintf('%.J', guard))}`,
-					`== Uplink ==\n${rpc.rf('/tmp/run/poa-uplink.json', 'none')}`,
+					`== Uplink ==\n${report.redactUplink(rpc.rf('/tmp/run/poa-uplink.json', 'none'))}`,
 					`== Unexpected starts (power pulled, crash or reset; ? = time unknown) ==\n${starts}`
 				];
 				for (let c in [
@@ -92,7 +101,7 @@ const methods = {
 					push(parts, `== uci ${pkg} ==\n${report.redactUci(run([ 'uci', 'show', pkg ]))}`);
 				push(parts, `== Kernel log ==\n${report.redactLog(tail(run([ 'dmesg' ]), 80))}`);
 				push(parts, `== System log ==\n${report.redactLog(tail(run([ 'logread' ]), 300))}`);
-				return { rc: 0, text: join('\n\n', parts) + '\n' };
+				return { rc: 0, text: report.hideNames(join('\n\n', parts) + '\n', names) };
 			}, {
 				asyncOnly: rpc.asBool(req.args?.async, false),
 				waitMs: 15000,

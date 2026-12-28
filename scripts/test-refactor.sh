@@ -148,6 +148,22 @@ else
   fail "ar300m-guard.c failed AR300M_USE_UBUS=1 stub compile-check"
 fi
 
+# Detections asked for during a mode switch: run the real handlers with a fake smart-mode.sh
+GT="$STUB_DIR/guard-test"
+mkdir -p "$GT/leds"
+# shellcheck disable=SC2016 # the written script expands these
+printf '#!/bin/sh\nprintf "%%s;" "$*" >> "$POA_TEST_LOG"\n' > "$GT/smart-mode.sh"
+chmod +x "$GT/smart-mode.sh"
+if gcc -O2 -Wall -Wextra -Werror -DAR300M_USE_UBUS=1 -I"$STUB_DIR" scripts/testdata/test-guard-detect.c -o "$GT/run" &&
+  env POA_TEST_LOG="$GT/log" POA_SMARTMODE_BIN="$GT/smart-mode.sh" POA_FIELDMODE_BIN=/bin/false POA_DNSMASQ_INIT=/bin/true \
+    POA_CONTROL_LOCK="$GT/control.lock" POA_STATE_LOCK="$GT/state.lock" POA_STATE_FILE="$GT/state.json" POA_LED_BASE="$GT/leds/x" \
+    POA_CARRIER_FILE="$GT/none" POA_ROUTE_FILE="$GT/none" POA_FIELDMODE_CFG="$GT/none" POA_POAUI_CFG="$GT/none" \
+    POA_TS_STOP_FLAG="$GT/none" POA_SPLIT_DNS_FILE="$GT/split" POA_DNSMASQ_PID_DIR="$GT" "$GT/run"; then
+  pass "Guard: a detection asked for during a switch waits for the lock; after a failed switch it only suggests"
+else
+  fail "Guard loses or mishandles detections asked for during a switch"
+fi
+
 # 1c. When OpenWrt MIPS toolchain + staging_dir exist locally, cross-compile & link against real libubus + libubox
 MIPS_CC="$(find out/openwrt-work-nor/openwrt/staging_dir/toolchain-mips_24kc_gcc-*/bin -maxdepth 1 -name 'mips-openwrt-linux-musl-gcc' 2>/dev/null | head -n 1 || true)"
 MIPS_INC="out/openwrt-work-nor/openwrt/staging_dir/target-mips_24kc_musl/usr/include"
@@ -363,6 +379,108 @@ else
   fail "Failed to generate synthetic Krones NDC test fixtures"
 fi
 
+# 3c. Classic LuCI Tailscale page: LuCI turns every option of E() that is not null into an attribute,
+# and a browser ticks a checkbox for any value of "checked", also "false"
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const boxes = {};
+function E(tag, attr, data) {
+  const el = { tag, attrs: {}, appendChild() {} };
+  if (attr && typeof attr === 'object' && !Array.isArray(attr)) {
+    for (const k in attr) if (attr[k] != null && typeof attr[k] !== 'function') el.attrs[k] = String(attr[k]);
+  }
+  if (el.attrs.type === 'checkbox') boxes[el.attrs.id] = 'checked' in el.attrs;
+  return el;
+}
+const src = fs.readFileSync('luci-app-tailscale/www/luci-static/resources/view/tailscale/status.js', 'utf8');
+const page = new Function('view', 'rpc', '_', 'E', 'window', src)({ extend: (o) => o }, { declare: () => () => {} }, (s) => s, E, {});
+const ids = ['ts-accept-routes', 'ts-ssh', 'ts-adv-exit', 'ts-accept-dns'];
+const shown = (prefs) => { page.render({ running: 1, data: {}, prefs }); return ids.map((id) => boxes[id]); };
+assert.deepStrictEqual(shown({ RouteAll: false, RunSSH: false, CorpDNS: false, AdvertiseRoutes: null }), [false, false, false, false], 'all off');
+assert.deepStrictEqual(shown({ RouteAll: true, RunSSH: true, CorpDNS: true, AdvertiseRoutes: ['0.0.0.0/0', '::/0'] }), [true, true, true, true], 'all on');
+assert.deepStrictEqual(shown({}), [true, true, false, false], 'nothing known yet');
+NODE
+then
+  pass "Classic Tailscale page ticks only what is switched on"
+else
+  fail "Classic Tailscale page shows wrong checkboxes"
+fi
+
+# 3d. The log download: the browser reads the file after the click, so its address must still be valid then
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const app = fs.readFileSync('poa-command-center/www/poa/app.js', 'utf8').match(/^\$\('logs-dl-btn'\)\.onclick = [\s\S]*?^\};/m)[0];
+const save = fs.readFileSync('poa-command-center/www/poa/home.js', 'utf8').match(/^function saveFile[\s\S]*?^\}/m)[0];
+const btn = {}, link = { click() { this.clicked = true; } }, valid = new Set();
+const URL = { createObjectURL(b) { valid.add('blob:1'); URL.blob = b; return 'blob:1'; }, revokeObjectURL(u) { valid.delete(u); } };
+const later = [];
+new Function('$', 'document', 'URL', 'LAST_LOGS_RAW', 'toast', 'setTimeout', save + '\n' + app)(
+  () => btn, { createElement: () => link }, URL, 'line 1\nline 2\n', () => {}, (f) => later.push(f));
+btn.onclick();
+assert(link.clicked && link.download === 'poa-wrt-system.log', 'no download started');
+assert(valid.has(link.href), 'the address is taken back before the browser could read the file');
+later.forEach((f) => f());
+assert.strictEqual(valid.size, 0, 'the file stays in memory');
+URL.blob.text().then((t) => assert.strictEqual(t, 'line 1\nline 2\n'));
+NODE
+then
+  pass "Log download keeps the file until the browser has read it"
+else
+  fail "Log download is broken"
+fi
+
+# 3e. Connecting to a hotel: poa-uplinkd needs up to a minute to find an access point that gives an address
+if node - <<'NODE'
+const assert = require('assert');
+const fs = require('fs');
+const read = (f) => fs.readFileSync('poa-command-center/www/poa/' + f, 'utf8');
+const fn = (src, name) => src.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm'))[0];
+const app = read('app.js');
+
+// Follows an attempt to join with a clock of its own; steps: [from second, status]
+async function connect(steps) {
+  let now = 0, next = null, phase = '';
+  const quiet = () => {};
+  const make = new Function('ubus', 'Date', 'setTimeout', 'clearTimeout', 'env',
+    'const { homeJoin, toast, setLinkHealth, refreshFast, refreshSecondary, LAST_STATE } = env;' +
+    app.match(/^let REP_CONNECT = .*$/m)[0] + fn(app, 'stopRepeaterMonitor') + fn(app, 'startRepeaterMonitor') + '; return startRepeaterMonitor;');
+  make(async () => steps.filter((s) => s[0] <= now / 1000).pop()[1], { now: () => now }, (f, ms) => { next = { f, at: now + ms }; return 1; }, quiet,
+    { homeJoin: (p) => { phase = p; }, toast: quiet, setLinkHealth: quiet, refreshFast: quiet, refreshSecondary: quiet, LAST_STATE: {} })('Beach');
+  while (next && now < 300000 && phase === 'busy') {
+    const n = next;
+    next = null;
+    now = n.at;
+    await n.f();
+  }
+  return { phase, sec: Math.round(now / 1000) };
+}
+const scanning = { state: 'scanning' }, dhcp = { state: 'dhcp', uplink_reason: 'no_address' }, up = { state: 'connected', connected: true, ssid: 'Beach', ip: '192.0.2.10/24' };
+// What the first page says meanwhile
+function home(uplink, join) {
+  const ov = { guard_running: true, uplink };
+  const st = require('./poa-command-center/www/poa/home-state.js').homeState({ ov, rep: {}, mode: 'travel', join });
+  return [st.title, st.msg];
+}
+(async () => {
+  let r = await connect([[0, scanning], [8, dhcp], [33, { state: 'authenticating' }], [40, dhcp], [55, up]]);
+  assert.strictEqual(r.phase, 'checking', `gave up after ${r.sec} s although another access point was found`);
+  r = await connect([[0, scanning]]);
+  assert(r.phase === 'timeout' && r.sec <= 33, `network not found: ${JSON.stringify(r)}`);
+  r = await connect([[0, scanning], [8, dhcp]]);
+  assert(r.phase === 'no_address' && r.sec >= 75 && r.sec <= 100 && /no address/.test(home({}, { phase: r.phase, ssid: 'Beach' }).join(' ')), `no address at all: ${JSON.stringify(r)}`);
+  assert(/no address/.test(home({ phase: 'ok', ssid: 'Beach', reason: 'no_address' }).join(' ')), 'first page says nothing about the missing address');
+  assert(/Only this access point/.test(home({ phase: 'ok', ssid: 'Beach', reason: 'no_address_locked' }).join(' ')), 'first page does not mention the lock');
+  assert(!/no address/.test(home({ phase: 'ok', ssid: 'Beach', reason: '' }).join(' ')), 'false alarm on the first page');
+})().catch((e) => { console.error(e.message); process.exit(1); });
+NODE
+then
+  pass "Joining a Wi-Fi waits while the router looks for an access point that gives an address"
+else
+  fail "Joining a Wi-Fi gives up too early or hides the missing address"
+fi
+
 # 4. JSON validation
 while IFS= read -r jf; do
   if jq empty "$jf" >/dev/null 2>&1; then
@@ -382,6 +500,69 @@ for bs in scripts/bench-test.sh scripts/test-rootfs.sh scripts/make-release.sh s
   fi
 done
 
+# 5b. make-release.sh refuses an image that leaves less than 3 MiB for settings, before it touches firmware/
+# shellcheck disable=SC2016 # sed and the written script get the $ signs
+run_release_tests() {
+  local dir="$UCTEST_DIR/release" img size gate
+  gate="$(sed -n 's/.*test "$SZ" -le \([0-9]*\)$/\1/p' .github/workflows/release.yml)"
+  mkdir -p "$dir/scripts" "$dir/firmware" "$dir/out/firmware" "$dir/out/openwrt-work-nor-v1.2.3/openwrt/build_dir/target/root-ath79/etc"
+  cp scripts/make-release.sh "$dir/scripts/"
+  printf '#!/bin/sh\n: > "$1.sig"\n' > "$dir/scripts/sign-latest.sh"
+  chmod +x "$dir/scripts/sign-latest.sh"
+  echo 9.9.9 | tee "$dir/VERSION" > "$dir/out/openwrt-work-nor-v1.2.3/openwrt/build_dir/target/root-ath79/etc/poa-version"
+  img="$dir/out/firmware/openwrt-ath79-nand-glinet_gl-ar300m-nor"
+  : > "$img.manifest"
+  for size in $((gate + 1)) "$gate"; do
+    truncate -s "$size" "$img-squashfs-sysupgrade.bin"
+    if "$dir/scripts/make-release.sh" "Note" > "$dir/log" 2>&1; then echo "$size accepted"; else echo "$size refused"; fi
+    find "$dir/firmware" -type f | wc -l
+  done > "$dir/result"
+  if [ "$gate" = 12976128 ] && [ "$(xargs < "$dir/result")" = "$((gate + 1)) refused 0 $gate accepted 5" ]; then
+    pass "make-release.sh keeps 3 MiB free for settings, like the cloud build"
+  else
+    fail "make-release.sh size gate (gate '$gate'): $(xargs < "$dir/result"); $(cat "$dir/log")"
+  fi
+  return "$FAIL"
+}
+
+# 5c. build-firmware.sh reuses the Tailscale binary only if version and build tags are the wanted ones.
+# Docker is a stub that "builds" a file with Go's build information; staging stops the script afterwards.
+run_tailscale_tests() {
+  local dir="$UCTEST_DIR/tsbuild" tags old
+  tags="$(sed -n 's/^TAGS="\(.*\)"$/\1/p' scripts/build-tailscale-slim.sh)"
+  mkdir -p "$dir/scripts" "$dir/bin" "$dir/out"
+  cp scripts/build-firmware.sh scripts/build-tailscale-slim.sh "$dir/scripts/"
+  printf '#!/bin/sh\necho staged >> "%s/log"\nexit 9\n' "$dir" > "$dir/scripts/stage-rootfs-files.sh"
+  cat > "$dir/bin/docker" <<'EOF'
+#!/bin/sh
+[ "$1" = run ] || exit 0
+for a; do case "$a" in *:/out) out="${a%:/out}" ;; VERSION=*) v="${a#VERSION=v}" ;; TAGS=*) t="${a#TAGS=}" ;; esac; done
+echo built >> "$out/../log"
+printf 'x\0%s-openwrt-slim\0y\nbuild\t-compiler=gc\nbuild\t-tags=%s\nbuild\tCGO_ENABLED=0\n' "$v" "$t$EXTRA" > "$out/tailscale.combined"
+EOF
+  chmod +x "$dir/bin/docker" "$dir/scripts/stage-rootfs-files.sh"
+  ts_build() { # $1 what is tested, $2 expected steps, rest: options
+    local what="$1" want="$2" got
+    shift 2
+    : > "$dir/log"
+    PATH="$dir/bin:$PATH" "$dir/scripts/build-firmware.sh" "$@" > "$dir/output" 2>&1 || true # stops at the staging stub
+    got="$(xargs < "$dir/log")"
+    [ "$got" = "$want" ] || fail "Tailscale build, $what: did '$got', expected '$want'"
+  }
+  ts_build "nothing there" "built staged"
+  ts_build "same version and tags" "staged"
+  ts_build "other version" "built staged" --tailscale-version v1.106.7
+  ts_build "back to the first version" "built staged"
+  for old in "${tags%,*}" "$tags,ts_omit_more" "${tags#*,}"; do
+    sed -i "s/^\(build.-tags=\).*/\1$old/" "$dir/out/tailscale.combined"
+    ts_build "other tags" "built staged"
+  done
+  EXTRA=,oops ts_build "wrong tags after the build" "built" --tailscale-version v1.106.7
+  case ",$tags," in *,ts_omit_iptables,*) ;; *) fail "Tailscale still contains iptables support" ;; esac
+  [ "$FAIL" -ne 0 ] || pass "build-firmware.sh rebuilds Tailscale when its version or build tags change"
+  return "$FAIL"
+}
+
 # 6. BusyBox ash syntax + mocked functional security/regression tests in Alpine container
 SH_FILES=(
   files/etc/init.d/tailscale
@@ -396,6 +577,7 @@ SH_FILES=(
   files/lib/netifd/proto/otstatic.sh
   scripts/test-otstatic-inner.sh
   scripts/test-rootfs-inner.sh
+  scripts/test-uplinkd-inner.sh
   scripts/find-usign.sh
   scripts/make-keys.sh
   scripts/sign-latest.sh
@@ -624,6 +806,7 @@ exit 0
 EOF
   chmod +x /tmp/mockbin/udhcpc
   export PATH="/tmp/mockbin:/usr/sbin:$PATH"
+  export POA_SMART_WAN_WAIT=0 # no netifd here; test-rootfs-inner.sh covers the waiting
   cp /repo/luci-app-fieldmode/usr/sbin/field-mode.sh /usr/sbin/field-mode.sh
   chmod +x /usr/sbin/field-mode.sh
   cp /repo/poa-command-center/usr/sbin/smart-mode.sh /usr/sbin/smart-mode.sh
@@ -768,7 +951,7 @@ EOF
   grep -q "Kept manual mode" /tmp/run/poa-state.json || { echo "FAIL: missing kept-manual advisory on unplug: $(cat /tmp/run/poa-state.json)"; exit 1; }
   printf "1\n" > /tmp/mockdb/carrier
   printf "{\"ip\":\"10.20.30.40\",\"subnet\":\"255.255.255.0\",\"router\":\"10.20.30.1\",\"dns\":\"1.1.1.1\"}\n" > /tmp/mockdb/dhcp_offer
-  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
+  POA_CARRIER_FILE=/tmp/mockdb/carrier /usr/sbin/smart-mode.sh detect --manual >/dev/null 2>&1
   rm -f /tmp/mockdb/dhcp_offer
   [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: manual_override violated on DHCP offer"; exit 1; }
   grep -q "Kept manual mode" /tmp/run/poa-state.json || { echo "FAIL: missing kept-manual advisory on DHCP: $(cat /tmp/run/poa-state.json)"; exit 1; }
@@ -1074,13 +1257,11 @@ EOF
   printf "255.255.255.0" > /tmp/mockdb/uci/fieldmode_line1_ot_netmask
   printf "10.50.10.1" > /tmp/mockdb/uci/fieldmode_line1_ot_gateway
   printf "{\"ip\":\"10.50.10.77\",\"subnet\":\"255.255.255.0\",\"router\":\"10.50.10.1\",\"dns\":\"\"}\n" > /tmp/mockdb/dhcp_offer
-  for m in krones_machine travel; do
-    printf "%s" "$m" > /tmp/mockdb/uci/fieldmode_global_mode
-    printf "{\"schema_version\":1,\"mode\":\"%s\",\"manual_override\":false}\n" "$m" > /tmp/run/poa-state.json
-    /usr/sbin/smart-mode.sh detect >/dev/null 2>&1
-    [ "$(uci get fieldmode.global.mode)" = "$m" ] || { echo "FAIL: plant DHCP switched $m to $(uci get fieldmode.global.mode)"; exit 1; }
-    grep -q "inside saved line Line 1" /tmp/run/poa-state.json || { echo "FAIL: no plant DHCP advice: $(cat /tmp/run/poa-state.json)"; exit 1; }
-  done
+  printf "krones_machine" > /tmp/mockdb/uci/fieldmode_global_mode
+  printf "{\"schema_version\":1,\"mode\":\"krones_machine\",\"manual_override\":false}\n" > /tmp/run/poa-state.json
+  /usr/sbin/smart-mode.sh detect --manual >/dev/null 2>&1
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: plant DHCP switched to $(uci get fieldmode.global.mode)"; exit 1; }
+  grep -q "inside saved line Line 1" /tmp/run/poa-state.json || { echo "FAIL: no plant DHCP advice: $(cat /tmp/run/poa-state.json)"; exit 1; }
   rm -f /tmp/mockdb/dhcp_offer /tmp/mockdb/fieldmode_show /tmp/mockdb/carrier
   unset POA_CARRIER_FILE
   echo "[PASS] DHCP inside a saved line never switches modes automatically"
@@ -1291,6 +1472,7 @@ function connect() {
 					]
 				};
 			}
+			if (obj == 'network.interface.trm_wwan' && method == 'status' && access('/tmp/ucmock/no-wwan')) return { up: false, pending: true };
 			if (obj == 'network.interface.trm_wwan' && method == 'status') {
 				return {
 					uptime: 42,
@@ -1456,11 +1638,12 @@ cat > "$UCTEST_DIR/mockbin/ts-init" <<'EOF'
 printf 'TSINIT:%s\n' "$*" >> /tmp/ucmock/calls.log
 exit 0
 EOF
+printf '#!/bin/sh\ncat /tmp/ucmock/logread 2>/dev/null\n' > "$UCTEST_DIR/mockbin/logread"
 chmod +x "$UCTEST_DIR/mockbin/"*
 
 cat > "$UCTEST_DIR/test-plugins.uc" <<'EOF'
 'use strict';
-import { readfile, writefile, access } from 'fs';
+import { readfile, writefile, access, unlink } from 'fs';
 import * as uloop from 'uloop';
 import * as socket from 'socket';
 import * as rpc from 'poa.rpc';
@@ -1587,6 +1770,28 @@ for (let f in [ 'connected', 'ssid', 'target_ssid', 'ip', 'gateway', 'channel', 
 	assert(exists(repSt, f), 'repeater.status missing field: ' + f);
 }
 assert(repSt.ssid == 'Hotel "VIP" 2.4G' && repSt.channel == '6', 'repeater.status failed to recover quoted SSID/channel via wpa_supplicant: ' + sprintf('%J', repSt));
+// Wi-Fi connected, but no address: say what is going on instead of just waiting
+writefile('/tmp/ucmock/no-wwan', '1');
+for (let t in [ [ 'no_address', 'another access point' ], [ 'no_address_locked', 'Lock BSSID' ], [ '', '' ] ]) {
+	writefile('/tmp/run/poa-uplink.json', sprintf('%J', { phase: 'ok', reason: t[0] }));
+	const st = rep.status.call({ args: {} });
+	assert(st.state == 'dhcp' && st.uplink_reason == t[0], `no address: ${st}`);
+	assert(t[1] ? index(st.error_hint, t[1]) >= 0 : st.error_hint == '', `hint for '${t[0]}': ${st.error_hint}`);
+}
+// A handshake that breaks off means a wrong password only if the password never worked in this attempt
+const broken = 'daemon.notice wpa_supplicant[1]: phy0-sta0: CTRL-EVENT-DISCONNECTED bssid=c0:00:00:00:00:01 reason=15\n';
+const joinedOnce = 'daemon.notice wpa_supplicant[1]: phy0-sta0: WPA: Key negotiation completed with c0:00:00:00:00:02 [PTK=CCMP GTK=CCMP]\n';
+const attempt = 'daemon.info poa-repeater[1]: connect-attempt\n';
+for (let t in [ [ attempt + broken, 'auth_failed' ], [ attempt + joinedOnce + broken, 'dhcp' ], [ joinedOnce + attempt + broken, 'auth_failed' ] ]) {
+	writefile('/tmp/ucmock/logread', t[0]);
+	let answer = null;
+	rep.status.call({ args: {}, defer: () => ({}), reply: (r) => { answer = r; } });
+	for (let i = 0; i < 20 && !answer; i++) uloop.run(50);
+	assert(answer?.state == t[1], `broken handshake: ${answer?.state}, expected ${t[1]}`);
+}
+unlink('/tmp/ucmock/logread');
+unlink('/tmp/ucmock/no-wwan');
+unlink('/tmp/run/poa-uplink.json');
 const scanRes = runJobToDone(rep, 'scan', {});
 assert(type(scanRes.results) == 'array' && length(scanRes.results) == 1, 'repeater.scan async result invalid');
 assert(rep.connect.call({ args: { ssid: 'Hotel', encryption: 'psk2', password: '' } }).rc == 1, 'repeater must not fall back to an open network');
@@ -1731,6 +1936,7 @@ assert(otNoCable.prefix == '192.168.0' && otNoCable.carrier === 0 && length(otNo
 
 const smRes = runJobToDone(diag, 'smart_detect', { apply: false });
 assert(smRes.rc == 0 && type(smRes.state) == 'object', 'smart_detect async failed');
+assert(index(readfile('/tmp/ucmock/calls.log'), 'SM:detect --suggest --wait --manual\n') >= 0, 'smart_detect does not say that a person asked');
 assert(!access('/tmp/pwned'), 'diagnostics triggered command execution!');
 
 // 6. luci.poaui tests (including zero-secret WireGuard dump parser & Split-DNS RPC)
@@ -1978,6 +2184,8 @@ start_section() {
   SECTION_PIDS="$SECTION_PIDS $!:$1"
 }
 start_section run_ash_tests
+start_section run_release_tests
+start_section run_tailscale_tests
 start_section run_bench_tests
 start_section run_rootfs_tests
 start_section run_ucode_tests

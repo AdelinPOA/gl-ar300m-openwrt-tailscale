@@ -251,7 +251,7 @@ const methods = {
 			const smBin = getenv('POA_SMARTMODE_BIN') || '/usr/sbin/smart-mode.sh';
 
 			return jobs.run(req, 'smart_detect', function() {
-				const res = rpc.execTaskCmd([ smBin, 'detect', flag, '--wait' ], 45000, null);
+				const res = rpc.execTaskCmd([ smBin, 'detect', flag, '--wait', '--manual' ], 45000, null);
 				const gs = rpc.readGuardState();
 				return { rc: res.rc == null ? 1 : int(res.rc), state: rpc.readSmartState(gs.state) };
 			}, {

@@ -14,6 +14,10 @@ const QUIET_SEC = 600;      // somebody works on a line over the router's Wi-Fi:
 const QUIET_SCAN_SEC = 300; // and search only this often afterwards
 const BLOCK_MAX_SEC = 1800;
 const BLOCK_FOREVER = 1000000000;
+const NO_ADDRESS_SEC = 20;  // connected, but DHCP gets no answer: some access points swallow the requests
+const MOVE_SEC = 10;        // time for a new scan before looking for another access point again
+const MOVE_SLOW_SEC = 300;  // the whole network gives no addresses: leave the radio alone
+const TRIED_SEC = 1800;
 const MIN_SIGNAL = -85;
 const STAY_SIGNAL = -75;
 const MAX_KNOWN = 12;
@@ -22,6 +26,7 @@ function newState(now) {
 	return {
 		phase: 'idle', since: now, target: '', reason: '', cfg_id: '',
 		next_scan: 0, backoff: SCAN_MIN_SEC, last_blind: now, fails: {},
+		ap: '', next_move: 0, moves: 0, tried: {}, joined: false,
 		down_since: now, last_scan: null
 	};
 }
@@ -43,8 +48,29 @@ function isBlocked(st, ssid, now) {
 	return (st.fails[ssid]?.until ?? 0) > now;
 }
 
+// Connected: does this access point also give us an address? If not, another one of the same network may.
+function checkAddress(st, o, now) {
+	if (o.has_ip || !o.bssid) {
+		st.ap = '';
+		st.reason = '';
+		delete st.tried[o.bssid];
+		return null;
+	}
+	if (o.bssid != st.ap) {
+		st.ap = o.bssid;
+		st.moves = 0;
+		st.next_move = now + NO_ADDRESS_SEC;
+	}
+	if (now < st.next_move) return null;
+	st.reason = o.pinned ? 'no_address_locked' : 'no_address';
+	st.tried[o.bssid] = now + TRIED_SEC;
+	if (o.pinned || o.quiet) return null;
+	st.next_move = now + (st.moves++ < 2 ? MOVE_SEC : MOVE_SLOW_SEC);
+	return 'move';
+}
+
 // Returns the action to take now: null, 'rescue' (stop searching so the access point
-// comes back) or 'scan' (look for saved networks).
+// comes back), 'scan' (look for saved networks) or 'move' (same network, other access point).
 function step(st, o, now) {
 	if (o.hold) return null;
 	if (!o.enabled) {
@@ -59,6 +85,9 @@ function step(st, o, now) {
 		st.cfg_id = o.cfg_id;
 		st.target = o.ssid;
 		st.reason = '';
+		st.ap = '';
+		st.tried = {};
+		st.joined = false;
 		delete st.fails[o.ssid];
 		if (st.phase == 'ok' || st.phase == 'idle') st.down_since = now;
 		enter(st, 'lost', now);
@@ -71,7 +100,8 @@ function step(st, o, now) {
 			delete st.fails[o.ssid];
 		}
 		st.target = o.ssid;
-		return null;
+		st.joined = true;
+		return checkAddress(st, o, now);
 	}
 	if (!o.wpa_state) {
 		// The radio is reloading or off
@@ -86,10 +116,12 @@ function step(st, o, now) {
 
 	if (st.phase == 'lost' || st.phase == 'trying') {
 		const refused = !!o.temp_disabled;
-		const limit = (refused && !o.verified) ? 0 : (st.phase == 'trying' ? TRY_SEC : GRACE_SEC);
+		// A password that worked once is right; some access points just break off the handshake
+		const wrongKey = refused && !o.verified && !st.joined;
+		const limit = wrongKey ? 0 : (st.phase == 'trying' ? TRY_SEC : GRACE_SEC);
 		if (now - st.since < limit) return null;
 		st.reason = refused ? 'refused' : (st.phase == 'trying' ? 'no_answer' : 'out_of_range');
-		if (refused || st.phase == 'trying') block(st, st.target, now, refused && !o.verified);
+		if (refused || st.phase == 'trying') block(st, st.target, now, wrongKey);
 		enter(st, 'rescue', now);
 		st.next_scan = now + 8;
 		st.backoff = SCAN_MIN_SEC;
@@ -159,6 +191,30 @@ function choose(st, known, current, results, clients, now) {
 	return null;
 }
 
+// For 'move': the strongest access point with the name and security of the current one that was not
+// tried lately. scan: answer of wpa_supplicant to SCAN_RESULTS.
+function otherAp(st, bssid, scan, now) {
+	const list = [];
+	let cur = null;
+	for (let line in split(scan ?? '', '\n')) {
+		const f = split(line, '\t', 5);
+		if (length(f) < 5 || !match(f[0], /^[0-9a-f:]{17}$/)) continue;
+		const ap = { bssid: f[0], signal: int(f[2]), secured: !!match(f[3], /PSK|SAE|EAP|WEP/), ssid: f[4] };
+		if (ap.bssid == bssid) cur = ap;
+		else push(list, ap);
+	}
+	if (!cur?.ssid) return '';
+	let best = null;
+	for (let ap in list) {
+		if (ap.ssid != cur.ssid || ap.secured != cur.secured || ap.signal < MIN_SIGNAL) continue;
+		if ((st.tried[ap.bssid] ?? 0) > now) continue;
+		if (!best || ap.signal > best.signal) best = ap;
+	}
+	if (!best) return '';
+	st.tried[best.bssid] = now + TRIED_SEC;
+	return best.bssid;
+}
+
 // Where a captive portal wants the browser to go: Location header, or a meta refresh.
 function portalUrl(resp) {
 	const raw = `${resp ?? ''}`;
@@ -175,6 +231,24 @@ function portalUrl(resp) {
 		if (m) url = m[1];
 	}
 	return match(url, /^https?:\/\/[A-Za-z0-9.-]+(:[0-9]+)?([\/?][!-~]*)?$/) && length(url) <= 1024 ? url : '';
+}
+
+// The real 1.1.1.1 redirects to its own start page. Any other address there is a sign-in page.
+function isProbeHome(url) {
+	return !!match(url ?? '', /^https:\/\/(1\.1\.1\.1|one\.one\.one\.one)\/?$/i);
+}
+
+// The sign-in page is no longer watched: signed in, or a mode switch, or the network is gone
+function portalGone(guard) {
+	return guard?.internet_ok ? 'The sign-in page is gone; you are online' : 'No longer waiting for a sign-in page';
+}
+
+// Before saving a network: ids of its old entries and, if there is no room, of the oldest others
+function obsolete(list, ssid) {
+	const out = map(filter(list, (n) => n.ssid == ssid), (n) => n.id);
+	const others = filter(list, (n) => n.ssid != ssid);
+	for (let i = 0; i <= length(others) - MAX_KNOWN; i++) push(out, others[i].id);
+	return out;
 }
 
 // Names the hotel may answer with a private address, which dnsmasq would otherwise drop.
@@ -195,7 +269,11 @@ export {
 	newState,
 	step,
 	choose,
+	otherAp,
 	isBlocked,
 	portalUrl,
-	portalDomains
+	portalDomains,
+	portalGone,
+	isProbeHome,
+	obsolete
 };

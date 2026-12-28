@@ -1,7 +1,11 @@
 # Krones L2 bridge guard.
 # input:   devices behind eth1 may not open connections to the router or through it.
+#          "meta protocol" also sees frames with a priority tag (VLAN ID 0), which the
+#          kernel hands to the IP stack; "ether type" would read the tag instead.
 # forward: only the laptop picked in the UI (@l2_client) may exchange frames with
 #          the line. The set is empty until field-mode.sh fills it (fail closed).
+# output:  the router is never a DHCP server or router for the line, also while
+#          dnsmasq and odhcpd are still stopping.
 table bridge poa_l2
 delete table bridge poa_l2
 table bridge poa_l2 {
@@ -11,14 +15,19 @@ table bridge poa_l2 {
 	chain input {
 		type filter hook input priority filter; policy accept;
 		iifname != "eth1" accept
-		ether type arp accept
+		meta protocol arp accept
 		ip protocol icmp icmp type { echo-reply, destination-unreachable, time-exceeded } accept
 		ip protocol tcp tcp flags & (syn | ack) != syn accept
-		ether type { ip, ip6 } counter drop
+		meta protocol { ip, ip6, 8021q, 8021ad } counter drop
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		oifname "eth1" ether saddr != @l2_client counter drop
 		iifname "eth1" ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 ether daddr != @l2_client counter drop
+	}
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "eth1" udp sport { 67, 547 } counter drop
+		oifname "eth1" icmpv6 type nd-router-advert counter drop
 	}
 }

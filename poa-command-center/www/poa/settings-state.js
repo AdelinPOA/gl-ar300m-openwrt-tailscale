@@ -14,7 +14,8 @@
     const wifi = Home.wifiUplink(s);
     st.acts = st.acts.filter(a => ['restart', 'portal', 'password', 'retry'].includes(a));
     st.value = { loading: '...', stopped: 'Problem', online: wifi || 'Internet by cable', portal: 'Sign-in needed',
-      joining: 'Connecting', checking: 'Connecting', connecting: 'Connecting', no_internet: 'No internet', missing: 'Out of reach' }[st.kind] || 'Not connected';
+      joining: 'Connecting', checking: 'Connecting', connecting: 'Connecting', no_internet: 'No internet', missing: 'Out of reach',
+      no_address: 'No address', no_address_locked: 'No address' }[st.kind] || 'Not connected';
     if (s.mode && s.mode !== 'travel' && !wifi && ['none', 'no_internet'].includes(st.kind)) {
       Object.assign(st, { kind: 'none', value: 'Not connected', title: 'No internet on the line',
         msg: 'Choose a Wi-Fi below. The line cable stays where it is.' });

@@ -69,14 +69,14 @@ fi
 
 # 2. Build (or reuse) ultra-slim Tailscale binary
 TS_BIN="${OUT_DIR}/tailscale.combined"
-if [ ! -f "$TS_BIN" ] || ! grep -qaF "${TS_VERSION#v}-openwrt-slim" "$TS_BIN"; then
+if [ ! -f "$TS_BIN" ] || ! "${SCRIPT_DIR}/build-tailscale-slim.sh" --check "$TS_BIN" "$TS_VERSION"; then
   echo "==> Building Tailscale ${TS_VERSION} (ultra-slim MIPS)..."
   "${SCRIPT_DIR}/build-tailscale-slim.sh" "$TS_VERSION" "$OUT_DIR"
 else
   echo "==> Reusing existing ${TS_BIN} (${TS_VERSION})"
 fi
-grep -qaF "${TS_VERSION#v}-openwrt-slim" "$TS_BIN" || {
-  echo "ERROR: ${TS_BIN} is not Tailscale ${TS_VERSION}" >&2; exit 1
+"${SCRIPT_DIR}/build-tailscale-slim.sh" --check "$TS_BIN" "$TS_VERSION" || {
+  echo "ERROR: ${TS_BIN} is not Tailscale ${TS_VERSION} with the wanted build tags" >&2; exit 1
 }
 
 # 3. Stage collision-free rootfs files/ overlay

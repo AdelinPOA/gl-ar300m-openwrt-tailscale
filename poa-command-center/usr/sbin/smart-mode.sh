@@ -3,6 +3,8 @@
 # Safely classifies eth1 (WAN/OT):
 #   1. no_cable          -> travel (optional auto-revert when unplugged)
 #   2. wan_dhcp          -> travel (DHCP server responded; advisory only if it belongs to a saved line)
+#      Travel reads the address netifd got. In the line modes a DHCP request goes out only when a
+#      person asked for the check (--manual), never on its own after a restart or a replugged cable.
 #   3. krones_line       -> matching saved krones_line profile (RFC 5227 arping -D)
 #   4. krones_machine    -> krones_machine (PROFINET PLC .2 / HMI .250 replied)
 #   5. unknown_ot_silent -> advisory ONLY (suggests krones_l2; NEVER auto-applies!)
@@ -14,11 +16,13 @@
 DHCP_OUT=""
 MODE_FLAG=""
 LOCK_WAIT=0
+MANUAL=0
 [ "${1:-}" = "detect" ] && shift || true
 for arg in "$@"; do
 	case "$arg" in
 		--apply|--suggest) MODE_FLAG="$arg" ;;
 		--wait) LOCK_WAIT=15 ;;
+		--manual) MANUAL=1 ;;
 	esac
 done
 
@@ -341,24 +345,37 @@ if [ "$CUR_MODE" = "krones_l2" ]; then
 	exit 0
 fi
 
-# 2. Check for DHCP server on eth1 (non-disruptive read-only JSON probe)
-ETH1_IP=$(ip -4 addr show eth1 2>/dev/null | awk '/inet /{print $2; exit}')
-if [ "$CUR_MODE" = "travel" ] && [ -n "$ETH1_IP" ]; then
-	if line_sec="$(line_profile_for_ip "${ETH1_IP%%/*}")"; then
-		report_dhcp_on_line "$line_sec" "${ETH1_IP%%/*}"
+# 2. Is there a DHCP server on eth1?
+wan_ip() {
+	poa_run_nolock ubus -t 2 call network.interface.wan status 2>/dev/null |
+		jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null
+}
+
+DHCP_NOTE="No DHCP"
+if [ "$CUR_MODE" = "travel" ]; then
+	# netifd is already asking on this port; a second client would compete with it
+	WAN_IP="$(wan_ip)"
+	waited=0
+	while [ -z "$WAN_IP" ] && [ "$waited" -lt "${POA_SMART_WAN_WAIT:-6}" ]; do
+		sleep 1
+		waited=$((waited + 1))
+		WAN_IP="$(wan_ip)"
+	done
+	if [ -n "$WAN_IP" ]; then
+		if line_sec="$(line_profile_for_ip "$WAN_IP")"; then
+			report_dhcp_on_line "$line_sec" "$WAN_IP"
+			exit 0
+		fi
+		write_state "1" "wan_dhcp" "travel" "" "high" "Active DHCP WAN lease on eth1 ($WAN_IP)" "Already in Travel Mode" "" "" "" "" "$CUR_MODE"
 		exit 0
 	fi
-	write_state "1" "wan_dhcp" "travel" "" "high" "Active DHCP WAN lease on eth1 ($ETH1_IP)" "Already in Travel Mode" "" "" "" "" "$CUR_MODE"
-	exit 0
-fi
-
-DHCP_OUT="$(mktemp /tmp/.poa_smart_dhcp.XXXXXX)"
-if [ "$CUR_MODE" != "travel" ]; then
+elif [ "$MANUAL" = "1" ]; then
+	DHCP_OUT="$(mktemp /tmp/.poa_smart_dhcp.XXXXXX)"
 	POA_SMART_DHCP_OUT="$DHCP_OUT" poa_run_nolock udhcpc -i eth1 -n -q -R -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
 else
-	POA_SMART_DHCP_OUT="$DHCP_OUT" poa_run_nolock udhcpc -i eth1 -n -q -t 2 -T 1 -s /usr/sbin/smart-dhcp-probe.sh >/dev/null 2>&1 || true
+	DHCP_NOTE="DHCP is not checked automatically in line modes"
 fi
-if [ -s "$DHCP_OUT" ]; then
+if [ -n "$DHCP_OUT" ] && [ -s "$DHCP_OUT" ]; then
 	if command -v jsonfilter >/dev/null 2>&1; then
 		DHCP_IP="$(jsonfilter -i "$DHCP_OUT" -e '@.ip' 2>/dev/null || echo "")"
 		DHCP_ROUTER="$(jsonfilter -i "$DHCP_OUT" -e '@.router' 2>/dev/null || echo "")"
@@ -375,8 +392,7 @@ if [ -s "$DHCP_OUT" ]; then
 			exit 0
 		fi
 		EVID="DHCP server responded on eth1 (Offer: $DHCP_IP${DHCP_ROUTER:+, GW: $DHCP_ROUTER})"
-		ACT="Already in Travel Mode"
-		if [ "$DO_APPLY" = "1" ] && [ "$CUR_MODE" != "travel" ]; then
+		if [ "$DO_APPLY" = "1" ]; then
 			logger -t poa-smart "$EVID — auto-switching to Travel Mode"
 			fm_out="$(POA_SOURCE=smart POA_MANUAL_OVERRIDE=0 "$FIELDMODE_BIN" switch_travel 2>&1)"
 			fm_rc=$?
@@ -387,19 +403,17 @@ if [ -s "$DHCP_OUT" ]; then
 				logger -t poa-smart "Auto-switch to Travel failed: $fm_out"
 				ACT="Auto-switch failed: $fm_out"
 			fi
-		elif [ "$CUR_MODE" != "travel" ]; then
-			if [ "$MANUAL_OVR" = "1" ]; then
-				ACT="Kept manual mode ($CUR_MODE); suggested Travel Mode"
-			else
-				ACT="Suggested Travel Mode"
-			fi
+		elif [ "$MANUAL_OVR" = "1" ]; then
+			ACT="Kept manual mode ($CUR_MODE); suggested Travel Mode"
+		else
+			ACT="Suggested Travel Mode"
 		fi
 		write_state "1" "wan_dhcp" "travel" "" "high" "$EVID" "$ACT" "" "" "" "" "$CUR_MODE"
 		exit 0
 	fi
 fi
 
-# 3A. No DHCP -> Check saved Krones Line profiles via RFC 5227 arping -D (zero-IP!)
+# 3A. Check saved Krones Line profiles via RFC 5227 arping -D (zero-IP!)
 MATCHED_PROFS=""
 MATCHED_COUNT=0
 FIRST_HIT=""
@@ -483,22 +497,22 @@ if [ "$MATCHED_COUNT" -gt 0 ]; then
 	fi
 
 	if [ "$KEEP_CUR" = "1" ]; then
-		EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Keeping active Technician IP: $CUR_ETH1_IP"
+		EVID="$DHCP_NOTE; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Keeping active Technician IP: $CUR_ETH1_IP"
 		write_state "1" "krones_line" "krones_line" "$pname" "high" "$EVID" "Already in matching Krones Line profile" "$CUR_ETH1_IP" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
 		exit 0
 	fi
 
 	if ! free_ip="$(find_free_tech_ip "$pmask" "$pgw" "$pip" "$ptech")"; then
 		if [ -n "$ptech" ]; then
-			EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname), but all NDC technician IPs are in use!"
+			EVID="$DHCP_NOTE; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname), but all NDC technician IPs are in use!"
 		else
-			EVID="No DHCP; Krones Line GW $pgw responded (Profile: $pname), but all candidate technician IPs are in use!"
+			EVID="$DHCP_NOTE; Krones Line GW $pgw responded (Profile: $pname), but all candidate technician IPs are in use!"
 		fi
 		write_state "1" "krones_line" "krones_line" "$pname" "advisory" "$EVID" "Conflict: all technician IPs in use!" "" "$pmask" "$pgw" "$proutes" "$CUR_MODE"
 		exit 0
 	fi
 
-	EVID="No DHCP; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Free Technician IP: $free_ip"
+	EVID="$DHCP_NOTE; Krones Line responded (${WIN_HIT:-$pgw}, Profile: $pname). Free Technician IP: $free_ip"
 	ACT="Already in matching Krones Line profile"
 	if [ "$DO_APPLY" = "1" ] && { [ "$CUR_MODE" != "krones_line" ] || [ "$CUR_GW" != "$pgw" ]; }; then
 		logger -t poa-smart "$EVID — auto-switching to Krones Line ($pname)"
@@ -522,7 +536,7 @@ if [ "$MATCHED_COUNT" -gt 0 ]; then
 	exit 0
 fi
 
-# 3B. No DHCP -> Check standard Krones Machine PROFINET (192.168.0.x) then up to 4 saved machine profile /24 prefixes
+# 3B. Check standard Krones Machine PROFINET (192.168.0.x) then up to 4 saved machine profile /24 prefixes
 probe_machine_prefix() {
 	_pfx="$1"
 	_pref_ip="$2"
@@ -536,11 +550,11 @@ probe_machine_prefix() {
 	[ -n "$_hits" ] || return 1
 
 	if ! free_ip="$(find_free_tech_ip "$_pmask" "" "$_pref_ip" "")"; then
-		EVID="No DHCP; PROFINET machine detected ($_hits), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
+		EVID="$DHCP_NOTE; PROFINET machine detected ($_hits), but all candidate technician IPs (.240/.241/.245/.249/.235) are in use!"
 		write_state "1" "krones_machine" "krones_machine" "$_pname" "advisory" "$EVID" "Conflict: choose a free IP manually" "" "$_pmask" "" "" "$CUR_MODE"
 		return 0
 	fi
-	EVID="No DHCP; PROFINET machine detected ($_hits). Free technician IP: $free_ip"
+	EVID="$DHCP_NOTE; PROFINET machine detected ($_hits). Free technician IP: $free_ip"
 	ACT="Already in Krones Machine Mode"
 	if [ "$DO_APPLY" = "1" ] && [ "$CUR_MODE" != "krones_machine" ]; then
 		logger -t poa-smart "$EVID — auto-switching to Krones Machine ($_pname)"
@@ -590,6 +604,6 @@ for sec in $(uci show fieldmode 2>/dev/null | awk -F'[.=]' '/^fieldmode\.[^.=]+=
 done
 
 # 3C. Unknown / Silent OT Switch (HARD SAFETY: NEVER auto-apply L2 Bridge!)
-EVID="Ethernet link UP on eth1, no DHCP and no known .2/.250 PLC/HMI or saved Line GW responded. Likely silent PROFINET / unconfigured device — L2 Bridge recommended manually (never auto-applied to prevent DHCP lockout)."
+EVID="Ethernet link UP on eth1. $DHCP_NOTE; no known .2/.250 PLC/HMI or saved Line GW responded. Likely silent PROFINET / unconfigured device — L2 Bridge recommended manually (never auto-applied to prevent DHCP lockout)."
 write_state "1" "unknown_ot_silent" "krones_l2" "" "advisory" "$EVID" "Advisory only (manual approval required)" "192.168.0.240" "255.255.255.0" "" "" "$CUR_MODE"
 exit 0

@@ -35,7 +35,7 @@ let LAST_STATE = { ov: {}, fm: {}, ts: {}, bw: { rx: 0, tx: 0 } };
 let PREV_CPU = null;
 let FAST_FAILS = 0;
 let LAST_SEEN = '';
-let REP_CONNECT = { active: false, targetSsid: '', startedAt: 0, hadReload: false, timer: null };
+let REP_CONNECT = { active: false, joined: false, targetSsid: '', startedAt: 0, hadReload: false, timer: null };
 let SELECTED_PROFILE_ID = '';
 let NDC_PARSED = null;
 let NDC_SHEET_IDX = 0;
@@ -1267,14 +1267,16 @@ function startRepeaterMonitor(targetSsid) {
   REP_CONNECT.targetSsid = targetSsid;
   REP_CONNECT.startedAt = Date.now();
   REP_CONNECT.hadReload = false;
+  REP_CONNECT.joined = false;
   homeJoin('busy', targetSsid);
 
   const poll = async () => {
     if (!REP_CONNECT.active) return;
     const elapsed = Date.now() - REP_CONNECT.startedAt;
-    if (elapsed >= 30000) {
+    // Once the Wi-Fi is joined, the router may still have to find an access point that gives an address
+    if (elapsed >= (REP_CONNECT.joined ? 90000 : 30000)) {
       stopRepeaterMonitor();
-      homeJoin('timeout', targetSsid);
+      homeJoin(REP_CONNECT.joined ? 'no_address' : 'timeout', targetSsid);
       return;
     }
     try {
@@ -1282,6 +1284,7 @@ function startRepeaterMonitor(targetSsid) {
       if (!REP_CONNECT.active) return;
       LAST_STATE.rep = rep;
       setLinkHealth(true);
+      if (elapsed >= 2500 && rep.state === 'dhcp') REP_CONNECT.joined = true;
       const isOldAp = rep.connected && rep.ssid && rep.ssid !== targetSsid && !REP_CONNECT.hadReload;
       if (elapsed < 2500 || isOldAp) {
         homeJoin('busy', targetSsid, 1);
@@ -1318,7 +1321,13 @@ function startRepeaterMonitor(targetSsid) {
 async function joinWifi(net) {
   const { ssid, password, encryption, channel, bssid, macaddr } = net;
   if (!ssid) return 'Enter or select an upstream Wi-Fi network first.';
-  if (encryption !== 'none') {
+  if (encryption === 'none') {
+    // Anybody can open a network with a known name, and joining it would replace the saved password
+    if (isSavedNet(ssid, false) && !await showConfirm(`Join '${ssid}' without a password?`,
+      'The network you saved with this name has a password. This one is open and may belong to somebody else. Joining it replaces the saved one.', 'Join anyway')) {
+      return 'Cancelled. Nothing was changed.';
+    }
+  } else {
     if (!password && !isSavedNet(ssid)) return 'Enter the Wi-Fi password.';
     if (password && (password.length < 8 || password.length > 63)) return 'The Wi-Fi password has 8 to 63 characters.';
   }
@@ -2041,12 +2050,7 @@ $('logs-auto-btn').onclick = () => {
 };
 $('logs-dl-btn').onclick = () => {
   if (!LAST_LOGS_RAW) return toast('Load logs first', 'warn');
-  const blob = new Blob([LAST_LOGS_RAW], { type: 'text/plain' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'poa-wrt-system.log';
-  a.click();
-  URL.revokeObjectURL(a.href);
+  saveFile('poa-wrt-system.log', LAST_LOGS_RAW, 'text/plain');
 };
 
 $('sys-reboot-btn').onclick = async () => {

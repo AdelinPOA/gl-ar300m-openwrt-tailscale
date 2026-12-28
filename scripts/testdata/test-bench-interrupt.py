@@ -40,7 +40,7 @@ case "$*" in *" sniff "*) sed -n 1p "$BENCH_TMP/sniff"; sed -i 1d "$BENCH_TMP/sn
 IP = '#!/bin/sh\necho "ip: $*" >> "$BENCH_LOG"\ncase "$*" in *"route get"*) echo "192.168.8.1 dev wlan-test src 192.168.8.2" ;; esac\n'
 
 QUIET = '{"dhcp4":0,"dhcp6":0,"ra":0}\n'
-LAN_STATES = "down listening listening open down listening isolated down open isolated"
+LAN_STATES = "down listening listening open down listening isolated down open isolated down open isolated"
 
 
 def write(path, text, mode=0o644):

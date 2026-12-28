@@ -20,7 +20,7 @@
   }
 
   // s: { ov, rep, mode, modeName, line, hasDevices, exit, join, picking }
-  // acts: up to two of restart, devices, disconnect, portal, pick, unpick, password, retry; the first is the main one
+  // acts: up to two of restart, devices, disconnect, portal, pick, wifi, unpick, password, retry; the first is the main one
   function homeState(s) {
     const ov = s.ov, up = ov.uplink || {}, join = s.join;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
@@ -73,12 +73,25 @@
     if (failed === 'timeout') {
       return st('timeout', 'amber', 'Not connected', `${name} did not answer in time`, 'The signal may be too weak. Move the router closer, or choose another Wi-Fi.', ['retry', 'pick']);
     }
+    const locked = up.reason === 'no_address_locked';
+    if (failed === 'no_address' && !locked) {
+      return st('no_address', 'amber', 'No internet', `${name} gives no address`,
+        'The Wi-Fi accepts the router, but gives it no address. The router keeps trying. Another place in the building or another network may work.', ['pick'], false);
+    }
     if (up.phase === 'rescue') {
       return st('missing', 'amber', 'Offline', `${name} ${failed === 'no_answer' ? 'does not answer' : 'is not in range'}`,
         'The router joins a saved network as soon as it sees one. You can also choose another below.');
     }
     if (up.phase === 'lost' || up.phase === 'trying') {
       return st('connecting', 'amber', 'Connecting', `Connecting to ${quote(up.ssid)}...`, 'This takes up to half a minute.');
+    }
+    if (up.reason === 'no_address') {
+      return st('no_address', 'amber', 'No internet', `${quote(up.ssid)} gives no address`,
+        'The Wi-Fi works, but gives the router no address. It looks for another access point of the same network.', ['pick'], false);
+    }
+    if (locked) {
+      return st('no_address_locked', 'amber', 'No internet', `${quote(up.ssid)} gives no address`,
+        "The router is locked to one access point, which gives no address. In Settings, press the network again and leave 'Only this access point' empty.", ['wifi', 'pick']);
     }
     if (ov.wan_up) {
       return st('no_internet', 'amber', 'No internet', 'Connected, but no internet',
@@ -105,13 +118,15 @@
     return auth.length || (e.wep || []).length ? '' : 'psk2';
   }
 
-  // One entry per name, strongest signal first; count tells how many access points share it
+  // One entry per name, strongest signal first; count tells how many access points share it.
+  // An open network is never mixed with a protected one of the same name: it can be a stranger's
   function groupNetworks(aps) {
     const best = {};
     aps.filter(ap => ap.ssid).forEach(ap => {
-      const old = best[ap.ssid];
+      const key = (joinType(ap) === 'none' ? 'open ' : 'protected ') + ap.ssid;
+      const old = best[key];
       const count = (old ? old.count : 0) + 1;
-      best[ap.ssid] = { ...(!old || (ap.signal || -100) > (old.signal || -100) ? ap : old), count };
+      best[key] = { ...(!old || (ap.signal || -100) > (old.signal || -100) ? ap : old), count };
     });
     return Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
   }

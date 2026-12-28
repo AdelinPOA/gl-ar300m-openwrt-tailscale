@@ -13,7 +13,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
   network as soon as one is in range. Wrong passwords are noticed at once.
 - **First setup from a phone**: a setup Wi-Fi and one form. Each router gets its own name; there are no personal defaults.
 - **Plain status** on the first page, with the next step as a button, including hotel sign-in pages.
-- **Updates** from the browser, **backup**, and a **support report** without passwords.
+- **Updates** from the browser, **backup**, and a **support report** without passwords or customer names.
 - **Share line profiles** with colleagues as a file.
 - **Split-DNS** for up to 6 domains of your own; the tailnet name is filled in by itself.
 
@@ -54,7 +54,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
   4. **Krones L2 PROFINET Bridge:** Transparent bridge for TIA Portal DCP — `dnsmasq` **and** `odhcpd` are stopped *before* bridging `eth1` (and restored only *after* unbridging). A bridge filter keeps devices behind `eth1` away from the router itself, the WAN and the tailnet.
 - **OT address protection:** `network.ot` uses the `otstatic` protocol (`files/lib/netifd/proto/otstatic.sh`). The IP is claimed only after duplicate detection passes on each cable connect or boot; a conflict or a failed check leaves the port without an address and retries every 10 s. The Command Center shows the error on every page.
 - **OT routing:** rules 5200/5201 keep OT subnets on the local port, ahead of Tailscale routes, and unreachable while the cable is out.
-- **Smart mode** only suggests by default (`poaui.smart.policy`). DHCP inside a saved line never switches modes.
+- **Smart mode** only suggests by default (`poaui.smart.policy`). DHCP inside a saved line never switches modes. In the line modes a DHCP request goes out on the WAN port only when you press *Detect Connected Network*.
 - **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = last Line or Machine mode, never L2 (sets manual override flag).
 - **Guards against mistakes:**
   - **Connect** on the Line page walks through cable out, set address, cable in, address check and gateway/PLC test, and ends with "You can work" or "Unplug the cable" plus the reason. **Disconnect** goes back to Travel in the right order.

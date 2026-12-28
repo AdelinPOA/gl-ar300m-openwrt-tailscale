@@ -1,7 +1,7 @@
 """Plays the machine on the line for scripts/bench-test.sh: counts what the router sends, sends single frames.
 
   line-peer.py sniff IFACE SECONDS          prints {"dhcp4":n,"dhcp6":n,"ra":n,"other":n} for received frames
-  line-peer.py send IFACE arp|discover|profinet MAC
+  line-peer.py send IFACE arp|discover|profinet|profinet-tagged MAC
   line-peer.py self-test
 """
 import json
@@ -57,15 +57,17 @@ def sniff(iface, seconds):
     print(json.dumps(count))
 
 
-def send(iface, what, mac):
+def build(what, mac):
     src = bytes.fromhex(mac.replace(":", ""))
     if len(src) != 6:
         raise SystemExit("bad MAC address")
     if what == "arp":
         frame = b"\xff" * 6 + src + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
         frame += src + bytes(4) + bytes(6) + socket.inet_aton("192.168.77.1")
-    elif what == "profinet":
-        frame = b"\x01\x0e\xcf\x00\x00\x00" + src + b"\x88\x92\xc0\x00"
+    elif what in ("profinet", "profinet-tagged"):
+        # Controllers send their cyclic data with priority 6 in a tag with VLAN ID 0
+        tag = b"\x81\x00\xc0\x00" if what == "profinet-tagged" else b""
+        frame = b"\x01\x0e\xcf\x00\x00\x00" + src + tag + b"\x88\x92\xc0\x00"
     elif what == "discover":
         bootp = struct.pack("!BBBBIHH", 1, 1, 6, 0, 0x504F4101, 0, 0x8000) + bytes(16) + src + bytes(10 + 192)
         udp_data = bootp + b"\x63\x82\x53\x63" + b"\x35\x01\x01" + b"\xff"
@@ -78,9 +80,14 @@ def send(iface, what, mac):
         frame = b"\xff" * 6 + src + b"\x08\x00" + head + udp
     else:
         raise SystemExit(__doc__)
+    return frame.ljust(60, b"\0")
+
+
+def send(iface, what, mac):
+    frame = build(what, mac)
     sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
     sock.bind((iface, 0))
-    sock.send(frame.ljust(60, b"\0"))
+    sock.send(frame)
 
 
 def udp4(sport, dport, vlan=b""):
@@ -113,6 +120,11 @@ def self_test():
         if got != want:
             bad = 1
             print("[FAIL] %s: %s instead of %s" % (name, got, want), file=sys.stderr)
+    for what, want in (("profinet", "8892c000"), ("profinet-tagged", "8100c0008892c000")):
+        got = build(what, "02:00:00:00:00:01")
+        if len(got) != 60 or not got[12:].startswith(bytes.fromhex(want)):
+            bad = 1
+            print("[FAIL] %s frame: %s" % (what, got.hex()), file=sys.stderr)
     return bad
 
 
