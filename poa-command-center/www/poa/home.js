@@ -35,7 +35,6 @@ function fillCountries(sel, first) {
 }
 
 fillCountries($('ap-country'), '<option value="00">World default (00)</option>');
-$('ap-country').insertAdjacentHTML('beforeend', '<option value="PA">⚡ Turbo: Panama (PA)</option>');
 
 // --- Status card ----------------------------------------------------------
 function waitingText(rep) {
@@ -92,21 +91,31 @@ const HOME_ACTS = {
 function askPassword(net) {
   HOME_NET = net;
   HOME_ASK = true;
-  $('home-pass-label').textContent = `Password for '${net.ssid}'`;
+  $('home-hidden').classList.toggle('hidden', !net.hidden);
+  $('home-ssid').value = '';
+  $('home-enc').value = net.encryption;
+  $('home-pass-box').classList.remove('hidden');
+  $('home-pass-label').textContent = net.hidden ? 'Password' : `Password for '${net.ssid}'`;
   $('home-pass').value = '';
   $('home-pass').type = 'password';
   $('home-pass-eye').textContent = 'Show';
   $('home-join-err').textContent = '';
   renderHome();
-  $('home-pass').focus();
+  $(net.hidden ? 'home-ssid' : 'home-pass').focus();
 }
 
 async function joinFromHome(net) {
+  // The expert fields of Settings; kept with the network, so that Try again uses them too
+  const extra = (id, old) => (ACTIVE_TAB === 'settings' && $(id).value.trim()) || old || '';
+  net = { ...net, channel: extra('rep-chan', net.channel), bssid: extra('rep-bssid', net.bssid), macaddr: extra('rep-mac', net.macaddr) };
   HOME_NET = net;
   const err = await joinWifi({
-    ssid: net.ssid, password: net.password || '', encryption: net.encryption, channel: String(net.channel || ''), bssid: '', macaddr: ''
+    ssid: net.ssid, password: net.password || '', encryption: net.encryption, channel: String(net.channel), bssid: net.bssid, macaddr: net.macaddr
   });
-  if (!err) return;
+  if (!err) {
+    ['rep-chan', 'rep-bssid', 'rep-mac'].forEach(id => { $(id).value = ''; });
+    return;
+  }
   if (HOME_ASK) $('home-join-err').textContent = err;
   else toast(err, 'error', 5500);
 }
@@ -119,10 +128,20 @@ $('home-pass-eye').onclick = () => {
 $('home-join').onsubmit = (e) => {
   e.preventDefault();
   $('home-join-err').textContent = '';
+  let net = HOME_NET;
+  if (net.hidden) {
+    net = { ssid: $('home-ssid').value.trim(), encryption: $('home-enc').value };
+    if (!net.ssid) { $('home-join-err').textContent = 'Enter the name of the network.'; return; }
+  }
   // An empty field would silently use the saved password that was just refused
-  if (!$('home-pass').value) $('home-join-err').textContent = 'Enter the Wi-Fi password.';
-  else withBusy(e.submitter || $('home-join').querySelector('[type=submit]'), 'Connecting...', () => joinFromHome({ ...HOME_NET, password: $('home-pass').value }));
+  if (net.encryption !== 'none' && !$('home-pass').value) $('home-join-err').textContent = 'Enter the Wi-Fi password.';
+  else withBusy(e.submitter || $('home-join').querySelector('[type=submit]'), 'Connecting...', async () => {
+    const hidden = HOME_NET;
+    await joinFromHome({ ...net, password: net.encryption === 'none' ? '' : $('home-pass').value });
+    if (HOME_ASK) HOME_NET = hidden; // it did not start: the form still asks the same
+  });
 };
+$('home-enc').onchange = () => $('home-pass-box').classList.toggle('hidden', $('home-enc').value === 'none');
 $('home-join-cancel').onclick = () => { HOME_ASK = false; renderHome(); };
 $('home-scan-btn').onclick = () => runWifiScan();
 
@@ -131,6 +150,7 @@ function homeDraw(id, html, wire) {
   if (HOME_DRAWN[id] === html) return;
   HOME_DRAWN[id] = html;
   $(id).innerHTML = html;
+  $(id).querySelectorAll('[data-forget]').forEach(b => { b.onclick = () => forgetNet(b.dataset.forget); });
   $(id).querySelectorAll('[data-i]').forEach(b => { b.onclick = () => wire(Number(b.dataset.i)); });
 }
 
@@ -151,7 +171,10 @@ function homeNets() {
     if (!n.encryption) return homeRow(n.ssid, 'Needs a user name or is too old. This router cannot join it.', wifiBarsSvg(n.signal));
     return homeRow(n.ssid, isSavedNet(n.ssid) ? 'Saved' : (n.encryption === 'none' ? 'Open' : 'Needs a password'), wifiBarsSvg(n.signal), i);
   };
-  const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => row(n, from + k)).join('')}</div>` : '';
+  // Settings also offers to forget a network
+  const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid)
+    ? `<div class="set-net">${row(n, i)}<button type="button" class="btn ghost" data-forget="${esc(n.ssid)}" aria-label="Forget ${esc(n.ssid)}">Forget</button></div>` : row(n, i);
+  const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => full(n, from + k)).join('')}</div>` : '';
   const empty = near.length ? '' : `<p class="home-sub">${SCAN_IN_FLIGHT ? 'Looking for networks...' : (HOME_SCANNED ? 'No networks found.' : '')}</p>`;
   homeDraw('home-nets-list', list('Nearby', 0, near.length) + empty + list('Your networks', near.length, all.length), i => {
     const n = all[i];
@@ -159,7 +182,7 @@ function homeNets() {
     else askPassword(n);
   });
   $('home-scan-btn').disabled = SCAN_IN_FLIGHT;
-  $('home-scan-btn').textContent = SCAN_IN_FLIGHT ? 'Looking...' : 'Look again';
+  $('home-scan-btn').textContent = SCAN_IN_FLIGHT ? 'Looking...' : (near.length || HOME_SCANNED ? 'Look again' : 'Look for networks');
 }
 
 function homeRows(kind, exit) {
@@ -190,6 +213,7 @@ function homeRows(kind, exit) {
 function renderHome() {
   const ov = LAST_STATE.ov;
   if (!ov || ov.uptime_sec === undefined) return;
+  renderSettings();
   const fm = LAST_STATE.fm || {};
   // The router takes a moment to test the internet after joining
   if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
@@ -203,7 +227,6 @@ function renderHome() {
     if ($(id).textContent !== txt) $(id).textContent = txt;
   });
   const ask = HOME_ASK && mode === 'travel' && st.kind !== 'joining';
-  $('home-join').classList.toggle('hidden', !ask);
   [$('home-btn'), $('home-btn2')].forEach((btn, i) => {
     const act = HOME_ACTS[st.acts[i]];
     btn.classList.toggle('hidden', !act);
@@ -215,8 +238,11 @@ function renderHome() {
   $('home-btn').classList.toggle('ghost', !st.main);
   $('home-acts').classList.toggle('hidden', !st.acts.length || ask);
   $('home-steps').classList.toggle('hidden', st.kind !== 'portal' || ask);
-  $('home-nets').classList.toggle('hidden', !st.nets || ask);
-  if (st.nets) homeNets();
+  if (ACTIVE_TAB !== 'settings') {
+    $('home-join').classList.toggle('hidden', !ask);
+    $('home-nets').classList.toggle('hidden', !st.nets || ask);
+    if (st.nets) homeNets();
+  }
   $('home-rows').classList.toggle('hidden', st.kind === 'loading');
   if (st.kind !== 'loading') homeRows(st.kind, exit);
 
@@ -234,29 +260,6 @@ function renderHome() {
 // --- Saved networks -------------------------------------------------------
 const savedNets = () => (LAST_STATE.rep && LAST_STATE.rep.saved) || [];
 function isSavedNet(ssid) { return savedNets().some(n => n.ssid === ssid); }
-
-function renderSavedNets(rep) {
-  const box = $('rep-saved');
-  const list = rep.saved || [];
-  box.classList.toggle('hidden', !list.length);
-  box.innerHTML = '<div class="rf-m-label">Saved networks (joined automatically)</div>' + list.map((n, i) =>
-    `<div class="saved-net"><span>${esc(n.ssid)}</span>
-      ${rep.connected && rep.ssid === n.ssid ? '<span class="badge green">Connected</span>' : `<button class="btn xs ghost" data-net-join="${i}">Connect</button>`}
-      <button class="btn xs danger ghost" data-net-forget="${i}">Forget</button></div>`).join('');
-  box.querySelectorAll('[data-net-join]').forEach(b => {
-    b.onclick = () => { const n = list[Number(b.dataset.netJoin)]; pickWifi(n.ssid, '', n.encryption === 'none'); };
-  });
-  box.querySelectorAll('[data-net-forget]').forEach(b => {
-    b.onclick = async () => {
-      const n = list[Number(b.dataset.netForget)];
-      const inUse = rep.connected && rep.ssid === n.ssid;
-      if (!await showConfirm(`Forget '${n.ssid}'?`, inUse ? 'The router disconnects from it now.' : 'You will need its password to connect again.', 'Forget')) return;
-      const r = await ubus('luci.repeater', 'forget', { ssid: n.ssid });
-      toast(r.output || 'Done', r.rc === 0 ? 'success' : 'error');
-      refreshSecondary();
-    };
-  });
-}
 
 // --- DNS domains ----------------------------------------------------------
 function renderDnsSites(sites) {
@@ -337,7 +340,7 @@ $('prof-import-file').onchange = (e) => {
 };
 
 // --- Updates, backup, support ---------------------------------------------
-$('home-update-btn').onclick = () => { switchTab('system'); $('upd-check-btn').click(); };
+$('home-update-btn').onclick = () => { openSetting('set-update'); $('upd-check-btn').click(); };
 
 $('upd-check-btn').onclick = () => withBusy($('upd-check-btn'), 'Checking...', async () => {
   setBanner('upd-msg', 'Looking for a newer version...', 'info');
@@ -359,6 +362,7 @@ $('upd-check-btn').onclick = () => withBusy($('upd-check-btn'), 'Checking...', a
 
 $('upd-install-btn').onclick = async () => {
   const v = LAST_UPDATE && LAST_UPDATE.latest.version;
+  if (((LAST_STATE.fm || {}).mode || 'travel') !== 'travel') return setBanner('upd-msg', 'Disconnect from the line first. Nothing was installed.', 'warn');
   if (!v || !await showConfirm(`Install version ${v}?`, 'The router downloads and checks the file, then restarts. You are offline for about 4 minutes. Do not unplug it. Your settings are kept.', 'Install', 'primary')) return;
   await withBusy($('upd-install-btn'), 'Installing...', async () => {
     try {

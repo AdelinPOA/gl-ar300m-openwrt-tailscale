@@ -207,6 +207,8 @@ for js in \
   poa-command-center/www/poa/home.js \
   poa-command-center/www/poa/line-state.js \
   poa-command-center/www/poa/line.js \
+  poa-command-center/www/poa/settings-state.js \
+  poa-command-center/www/poa/settings.js \
   poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
   luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js \
@@ -229,6 +231,12 @@ if node scripts/test-line-state.js; then
   pass "Line page: every situation shows the right status and next step"
 else
   fail "Line page status test failed"
+fi
+
+if node scripts/test-settings-state.js; then
+  pass "Settings page: every situation is described right, and saves send only what they should"
+else
+  fail "Settings page test failed"
 fi
 
 # 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
