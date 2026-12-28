@@ -64,12 +64,8 @@ function homeJoin(phase, ssid, step) {
 
 const HOME_ACTS = {
   restart: ['Restart router', () => $('sys-reboot-btn').click()],
-  devices: ['Show the devices', () => {
-    switchTab('krones');
-    const dir = $('ndc-dir-card');
-    if (!dir.classList.contains('hidden')) dir.scrollIntoView({ block: 'start' });
-  }],
-  disconnect: ['Disconnect from line', () => $('line-disconnect-btn').click()],
+  devices: ['Show the devices', () => switchTab('krones')],
+  disconnect: ['Disconnect from line', () => disconnectLine()],
   // Opened from this device, so the hotel page sees a normal browser
   portal: ['Open sign-in page', () => {
     const url = ((LAST_STATE.ov || {}).uplink || {}).portal_url || '';
@@ -197,7 +193,7 @@ function renderHome() {
   const fm = LAST_STATE.fm || {};
   // The router takes a moment to test the internet after joining
   if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
-  const line = ((fm.profiles || []).find(p => p.id === fm.active_profile) || {}).name || '';
+  const line = (lineProfile() || {}).name || '';
   const exit = CURRENT_EXIT ? $('kpi-exit').textContent : '';
   const mode = fm.mode || '';
   const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, mode, modeName: MODE_NAMES[mode] || mode, line, exit, join: HOME_JOIN, picking: HOME_PICK });
