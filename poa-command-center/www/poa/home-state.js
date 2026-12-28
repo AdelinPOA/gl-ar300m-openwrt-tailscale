@@ -113,13 +113,15 @@
     return auth.length || (e.wep || []).length ? '' : 'psk2';
   }
 
-  // One entry per name, strongest signal first; count tells how many access points share it
+  // One entry per name, strongest signal first; count tells how many access points share it.
+  // An open network is never mixed with a protected one of the same name: it can be a stranger's
   function groupNetworks(aps) {
     const best = {};
     aps.filter(ap => ap.ssid).forEach(ap => {
-      const old = best[ap.ssid];
+      const key = (joinType(ap) === 'none' ? 'open ' : 'protected ') + ap.ssid;
+      const old = best[key];
       const count = (old ? old.count : 0) + 1;
-      best[ap.ssid] = { ...(!old || (ap.signal || -100) > (old.signal || -100) ? ap : old), count };
+      best[key] = { ...(!old || (ap.signal || -100) > (old.signal || -100) ? ap : old), count };
     });
     return Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
   }

@@ -151,6 +151,7 @@ fi
 # Detections asked for during a mode switch: run the real handlers with a fake smart-mode.sh
 GT="$STUB_DIR/guard-test"
 mkdir -p "$GT/leds"
+# shellcheck disable=SC2016 # the written script expands these
 printf '#!/bin/sh\nprintf "%%s;" "$*" >> "$POA_TEST_LOG"\n' > "$GT/smart-mode.sh"
 chmod +x "$GT/smart-mode.sh"
 if gcc -O2 -Wall -Wextra -Werror -DAR300M_USE_UBUS=1 -I"$STUB_DIR" scripts/testdata/test-guard-detect.c -o "$GT/run" &&
@@ -495,6 +496,7 @@ for bs in scripts/bench-test.sh scripts/test-rootfs.sh scripts/make-release.sh s
 done
 
 # 5b. make-release.sh refuses an image that leaves less than 3 MiB for settings, before it touches firmware/
+# shellcheck disable=SC2016 # sed and the written script get the $ signs
 run_release_tests() {
   local dir="$UCTEST_DIR/release" img size gate
   gate="$(sed -n 's/.*test "$SZ" -le \([0-9]*\)$/\1/p' .github/workflows/release.yml)"
@@ -508,7 +510,7 @@ run_release_tests() {
   for size in $((gate + 1)) "$gate"; do
     truncate -s "$size" "$img-squashfs-sysupgrade.bin"
     if "$dir/scripts/make-release.sh" "Note" > "$dir/log" 2>&1; then echo "$size accepted"; else echo "$size refused"; fi
-    ls "$dir/firmware" | wc -l
+    find "$dir/firmware" -type f | wc -l
   done > "$dir/result"
   if [ "$gate" = 12976128 ] && [ "$(xargs < "$dir/result")" = "$((gate + 1)) refused 0 $gate accepted 5" ]; then
     pass "make-release.sh keeps 3 MiB free for settings, like the cloud build"

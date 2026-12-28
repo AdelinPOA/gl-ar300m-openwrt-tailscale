@@ -1438,9 +1438,9 @@ async function runWifiScan() {
       <thead><tr><th>SSID</th><th>Signal</th><th>Ch</th><th>Sec</th><th></th></tr></thead>
       <tbody>${list.map((ap, i) => {
         const open = !(ap.encryption && ap.encryption.enabled);
-        const isConn = curSsid && ap.ssid === curSsid;
+        const saved = isSavedNet(ap.ssid, open);
+        const isConn = curSsid && ap.ssid === curSsid && (saved || !isSavedNet(ap.ssid));
         const isSel = REP_SELECTED_SSID && ap.ssid === REP_SELECTED_SSID;
-        const saved = isSavedNet(ap.ssid);
         return `<tr class="${isSel ? 'row-selected' : ''}">
           <td><strong>${esc(ap.ssid)}</strong>${isConn ? ' <span class="badge green">Connected</span>' : (saved ? ' <span class="badge blue">Saved</span>' : '')}${ap.count > 1 ? ` <span class="tag">${ap.count} APs</span>` : ''}</td>
           <td class="mono sm">${wifiBarsSvg(ap.signal)}${ap.signal} dBm</td>
@@ -1506,7 +1506,7 @@ function pickWifi(ssid, ch, isOpen) {
   $('rep-enc').value = isOpen ? 'none' : 'psk2';
   $('rep-pass').value = '';
   hideBanner('rep-err');
-  if (isOpen || isSavedNet(ssid)) {
+  if (isOpen || isSavedNet(ssid, false)) {
     $('rep-conn-btn').click();
   } else {
     toast('Selected "' + ssid + '" (Ch ' + (ch || 'auto') + ') — enter password & click Connect', 'info');
@@ -1685,7 +1685,13 @@ $('rep-act-cancel').onclick = () => $('rep-disc-btn').click();
 async function joinWifi(net) {
   const { ssid, password, encryption, channel, bssid, macaddr } = net;
   if (!ssid) return 'Enter or select an upstream Wi-Fi network first.';
-  if (encryption !== 'none') {
+  if (encryption === 'none') {
+    // Anybody can open a network with a known name, and joining it would replace the saved password
+    if (isSavedNet(ssid, false) && !await showConfirm(`Join '${ssid}' without a password?`,
+      'The network you saved with this name has a password. This one is open and may belong to somebody else. Joining it replaces the saved one.', 'Join anyway')) {
+      return 'Cancelled. Nothing was changed.';
+    }
+  } else {
     if (!password && !isSavedNet(ssid)) return 'Enter the Wi-Fi password.';
     if (password && (password.length < 8 || password.length > 63)) return 'The Wi-Fi password has 8 to 63 characters.';
   }

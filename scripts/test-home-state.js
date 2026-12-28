@@ -68,4 +68,6 @@ assert.strictEqual(joinType(enc({})), 'psk2');
 
 const g = groupNetworks([{ ssid: 'a', signal: -80 }, { ssid: '', signal: -20 }, { ssid: 'b', signal: -60 }, { ssid: 'a', signal: -50, channel: 6 }]);
 assert.deepStrictEqual(g, [{ ssid: 'a', signal: -50, channel: 6, count: 2 }, { ssid: 'b', signal: -60, count: 1 }]);
+const twins = groupNetworks([{ ...enc({ authentication: ['psk'] }), signal: -70 }, { ssid: 'x', signal: -40, encryption: { enabled: false } }]);
+assert.deepStrictEqual(twins.map(n => [joinType(n), n.count]), [['none', 1], ['psk2', 1]], 'an open network does not hide a protected one of the same name');
 console.log(`home state: ${cases.length} situations OK`);
