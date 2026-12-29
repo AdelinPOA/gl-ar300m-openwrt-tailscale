@@ -25,6 +25,7 @@ if [ "$1" = portal ]; then
 	uci commit wireless
 	mkdir -p /tmp/dnsmasq.test.d
 	# Without procd the real script takes too long
+	# shellcheck disable=SC2016 # the written script expands these
 	printf '#!/bin/sh\necho "$1" >> /tmp/dnsmasq.log\n' > /etc/init.d/dnsmasq
 	chmod +x /etc/init.d/dnsmasq
 	echo '{ "mode": "travel", "captive_portal": true, "internet_ok": false }' > /tmp/run/poa-state.json
