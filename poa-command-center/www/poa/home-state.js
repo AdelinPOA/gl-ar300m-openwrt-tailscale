@@ -19,13 +19,26 @@
     return ssid ? `Wi-Fi '${ssid}'` : 'the WAN cable';
   }
 
-  // s: { ov, rep, mode, modeName, line, hasDevices, exit, join, picking }
+  // The router does not answer. off: { seen, restarting }
+  function offlineState(off) {
+    return off.restarting
+      ? { color: 'amber', label: 'One moment', title: 'The router is restarting', msg: 'This takes about a minute. The page goes on by itself.' }
+      : { color: 'red', label: 'No answer', title: 'The router does not answer',
+        msg: `Check that this device is still on its Wi-Fi or cable. The page keeps trying.${off.seen ? ` Last answer at ${off.seen}.` : ''}` };
+  }
+
+  // s: { ov, rep, offline, mode, modeName, line, hasDevices, exit, join, picking }
   // acts: up to two of restart, devices, disconnect, portal, pick, wifi, unpick, password, retry; the first is the main one
   function homeState(s) {
     const ov = s.ov, up = ov.uplink || {}, join = s.join;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
       ({ kind, color, label, title, msg, acts, main, nets: ['pick', 'missing', 'none'].includes(kind) });
 
+    // Joining a Wi-Fi interrupts the router's own for a moment
+    if (s.offline && !(join && join.phase === 'busy')) {
+      const o = offlineState(s.offline);
+      return st('offline', o.color, o.label, o.title, o.msg);
+    }
     if (!ov.guard_running && ov.uptime_sec > 120) {
       return st('stopped', 'red', 'Problem', 'The router needs a restart', 'Its control service is not running.', ['restart']);
     }
@@ -131,5 +144,5 @@
     return Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
   }
 
-  return { homeState, wifiUplink, vpnText, joinType, groupNetworks };
+  return { homeState, offlineState, wifiUplink, vpnText, joinType, groupNetworks };
 }));

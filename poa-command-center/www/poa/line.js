@@ -262,7 +262,7 @@ function renderLine() {
   if (Number(ov.eth1_link) === 0 || ov.last_error || fm.mode === 'travel') { if (!LINE) LINE_TESTED = null; }
   if (fm.mode === 'travel' && !LINE) LINE_CHECKS = {};
   const profile = lineProfile();
-  const st = LINE ? PoaLine.runState(LINE) : PoaLine.lineState({ ov, fm, profile, tested: LINE_TESTED });
+  const st = LINE ? PoaLine.runState(LINE) : PoaLine.lineState({ ov, fm, profile, offline: offlineInfo(), tested: LINE_TESTED });
   $('line-state').className = 'home-state ' + st.color;
   [['line-label', st.label], ['line-title', st.title], ['line-msg', st.msg]].forEach(([id, txt]) => {
     if ($(id).textContent !== txt) $(id).textContent = txt;
@@ -381,8 +381,7 @@ function renderLineDevices(live, profile) {
   }).join('') || '<div class="home-row"><span class="home-sub">No matching devices.</span></div>', n => {
     const d = list[Math.floor(n / 3)];
     [() => checkDevice(d), () => downloadVncFile(d.ip, d.host || d.machine || d.eq || d.ip), () => {
-      navigator.clipboard?.writeText(d.ip + ':5900');
-      toast('Copied ' + d.ip + ':5900', 'success', 2000);
+      copyText(d.ip + ':5900', 'Copied ' + d.ip + ':5900');
     }][n % 3]();
   });
 }
@@ -465,7 +464,7 @@ $('line-form').onsubmit = async (e) => {
       openLinePanel('');
       toast(`Saved '${v.name}'`, 'success');
       await lineDone(LINE_RUN);
-    } catch (e2) { $('lf-err').textContent = 'The router did not answer: ' + e2.message; }
+    } catch (e2) { $('lf-err').textContent = e2.message; }
   });
 };
 

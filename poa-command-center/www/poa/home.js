@@ -121,11 +121,7 @@ async function joinFromHome(net) {
   else toast(err, 'error', 5500);
 }
 
-$('home-pass-eye').onclick = () => {
-  const show = $('home-pass').type === 'password';
-  $('home-pass').type = show ? 'text' : 'password';
-  $('home-pass-eye').textContent = show ? 'Hide' : 'Show';
-};
+wireEye('home-pass-eye', 'home-pass');
 $('home-join').onsubmit = (e) => {
   e.preventDefault();
   $('home-join-err').textContent = '';
@@ -197,7 +193,7 @@ function homeRows(kind, exit) {
   if (kind.startsWith('line')) {
     // Only an address the router really has: after a conflict it has none
     if (/^\d/.test(ov.eth1_ip || '')) rows.push(['Router address on the line', '', `<span class="mono">${esc(ov.eth1_ip.split('/')[0])}</span>`]);
-    rows.push(['Internet', ov.internet_ok ? `Works through ${PoaHome.wifiUplink(LAST_STATE) ? `Wi-Fi '${PoaHome.wifiUplink(LAST_STATE)}'` : 'the uplink'}` : 'No connection']);
+    rows.push(['Internet', ov.internet_ok ? `Works through ${PoaHome.wifiUplink(LAST_STATE) ? `Wi-Fi '${PoaHome.wifiUplink(LAST_STATE)}'` : 'the uplink'}` : 'No connection. Choose a Wi-Fi', '', () => openSetting('set-wifi')]);
     rows.push(vpn);
   } else {
     if (kind === 'online') {
@@ -208,7 +204,7 @@ function homeRows(kind, exit) {
         : ['WAN cable', 'Internet comes through the cable', '<span class="home-link">Use Wi-Fi</span>', HOME_ACTS.pick[1]]);
       rows.push(vpn);
     }
-    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => showTool('clients-card')]);
+    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => showTool('tool-clients')]);
     rows.push(['Going to a machine?', lines ? 'Connect to a saved line' : 'Set up a line', '', () => switchTab('krones')]);
   }
   homeDraw('home-rows', rows.map((r, i) => homeRow(r[0], r[1], r[2], r[3] ? i : undefined)).join(''), i => rows[i][3]());
@@ -216,15 +212,15 @@ function homeRows(kind, exit) {
 
 function renderHome() {
   const ov = LAST_STATE.ov;
-  if (!ov || ov.uptime_sec === undefined) return;
+  if ((!ov || ov.uptime_sec === undefined) && !isOffline()) return;
   renderSettings();
   const fm = LAST_STATE.fm || {};
   // The router takes a moment to test the internet after joining
   if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
   const line = (lineProfile() || {}).name || '';
-  const exit = CURRENT_EXIT ? $('kpi-exit').textContent : '';
+  const exit = CURRENT_EXIT ? CURRENT_EXIT_NAME : '';
   const mode = fm.mode || '';
-  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, mode, modeName: MODE_NAMES[mode] || mode, line, exit, join: HOME_JOIN, picking: HOME_PICK });
+  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, offline: offlineInfo(), mode, modeName: MODE_NAMES[mode] || mode, line, exit, join: HOME_JOIN, picking: HOME_PICK });
 
   $('home-state').className = 'home-state ' + st.color;
   [['home-label', st.label], ['home-title', st.title], ['home-msg', st.msg]].forEach(([id, txt]) => {
@@ -247,11 +243,12 @@ function renderHome() {
     $('home-nets').classList.toggle('hidden', !st.nets || ask);
     if (st.nets) homeNets();
   }
-  $('home-rows').classList.toggle('hidden', st.kind === 'loading');
-  if (st.kind !== 'loading') homeRows(st.kind, exit);
+  const known = !['loading', 'offline'].includes(st.kind);
+  $('home-rows').classList.toggle('hidden', !known);
+  if (known) homeRows(st.kind, exit);
 
   const fresh = ov.update_version || '';
-  $('home-update').classList.toggle('hidden', !fresh);
+  $('home-update').classList.toggle('hidden', !fresh || isOffline());
   $('home-update-txt').textContent = fresh ? `Version ${fresh} is available.` : '';
 
   // Look for networks once by itself; every scan briefly disturbs the router's own Wi-Fi

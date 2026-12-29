@@ -2,9 +2,9 @@
 // What the Line page says and offers, decided from the router's own status.
 // No page access here, so scripts/test-line-state.js can check every situation offline.
 (function(root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.PoaLine = factory();
-}(typeof self !== 'undefined' ? self : this, function() {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./home-state.js'));
+  else root.PoaLine = factory(root.PoaHome);
+}(typeof self !== 'undefined' ? self : this, function(Home) {
   const STEPS = ['Choose the line', 'Unplug the cable', 'Set the router\'s address', 'Plug the line cable in', 'Check that the address is free', 'Test the gateway and a PLC'];
   const STEP_TITLES = ['', 'Unplug the cable from the WAN port', 'Setting the router\'s address...', 'Plug the line cable into the WAN port', 'Checking the address...', 'Testing the line...'];
   const words = (s) => String(s || '').split(/\s+/).filter(Boolean);
@@ -31,7 +31,7 @@
     return { color: kind === 'warn' ? 'amber' : 'gray', label: run.name ? `Connecting to ${run.name}` : 'Connecting', title: STEP_TITLES[step], msg };
   }
 
-  // s: { ov, fm, profile, tested: { ip, text } }; acts: disconnect, test
+  // s: { ov, fm, profile, offline, tested: { ip, text } }; acts: disconnect, test
   function lineState(s) {
     const ov = s.ov || {}, fm = s.fm || {}, p = s.profile;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
@@ -40,6 +40,10 @@
     const cable = Number(ov.eth1_link ?? 1) !== 0;
     const ip = /^\d/.test(ov.eth1_ip || '') ? ov.eth1_ip.split('/')[0] : '';
 
+    if (s.offline) {
+      const o = Home.offlineState(s.offline);
+      return st('offline', o.color, o.label, o.title, o.msg + (fm.mode && fm.mode !== 'travel' ? ` It was on ${name}, and may still be.` : ''));
+    }
     if (!fm.mode) return st('loading', 'gray', 'One moment', 'Checking the router...', '');
     if (fm.mode === 'travel') {
       if (!(fm.profiles || []).length) return st('choose', 'gray', 'Not on a line', 'Add your first line', 'Then connecting is one button. The page tells you when to plug the cable in.');

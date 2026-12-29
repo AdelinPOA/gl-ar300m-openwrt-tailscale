@@ -65,13 +65,8 @@ function resetSettings() {
 
 document.querySelectorAll('[data-undo]').forEach(b => { b.onclick = () => undoForm(b.dataset.undo); });
 Object.keys(SET_FORMS).forEach(f => ['input', 'change'].forEach(ev => $(f).addEventListener(ev, showEdits)));
-[['ap-key-eye', 'ap-key'], ['pass-new-eye', 'pass-new']].forEach(([b, i]) => {
-  $(b).addEventListener('click', () => {
-    const show = $(i).type === 'password';
-    $(i).type = show ? 'text' : 'password';
-    $(b).textContent = show ? 'Hide' : 'Show';
-  });
-});
+wireEye('ap-key-eye', 'ap-key');
+wireEye('pass-new-eye', 'pass-new');
 
 // --- Rows -----------------------------------------------------------------
 document.querySelectorAll('.set-row').forEach(row => {

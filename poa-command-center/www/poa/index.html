@@ -5,34 +5,26 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'">
   <meta name="theme-color" content="#060911">
-  <title>POA-WRT • Command Center</title>
+  <title>POA-WRT</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233b82f6'/%3E%3Cpath d='M16 6L6 11l10 5 10-5-10-5zM6 21l10 5 10-5M6 16l10 5 10-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Login Screen -->
-  <div id="login-screen" class="login-wrap">
-    <div class="login-glow"></div>
-    <div class="login-grid-bg"></div>
-    <div class="login-card">
+  <!-- Sign-in and first setup -->
+  <main id="login-screen" class="login-wrap">
+    <div class="login-card home">
       <div class="login-logo">
-        <div class="logo-mark">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <div class="logo-mark sm">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         </div>
-        <div>
-          <div class="brand-badge">POA-WRT • GL-AR300M</div>
-          <h1>Command Center</h1>
-        </div>
+        <strong>POA-WRT</strong>
       </div>
-      <p class="muted sm" style="margin-bottom:22px;">Field Engineer, RF Turbo &amp; Tailscale Network Console</p>
-      <form id="setup-form" class="hidden" novalidate>
-        <p class="sm" style="margin-bottom:14px;">New router. Choose your passwords and it is ready to use.</p>
+      <form id="setup-form" class="login-form hidden" novalidate>
+        <div><h1>Set up your router</h1><p class="home-msg">Choose your passwords and it is ready to use.</p></div>
         <div class="field">
-          <label for="setup-pass">Router password (to open this page)</label>
-          <div class="input-with-btn">
-            <input id="setup-pass" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters">
-            <button type="button" id="setup-pass-eye" class="eye-btn" aria-label="Show or hide the router password">👁</button>
-          </div>
+          <label for="setup-pass">Router password</label>
+          <div class="set-eye"><input id="setup-pass" type="password" autocomplete="new-password" minlength="8" aria-describedby="setup-pass-help"><button type="button" id="setup-pass-eye" class="btn ghost" aria-label="Show or hide the router password">Show</button></div>
+          <p id="setup-pass-help" class="home-sub">Opens this page. At least 8 characters.</p>
         </div>
         <div class="field">
           <label for="setup-ssid">Wi-Fi name</label>
@@ -40,45 +32,38 @@
         </div>
         <div class="field">
           <label for="setup-key">Wi-Fi password</label>
-          <div class="input-with-btn">
-            <input id="setup-key" type="password" autocomplete="new-password" minlength="8" maxlength="63" placeholder="At least 8 characters">
-            <button type="button" id="setup-key-eye" class="eye-btn" aria-label="Show or hide the Wi-Fi password">👁</button>
-          </div>
+          <div class="set-eye"><input id="setup-key" type="password" autocomplete="new-password" minlength="8" maxlength="63" aria-describedby="setup-key-help"><button type="button" id="setup-key-eye" class="btn ghost" aria-label="Show or hide the Wi-Fi password">Show</button></div>
+          <p id="setup-key-help" class="home-sub">Your phone and laptop connect with it. At least 8 characters.</p>
         </div>
         <div class="field">
-          <label for="setup-country">Country you are in (sets the legal Wi-Fi power)</label>
-          <select id="setup-country"></select>
+          <label for="setup-country">Country you are in</label>
+          <select id="setup-country" aria-describedby="setup-country-help"></select>
+          <p id="setup-country-help" class="home-sub">Sets the Wi-Fi power that is legal there.</p>
         </div>
-        <button id="setup-btn" type="submit" class="btn primary full lg">Finish setup</button>
         <div id="setup-err" class="err-msg" role="alert"></div>
+        <button id="setup-btn" type="submit" class="btn primary full">Finish setup</button>
       </form>
-      <div id="setup-done" class="hidden" role="status">
-        <p><strong>Setup finished.</strong></p>
-        <p id="setup-done-msg" class="sm" style="margin:8px 0 14px;"></p>
-        <button id="setup-login-btn" type="button" class="btn primary full lg">Sign in</button>
+      <div id="setup-done" class="login-form hidden" role="status">
+        <div><p class="home-state green"><span class="home-dot"></span>Setup finished</p><h1>Connect to your new Wi-Fi</h1><p id="setup-done-msg" class="home-msg"></p></div>
+        <button id="setup-login-btn" type="button" class="btn primary full">Sign in</button>
       </div>
-      <form id="login-form" novalidate>
+      <form id="login-form" class="login-form" novalidate>
+        <h1>Sign in</h1>
         <div class="field">
-          <label for="login-user">Username</label>
-          <input id="login-user" type="text" value="root" autocomplete="username" required>
+          <label for="login-user">User name</label>
+          <input id="login-user" type="text" value="root" autocomplete="username" autocapitalize="off" spellcheck="false" required>
         </div>
         <div class="field">
-          <label for="login-pass">Password</label>
-          <div class="input-with-btn">
-            <input id="login-pass" type="password" placeholder="Enter administrator password" autocomplete="current-password" required autofocus>
-            <button type="button" id="login-pass-eye" class="eye-btn" title="Show/Hide Password" aria-label="Toggle password visibility">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
-          </div>
+          <label for="login-pass">Router password</label>
+          <div class="set-eye"><input id="login-pass" type="password" autocomplete="current-password" aria-describedby="login-pass-help" required autofocus><button type="button" id="login-pass-eye" class="btn ghost" aria-label="Show or hide the password">Show</button></div>
+          <p id="login-pass-help" class="home-sub">Not the Wi-Fi password.</p>
         </div>
-        <button id="login-btn" type="submit" class="btn primary full lg">Sign In to Router</button>
         <div id="login-err" class="err-msg" role="alert"></div>
+        <button id="login-btn" type="submit" class="btn primary full">Sign in</button>
       </form>
-      <div class="login-footer">
-        <a href="/cgi-bin/luci/" class="link-muted">Open Classic LuCI →</a>
-      </div>
+      <a href="/cgi-bin/luci/" class="link-btn">Open classic LuCI</a>
     </div>
-  </div>
+  </main>
 
   <!-- Main App Shell -->
   <div id="app-shell" class="app-shell hidden">
@@ -92,19 +77,19 @@
           <div class="mob-title">POA-WRT</div>
           <div id="mob-sub" class="mob-sub mono">192.168.8.1</div>
         </div>
-        <span class="pulse-dot green" title="Live telemetry"></span>
+        <span class="pulse-dot green" title="The router answers"></span>
       </div>
       <div class="mob-actions">
-        <button id="mob-cmdk-btn" class="icon-btn" title="Quick Actions (Ctrl+K)" aria-label="Quick Actions">
+        <button id="mob-cmdk-btn" class="icon-btn" title="Quick actions (Ctrl+K)" aria-label="Quick actions">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         </button>
-        <button id="mob-theme-btn" class="icon-btn" title="Toggle Theme" aria-label="Toggle Theme">
+        <button id="mob-theme-btn" class="icon-btn" title="Dark or light theme" aria-label="Dark or light theme">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
         </button>
         <a href="/cgi-bin/luci/" target="_blank" class="icon-btn" title="Classic LuCI" aria-label="Classic LuCI">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
         </a>
-        <button id="mob-logout-btn" class="icon-btn danger" title="Logout" aria-label="Logout">
+        <button id="mob-logout-btn" class="icon-btn" title="Sign out" aria-label="Sign out">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
       </div>
@@ -120,12 +105,12 @@
           <div class="logo-title">POA-WRT <span id="side-ver" class="ver-tag">v4</span></div>
           <div id="side-model" class="logo-sub mono">192.168.8.1</div>
         </div>
-        <span id="live-dot" class="pulse-dot green" title="Live telemetry active"></span>
+        <span id="live-dot" class="pulse-dot green" title="The router answers"></span>
       </div>
 
       <button id="cmdk-trigger" class="cmdk-btn">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-        <span>Quick Actions</span>
+        <span>Quick actions</span>
         <kbd>Ctrl K</kbd>
       </button>
 
@@ -147,22 +132,22 @@
 
       <!-- Mini Live Health Strip in Sidebar -->
       <div class="side-telemetry">
-        <div class="st-row"><span class="muted">CPU</span><span id="side-cpu" class="mono">—%</span></div>
-        <div class="st-row"><span class="muted">RAM</span><span id="side-ram" class="mono">—%</span></div>
-        <div class="st-row"><span class="muted">RF TX</span><span id="side-rf" class="mono">— dBm</span></div>
+        <div class="st-row"><span class="muted">Processor</span><span id="side-cpu" class="mono">—%</span></div>
+        <div class="st-row"><span class="muted">Memory</span><span id="side-ram" class="mono">—%</span></div>
+        <div class="st-row"><span class="muted">Wi-Fi power</span><span id="side-rf" class="mono">— dBm</span></div>
       </div>
 
       <div class="sidebar-foot">
         <a href="/cgi-bin/luci/" class="btn ghost full sm" target="_blank">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-          Advanced LuCI
+          Classic LuCI
         </a>
         <div class="foot-row">
-          <button id="theme-toggle" class="btn ghost sm" title="Toggle Dark/Light Theme">
+          <button id="theme-toggle" class="btn ghost sm" title="Dark or light theme">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
             Theme
           </button>
-          <button id="logout-btn" class="btn ghost sm">Logout</button>
+          <button id="logout-btn" class="btn ghost sm">Sign out</button>
         </div>
       </div>
     </aside>
@@ -171,14 +156,8 @@
       <header class="topbar">
         <div>
           <h2 id="page-title">Home</h2>
-          <div id="page-sub" class="muted sm"></div>
         </div>
         <div class="topbar-right">
-          <span id="top-conn-pill" class="pill amber hidden">Reconnecting...</span>
-          <button id="top-turbo-pill" class="pill turbo clickable hidden" data-goto="turbo" title="Turbo RF Regulatory Unlock Active">⚡ TURBO RF</button>
-          <button id="top-smart-pill" class="pill cyan clickable" data-goto="krones" title="Smart Auto-Mode status">Smart: Auto</button>
-          <button id="top-mode-pill" class="pill blue clickable" data-goto="krones">Travel Mode</button>
-          <button id="top-ts-pill" class="pill gray clickable" data-goto="vpn">Tailscale</button>
           <button id="refresh-btn" class="btn ghost sm" title="Refresh now">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <span>Refresh</span>
@@ -186,13 +165,15 @@
         </div>
       </header>
 
+      <p id="stale-note" class="action-banner warn hidden" role="status"></p>
+
       <div id="ot-alert" class="alert danger-alert ot-alert hidden" role="alert">
-        <div><strong>OT port problem</strong><div id="ot-alert-msg" class="sm"></div></div>
-        <button class="btn sm ghost" data-goto="krones">Open Line →</button>
+        <div><strong>Problem on the line</strong><div id="ot-alert-msg" class="sm"></div></div>
+        <button class="btn ghost" data-goto="krones">Open Line</button>
       </div>
 
       <div id="lan-alert" class="alert danger-alert ot-alert hidden" role="alert">
-        <div><strong>LAN port isolated</strong><div id="lan-alert-msg" class="sm"></div></div>
+        <div><strong>LAN port switched off</strong><div id="lan-alert-msg" class="sm"></div></div>
       </div>
 
       <!-- TAB 1: HOME (one status, one next step; see home-state.js) -->
@@ -536,7 +517,6 @@
       <!-- TAB 3: SETTINGS (what each row says is decided in settings-state.js) -->
       <section id="tab-settings" class="tab-panel">
         <div class="set-page">
-        <p id="set-stale" class="action-banner warn hidden" role="status"></p>
         <div id="set-turbo-note" class="home-note hidden"><span><strong>TURBO RF is on.</strong> It can exceed the legal power limit where you are.</span><button id="set-turbo-off" type="button" class="btn ghost">Turn off</button></div>
         <h4>Internet</h4>
         <div class="home-list">
@@ -1051,77 +1031,58 @@
     </main>
   </div>
 
-  <!-- TURBO RF Mandatory Consent Modal -->
+  <!-- TURBO RF needs an explicit yes -->
   <div id="turbo-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="turbo-modal-title">
     <div class="confirm-box turbo-modal-box">
-      <div class="turbo-modal-head">
-        <span class="turbo-icon-wrap lg">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-        </span>
-        <div>
-          <h3 id="turbo-modal-title">Activate TURBO RF Mode?</h3>
-          <div class="muted sm">Regulatory Domain Unlock &amp; Maximum Distance Tuning</div>
-        </div>
-      </div>
-
-      <div class="turbo-specs">
-        <div class="tspec-row"><span>Regulatory Domain</span><strong class="mono turbo-txt">PA (Panama — 36 dBm cap, Ch 1–13)</strong></div>
-        <div class="tspec-row"><span>TX Power Limit</span><strong class="mono">Unlocked → Max Hardware PA Output</strong></div>
-        <div class="tspec-row"><span>Long-Range Sensitivity</span><strong class="mono">cell_density=0 + legacy rates ON</strong></div>
-        <div class="tspec-row"><span>Rollback Saved</span><strong id="turbo-modal-prev" class="mono">—</strong></div>
-      </div>
-
-      <div class="field" style="margin:12px 0;">
-        <label for="turbo-modal-dist">Long-Range Distance / ACK Timing Optimization</label>
-        <select id="turbo-modal-dist">
-          <option value="0">0m — Standard Auto (Indoor / Short Range)</option>
-          <option value="300" selected>300m — Large Hall / Factory / Hotel</option>
-          <option value="1000">1000m — Outdoor Long Range</option>
-          <option value="2500">2500m — Extreme Line-of-Sight</option>
-          <option value="5000">5000m — Max IEEE 802.11 Coverage Class</option>
-        </select>
-      </div>
-
+      <h3 id="turbo-modal-title">Turn TURBO RF on?</h3>
+      <p class="home-sub">The Wi-Fi then follows the rules of Panama (up to 36 dBm, channels 1 to 13) and sends as strongly as the router can. <span id="turbo-modal-prev"></span></p>
       <div class="alert danger-alert">
-        <strong>Regulatory &amp; Hardware Responsibility Notice:</strong>
+        <strong>Before you agree</strong>
         <ul class="notice-list">
-          <li>Switching to regulatory domain <strong>PA (36 dBm cap)</strong> may exceed local EIRP legal limits (e.g., 20 dBm / 100 mW in EU/ETSI). You are solely responsible for compliance with local RF laws.</li>
-          <li>Maximum TX power increases RF amplifier heat and USB power draw (use a reliable 5V/2A power source).</li>
-          <li>Wi-Fi radio will reload for ~4–6 seconds (briefly interrupting Wi-Fi clients and Repeater uplink).</li>
+          <li>It can exceed the legal limit where you are: 20 dBm (100 mW) in the EU. You are responsible for following the local rules.</li>
+          <li>The router gets warmer and draws more power. Use a good 5 V, 2 A supply.</li>
+          <li>The Wi-Fi drops for about 5 seconds, and so does internet through Wi-Fi.</li>
         </ul>
       </div>
-
+      <div class="field">
+        <label for="turbo-modal-dist">Distance to your devices</label>
+        <select id="turbo-modal-dist">
+          <option value="0">Normal, indoors</option>
+          <option value="300" selected>Up to 300 m</option>
+          <option value="1000">Up to 1000 m</option>
+          <option value="2500">Up to 2500 m</option>
+          <option value="5000">Up to 5000 m</option>
+        </select>
+      </div>
       <label class="consent-check">
         <input id="turbo-agree-chk" type="checkbox">
-        <span>I understand the local RF regulations and hardware thermal risks, and I accept full responsibility for enabling TURBO RF mode.</span>
+        <span>I know the local radio rules and the heat risk, and I take full responsibility for using TURBO RF.</span>
       </label>
-
-      <div class="btn-row" style="justify-content:flex-end;margin-top:16px;">
+      <div class="dialog-acts">
         <button id="turbo-cancel-btn" class="btn ghost">Cancel</button>
-        <button id="turbo-confirm-btn" class="btn turbo-btn" disabled>⚡ I Agree — Activate TURBO RF</button>
+        <button id="turbo-confirm-btn" class="btn turbo-btn" disabled>Turn TURBO RF on</button>
       </div>
     </div>
   </div>
 
-  <!-- Command Palette Modal (Ctrl+K / Cmd+K) -->
-  <div id="cmdk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- Quick actions (Ctrl+K) -->
+  <div id="cmdk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick actions">
     <div class="cmdk-box">
       <div class="cmdk-head">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-        <input id="cmdk-input" type="text" placeholder="Type a command, tab, or action... (↑↓ Enter)">
-        <kbd>ESC</kbd>
+        <input id="cmdk-input" type="text" placeholder="What do you want to do?" aria-label="Find an action" autocomplete="off">
+        <button id="cmdk-close" type="button" class="btn ghost">Close</button>
       </div>
       <div id="cmdk-list" class="cmdk-list"></div>
     </div>
   </div>
 
-  <!-- Styled Confirmation Modal -->
-  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- Every question before a step that is hard to undo -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
     <div class="confirm-box">
-      <h3 id="confirm-title">Confirm Action</h3>
-      <p id="confirm-msg" class="muted sm" style="margin:10px 0 18px;"></p>
-      <div id="l2-pick" class="field hidden" style="margin-bottom:18px;"><label for="l2-client">Laptop allowed on the line</label><select id="l2-client"></select></div>
-      <div class="btn-row" style="justify-content:flex-end;">
+      <h3 id="confirm-title">Are you sure?</h3>
+      <p id="confirm-msg" class="home-sub"></p>
+      <div id="l2-pick" class="field hidden"><label for="l2-client">Laptop allowed on the line</label><select id="l2-client"></select></div>
+      <div class="dialog-acts">
         <button id="confirm-cancel" class="btn ghost">Cancel</button>
         <button id="confirm-ok" class="btn danger">Confirm</button>
       </div>
