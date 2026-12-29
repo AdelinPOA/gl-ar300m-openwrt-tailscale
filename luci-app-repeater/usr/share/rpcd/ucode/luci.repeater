@@ -36,6 +36,13 @@ function savedNetworks() {
 	return list;
 }
 
+// The one access point the person chose, or '': kept until another network is joined
+function lockedBssid() {
+	const u = cursor();
+	u.load('wireless');
+	return `${u.get('wireless', 'rep_sta', 'bssid') ?? ''}`;
+}
+
 const UPLINK_STATE = getenv('POA_UPLINK_STATE') || '/tmp/run/poa-uplink.json';
 
 function readUplink() {
@@ -191,6 +198,7 @@ function buildStatusReply(base, diag) {
 		error_hint: d.error_hint,
 		enabled: base.cfgDis == '0',
 		uplink_reason: `${up.reason ?? ''}`,
+		locked_bssid: lockedBssid(),
 		saved: map(savedNetworks(), (n) => ({ ssid: n.ssid, encryption: n.encryption })),
 		scan_running: jobs.isBusy('wifi_scan')
 	};
@@ -319,6 +327,9 @@ const methods = {
 					encryption = n.encryption;
 					if (!macaddr) macaddr = n.macaddr;
 				}
+			} else if (encryption == 'none' && !macaddr) {
+				// A hotel remembers the MAC address that signed in, and most hotel networks are open
+				for (let n in savedNetworks()) if (n.ssid == ssid && n.encryption == 'none') macaddr = n.macaddr || '';
 			}
 
 			if (length(ssid) < 1 || length(ssid) > 32 || rpc.hasCtrl(ssid)) {

@@ -5,8 +5,9 @@
 let LINE_RUN = 0;        // bumped to cancel whatever the page is currently waiting for
 let LINE = null;         // the guided step on screen: { step, msg, kind, buttons, name }
 let LINE_NAME = '';
-let LINE_CHOSEN = '';    // the profile connected from this page; the router does not remember machines
-let LINE_TESTED = null;  // { ip, at, text } after the gateway and a PLC answered
+let LINE_CHOSEN = '';    // the profile connected from this page, '-' for a typed address; the router does not remember machines
+let LINE_TESTED = null;  // { ip, at, text, silent } after a test; silent says what did not answer
+let LINE_SWITCH = '';    // where the slide switch was when the guided steps began
 let LINE_CHECKS = {};    // ip -> { ok, text } from the Check buttons
 let LINE_SHOWN = '';     // profile whose devices are shown while not connected
 let LINE_ALL = false;     // all devices, or only the first few
@@ -53,14 +54,43 @@ async function lineWait(run, seconds, fn) {
   }
   return null;
 }
-const lineStatus = () => ubus('luci.poaui', 'overview');
+// The slide switch changes the mode behind the page's back: then the steps on screen are wrong
+async function lineStatus() {
+  const run = LINE_RUN, o = await ubus('luci.poaui', 'overview');
+  if (LINE && run === LINE_RUN && LINE_SWITCH && o.switch_pos && o.switch_pos !== 'unknown' && o.switch_pos !== LINE_SWITCH) {
+    toast('The slide switch on the router was moved, so the steps stopped here. Unplug the cable until this page shows where the router is.', 'warn', 9000);
+    lineDone(++LINE_RUN);
+  }
+  return o;
+}
+const noteSwitch = () => { LINE_SWITCH = ((LAST_STATE.ov || {}).switch_pos || '').replace('unknown', ''); };
 const cableIs = (v) => async () => { const o = await lineStatus(); return Number(o.eth1_link) === v; };
 
+// Before anything changed there is nothing to disconnect from, only a way back
 function lineFail(step, reason, p, again) {
   lineView(step, reason, 'bad', [
-    ['Try again', 'primary', again || (() => runLineWizard(p))],
-    ['Disconnect', 'ghost', () => disconnectLine()]
+    again && again[0] ? again : ['Try again', 'primary', again || (() => runLineWizard(p))],
+    step < 2 ? ['Go back', 'ghost', () => lineDone(++LINE_RUN)] : ['Disconnect', 'ghost', () => disconnectLine()]
   ]);
+}
+
+// The address is taken. The router did not use it, and never picks one that is not on the person's own list
+async function lineTaken(run, step, p, ip) {
+  // On a customer's network, or with a list of own addresses, a guess could take somebody else's
+  if (p.mode !== 'krones_machine' || String(p.tech_ips || '').split(/\s+/).some(x => x && x !== ip)) {
+    return lineFail(step, `${ip} is already in use, and so is every other address saved for this line. The router did not take any. Ask the line's owner for a free one.`, p);
+  }
+  lineView(step, `${ip} is already in use. Looking for another address...`, 'warn', []);
+  let scan = null;
+  try {
+    scan = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: ip.split('.').slice(0, 3).join('.') });
+  } catch (e) {}
+  if (run !== LINE_RUN) return;
+  const o = PoaLine.otherAddress(ip, p.ot_netmask, p.ot_gateway, scan);
+  const who = `${ip} is already in use${o.mac ? ` by the device ${o.mac}` : ''}. The router did not take it.`;
+  if (!o.free) return lineFail(step, `${who} Try an address that is reserved for you.`, p);
+  lineFail(step, `${who} Nobody answered on ${o.free}. Use it only if that address may be yours: a device that is switched off does not answer.`, p,
+    [`Use ${o.free}`, 'primary', () => runLineWizard({ ...p, ot_ip: o.free, tech_ips: '' }, true)]);
 }
 
 // Line and Machine profiles go through the guided steps; L2 asks for the one laptop first
@@ -87,15 +117,18 @@ async function applyLineProfile(p, ip) {
   return r && !r.pending ? r : { rc: 1, output: 'The router did not confirm the mode change' };
 }
 
-// Waits until the router owns ip on the line, or reports why it does not
+// Waits until the router owns ip on the line, or reports why it does not.
+// The network restarts when the address is set, so the link may drop for a few seconds
 async function waitLineAddress(run, ip) {
-  return await lineWait(run, 25, async () => {
+  let out = 0;
+  return await lineWait(run, 35, async () => {
     const o = await lineStatus();
-    if (Number(o.eth1_link) !== 1) return { err: 'The cable was unplugged.' };
-    if (String(o.eth1_ip || '').split('/')[0] === ip) return { ok: true };
+    out = Number(o.eth1_link) === 1 ? 0 : out + 1;
+    if (out > 4) return { err: 'The cable is out.' };
+    if (!out && String(o.eth1_ip || '').split('/')[0] === ip) return { ok: true };
     if (/^CONFLICT/.test(o.last_error || '') && o.last_error.includes(ip + ' ')) return { conflict: true };
     return null;
-  }) || { err: 'The router could not claim ' + ip + '.' };
+  }) || { err: `The router could not take ${ip}.` };
 }
 
 async function linePlcTargets(p) {
@@ -119,14 +152,11 @@ async function lineAnswers(run, ip) {
   return false;
 }
 
-// The last step, also behind "Test now": the gateway and one PLC must answer
-async function testLine(run, p, ip, again) {
-  lineView(5, 'Testing the connection to the line...', 'info', []);
+// The last step, also behind "Test now". The router is on the line already: silence is worth knowing, but no failure
+async function testLine(run, p, ip) {
+  lineView(4, 'Testing the connection to the line...', 'info', []);
   const gw = p.mode === 'krones_line' ? p.ot_gateway : '';
-  if (gw && !await lineAnswers(run, gw)) {
-    if (run === LINE_RUN) lineFail(5, `Unplug the cable. The gateway ${gw} does not answer: wrong switch port, wrong VLAN or wrong profile.`, p, again);
-    return;
-  }
+  const gwOk = !!gw && await lineAnswers(run, gw);
   const plcs = await linePlcTargets(p);
   let plc = '';
   for (const x of plcs) {
@@ -134,12 +164,19 @@ async function testLine(run, p, ip, again) {
     if (await lineAnswers(run, x)) { plc = x; break; }
   }
   if (run !== LINE_RUN) return;
-  if (plcs.length && !plc) return lineFail(5, `Unplug the cable. No PLC answers (${plcs.join(', ')}). It may be switched off, or this is the wrong port or profile.`, p, again);
-  if (!plcs.length && !gw) return lineFail(5, 'Unplug the cable. This profile has no gateway or PLC address, so the connection cannot be verified.', p, again);
-  LINE_TESTED = {
-    ip, at: clock(), text: `Router address ${ip}` + (gw ? `, gateway ${gw} OK` : '') +
-      (plc ? `, PLC ${plc} OK.` : '. This profile lists no PLC, so only the gateway was tested.') + ` Tested at ${clock()}.`
-  };
+  const o = await lineStatus();
+  if (run !== LINE_RUN) return;
+  LINE_TESTED = null;
+  if (Number(o.eth1_link) === 1) {
+    const at = clock(), noGw = gw && !gwOk, noPlc = plcs.length && !plc;
+    const silent = noGw && noPlc ? 'nothing answers' : noGw ? 'the gateway does not answer' : noPlc ? 'the PLC does not answer' : !gw && !plcs.length ? 'there is nothing to test' : '';
+    const text = [`The router is ${ip} here.`,
+      gwOk && `The gateway ${gw} answers.`, noGw && `The gateway ${gw} does not answer. This can be the wrong switch port, VLAN or line.`,
+      plc && `The PLC ${plc} answers.`, noPlc && `No answer from ${plcs.join(', ')}. The PLC may be off or have another address. You can go on working.`,
+      silent === 'there is nothing to test' && 'No gateway or PLC address is known for it.',
+      `Tested at ${at}.`].filter(Boolean).join(' ');
+    LINE_TESTED = { ip, at, text, silent };
+  }
   await lineDone(run);
 }
 
@@ -148,69 +185,110 @@ async function testNow() {
   const p = lineProfile() || { name: '', mode: fm.mode, ot_ip: fm.ot_ip || ip, ot_gateway: fm.ot_gateway || '', probe_ips: '' };
   const run = ++LINE_RUN;
   LINE_NAME = p.name;
+  noteSwitch();
   try {
-    await testLine(run, p, ip, testNow);
+    await testLine(run, p, ip);
   } catch (e) {
-    if (run === LINE_RUN) lineFail(5, 'Unplug the cable. Lost contact with the router: ' + e.message, p, testNow);
+    if (run === LINE_RUN) lineFail(4, 'Lost contact with the router: ' + e.message, p, testNow);
   }
 }
 
-async function runLineWizard(p) {
+// p: a saved line, or typed addresses without an id. moved: the cable is known to be in the right machine
+async function runLineWizard(p, moved) {
   if (!p) return;
   const run = ++LINE_RUN;
   const live = () => run === LINE_RUN;
-  LINE_NAME = p.name;
-  LINE_CHOSEN = p.id;
-  LINE_TESTED = null;
+  noteSwitch();
   switchTab('krones');
   try {
-    lineView(1, 'Leave the LAN port empty or on your laptop, never on the line.', 'info', STOP);
-    if (!await lineWait(run, 300, cableIs(0))) {
-      if (live()) lineFail(1, 'The WAN cable is still plugged in.', p);
-      return;
+    lineView(1, 'Looking at the cable...', 'info', []);
+    const before = await lineStatus();
+    if (!live()) return;
+    let cable = Number(before.eth1_link) === 1;
+    const mode = (LAST_STATE.fm || {}).mode || 'travel';
+    if (cable && mode === 'travel' && !moved && /^eth/.test(before.default_dev || '') && (before.internet_ok || before.captive_portal)) {
+      if (!await showConfirm('Is this the line cable?', 'The cable in the WAN port brings internet to the router now. If it is a hotel or office cable, cancel and unplug it first.', 'It is the line cable', 'primary')) {
+        if (live()) await lineDone(run);
+        return;
+      }
+      if (!live()) return;
     }
+    LINE_NAME = p.name;
+    // Many machines use the same addresses: a test through the old cable would praise the wrong machine
+    if (cable && mode !== 'travel' && !moved) {
+      lineView(0, `Unplug the cable from the machine you were at, then connect ${p.name}.`, 'info',
+        [['The cable is already moved', 'primary', () => runLineWizard(p, true)], STOP[0]]);
+      if (!await lineWait(run, 300, cableIs(0))) {
+        if (live()) lineFail(0, 'The WAN cable is still plugged in.', p);
+        return;
+      }
+      cable = false;
+    }
+    LINE_CHOSEN = p.id || '-';
+    LINE_TESTED = null;
 
     let ip = p.ot_ip;
-    lineView(2, `Setting the router to ${ip}...`, 'info', []);
-    let r = await applyLineProfile(p, ip);
-    if (!live()) return;
-    if (r.rc !== 0) return lineFail(2, r.output || 'The mode change failed.', p);
+    const pool = String(p.tech_ips || '').split(/\s+/).filter(x => validIpv4(x) && x !== p.ot_ip);
+    // Tries the other technician addresses of this line, which all belong to the person
+    const nextOwn = async (step) => {
+      if (!pool.length) return '';
+      lineView(step, `${ip} is already in use. Looking for a free technician address...`, 'warn', []);
+      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: ip.split('.').slice(0, 3).join('.'), profile_id: p.id, ips: pool.join(' ') });
+      return ((sr && sr.suggested_free) || []).find(x => x !== ip) || '';
+    };
+    const set = async () => {
+      lineView(1, `Setting the router to ${ip}...${cable ? ' It first checks that nobody else uses this address.' : ''}`, 'info', []);
+      return await applyLineProfile(p, ip);
+    };
 
-    lineView(3, 'The router notices the cable by itself. Before it uses its address, it checks that nobody else on the line has it.', 'info', STOP);
-    if (!await lineWait(run, 300, cableIs(1))) {
-      if (live()) lineFail(3, 'No cable detected in the WAN port.', p);
-      return;
+    let r = await set();
+    if (!live()) return;
+    // With the cable in, the router finds a taken address before it changes anything
+    if (r.rc !== 0 && /CONFLICT/.test(r.output || '')) {
+      const next = await nextOwn(1);
+      if (!live()) return;
+      if (!next) return lineTaken(run, 1, p, ip);
+      ip = next;
+      r = await set();
+      if (!live()) return;
+    }
+    if (r.rc !== 0) return lineFail(1, r.output || 'The mode change failed.', p);
+    LAST_STATE.fm = { ...LAST_STATE.fm, mode: p.mode, ot_ip: ip };
+
+    if (!cable) {
+      lineView(2, 'The router notices the cable by itself. Before it uses its address, it checks that nobody else on the line has it. The LAN port is for your laptop, never for the line.', 'info', STOP);
+      if (!await lineWait(run, 300, cableIs(1))) {
+        if (live()) lineFail(2, 'No cable detected in the WAN port.', p);
+        return;
+      }
     }
 
-    lineView(4, `Checking that nobody else uses ${ip}...`, 'info', []);
+    lineView(3, `Checking that nobody else uses ${ip}...`, 'info', []);
     let a = await waitLineAddress(run, ip);
     if (!live()) return;
     if (a.conflict) {
-      lineView(4, `${ip} is already in use. Looking for a free technician address...`, 'warn', []);
-      const pool = String(p.tech_ips || '').split(/\s+/).filter(validIpv4);
-      if (!pool.length) return lineFail(4, `Unplug the cable. ${ip} is in use and this profile has no other technician address.`, p);
-      const sr = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: ip.split('.').slice(0, 3).join('.'), profile_id: p.id, ips: pool.join(' ') });
+      const next = await nextOwn(3);
       if (!live()) return;
-      const next = ((sr && sr.suggested_free) || []).find(x => x !== ip);
-      if (!next) return lineFail(4, 'Unplug the cable. Every technician address of this profile is in use.', p);
+      if (!next) return lineTaken(run, 3, p, ip);
       ip = next;
-      lineView(4, `Switching to free address ${ip}...`, 'info', []);
-      r = await applyLineProfile(p, ip);
+      cable = true;
+      r = await set();
       if (!live()) return;
-      if (r.rc !== 0) return lineFail(4, 'Unplug the cable. ' + (r.output || 'The mode change failed.'), p);
+      if (r.rc !== 0) return lineFail(3, r.output || 'The mode change failed.', p);
       a = await waitLineAddress(run, ip);
       if (!live()) return;
     }
-    if (!a.ok) return lineFail(4, 'Unplug the cable. ' + (a.err || `${ip} is in use as well.`), p);
+    if (!a.ok) return lineFail(3, a.err || `${ip} is in use as well. The router did not take it.`, p);
 
-    await testLine(run, p, ip, () => runLineWizard(p));
+    await testLine(run, p, ip);
   } catch (e) {
-    if (live()) lineFail(4, 'Unplug the cable. Lost contact with the router: ' + e.message, p);
+    if (live()) lineFail(3, 'Unplug the cable. Lost contact with the router: ' + e.message, p);
   }
 }
 
 async function disconnectLine() {
   const run = ++LINE_RUN;
+  noteSwitch();
   LINE_NAME = '';
   LINE_TESTED = null;
   switchTab('krones');
@@ -228,11 +306,13 @@ async function disconnectLine() {
   }
   if (run !== LINE_RUN) return;
   window._fmInit = false;
-  if (r && r.rc === 0) lineView(-1, 'Disconnected. The router is in Travel mode.', 'good', [['Done', 'primary', () => lineDone(run)]]);
-  else lineView(-1, 'Leave the cable unplugged. ' + ((r && r.output) || 'The mode change failed.'), 'bad', [['Try again', 'primary', disconnectLine]]);
+  if (r && r.rc === 0) {
+    toast('Disconnected. The router is in Travel mode.', 'success', 5000);
+    await lineDone(run);
+  } else lineView(-1, 'Leave the cable unplugged. ' + ((r && r.output) || 'The mode change failed.'), 'bad', [['Try again', 'primary', disconnectLine]]);
 }
 // --- Page -------------------------------------------------------------------
-const LINE_ACTS = { disconnect: ['Disconnect from line', disconnectLine], test: ['Test now', testNow] };
+const LINE_ACTS = { disconnect: ['Disconnect from line', disconnectLine], travel: ['Back to Travel', disconnectLine], test: ['Test now', testNow] };
 
 // Only the WAN port: the order of the ports differs between pictures of this router
 function linePort(out) {
@@ -259,7 +339,7 @@ function lineButtons(list) {
 function renderLine() {
   const ov = LAST_STATE.ov || {}, fm = LAST_STATE.fm || {};
   // A test counts only while the cable stays in
-  if (Number(ov.eth1_link) === 0 || ov.last_error || fm.mode === 'travel') { if (!LINE) LINE_TESTED = null; }
+  if (Number(ov.eth1_link) === 0 || PoaHome.lineProblem(ov, fm.ot_ip) || fm.mode === 'travel') { if (!LINE) LINE_TESTED = null; }
   if (fm.mode === 'travel' && !LINE) LINE_CHECKS = {};
   const profile = lineProfile();
   const st = LINE ? PoaLine.runState(LINE) : PoaLine.lineState({ ov, fm, profile, offline: offlineInfo(), tested: LINE_TESTED });
@@ -270,12 +350,12 @@ function renderLine() {
   lineButtons(LINE ? LINE.buttons : st.acts.map((a, i) => [LINE_ACTS[a][0], i || !st.main ? 'ghost' : 'primary', LINE_ACTS[a][1]]));
 
   const step = LINE ? LINE.step : 0, bad = !!LINE && LINE.kind === 'bad';
-  const out = !!LINE && LINE.kind !== 'good' && (step === 1 || step < 0 || (bad && /^Unplug the cable\./.test(LINE.msg)));
-  const pic = out || (!!LINE && step === 3);
+  const out = !!LINE && LINE.kind !== 'good' && (step <= 0 || (bad && /^Unplug the cable\./.test(LINE.msg)));
+  const pic = out || (!!LINE && step === 2);
   $('line-pic').classList.toggle('hidden', !pic);
   if (pic) homeDraw('line-pic', linePort(out));
-  $('line-steps').classList.toggle('hidden', !LINE || step < 0);
-  if (LINE && step >= 0) {
+  $('line-steps').classList.toggle('hidden', !LINE || step <= 0);
+  if (LINE && step > 0) {
     homeDraw('line-steps', PoaLine.STEPS.map((s, i) => {
       const c = i < step ? 'done' : (i === step ? (bad ? 'bad' : 'now') : '');
       return `<li class="${c}"${i === step ? ' aria-current="step"' : ''}><span class="line-num">${i < step ? '✓' : (i === step && bad ? '!' : i + 1)}</span>${esc(s)}</li>`;
@@ -283,7 +363,7 @@ function renderLine() {
   }
   const choose = !LINE && !!st.choose;
   $('line-choose').classList.toggle('hidden', !choose);
-  // While on a line the same list waits below the devices, on wide screens
+  // While on a line the same list waits below the devices
   const saved = !LINE && !!st.saved;
   $('line-saved').classList.toggle('hidden', !saved);
   const home = saved ? $('line-saved') : $('tab-krones');
@@ -291,8 +371,13 @@ function renderLine() {
   if (saved) $('line-choose').classList.remove('hidden');
   if (choose || saved) renderSavedLines(fm, saved && profile ? profile.id : '');
   else LINE_SHOWN = '';
+  $('line-switch').classList.toggle('hidden', !choose || !fm.ot_ip);
+  if (choose) setText('line-switch-ip', fm.ot_ip || '');
+  $('line-keep').classList.toggle('hidden', !!LINE || !st.devices || !!profile || !PoaLine.isGuided(fm));
+  const q = $('lq-ip');
+  if (!q.value && q !== document.activeElement && fm.ot_ip && !q.dataset.touched) q.value = fm.ot_ip;
   // One way at a time: no direct mode switch while the guided steps run
-  ['line-l2', 'line-expert'].forEach(id => $(id).classList.toggle('hidden', !!LINE));
+  $('line-expert').classList.toggle('hidden', !!LINE);
   renderLineDevices(!LINE && !!st.devices, profile);
 }
 
@@ -304,11 +389,11 @@ function renderSavedLines(fm, onId) {
     const sub = [kind, p.customer, p.location, p.plant_nr].filter(Boolean).join(', ');
     return `<div class="home-list line-card"><div class="line-card-main"><div class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub">${esc(sub)}</span><span class="home-sub mono">${esc(p.ot_ip || '')}</span></div>
       ${p.id === onId ? '<span class="mode-live-tag">In use now</span>' : `<button type="button" class="btn ${fm.mode === 'travel' ? 'primary' : 'ghost'}" data-i="${i * 5}" aria-label="Connect to ${esc(p.name)}">Connect</button>`}</div>
-      <details><summary>More<span class="sr-only"> for ${esc(p.name)}</span></summary><div class="home-acts">
-      ${p.has_catalog ? `<button type="button" class="btn ghost" data-i="${i * 5 + 1}">Devices</button>` : ''}
-      ${PoaLine.isGuided(p) ? `<button type="button" class="btn ghost" data-i="${i * 5 + 2}">Edit</button>` : ''}
-      <button type="button" class="btn ghost" data-i="${i * 5 + 3}">Share</button>
-      ${p.id === onId ? '' : `<button type="button" class="btn danger ghost" data-i="${i * 5 + 4}">Delete</button>`}</div></details></div>`;
+      <div class="line-card-acts" role="group" aria-label="${esc(p.name)}">
+      ${p.has_catalog ? `<button type="button" class="link-btn" data-i="${i * 5 + 1}">Devices</button>` : ''}
+      ${PoaLine.isGuided(p) ? `<button type="button" class="link-btn" data-i="${i * 5 + 2}">Edit</button>` : ''}
+      <button type="button" class="link-btn" data-i="${i * 5 + 3}">Share</button>
+      ${p.id === onId ? '' : `<button type="button" class="link-btn danger" data-i="${i * 5 + 4}">Delete</button>`}</div></div>`;
   }).join(''), n => {
     const p = profs[Math.floor(n / 5)];
     [() => connectProfile(p), () => showLineDevices(p), () => openLineForm(p),
@@ -386,7 +471,7 @@ function renderLineDevices(live, profile) {
       ${c ? `<span class="line-check ${c.ok ? 'ok' : 'no'}">${esc(c.text)}</span>` : ''}
       ${open ? `<span class="line-dev-acts">${live ? `<button type="button" class="btn ghost" data-i="${i * 3}" aria-label="Check ${esc(name)}">Check</button>` : ''}
         <a class="btn ghost" href="http://${esc(d.ip)}" target="_blank" rel="noopener noreferrer" aria-label="Web page of ${esc(name)}">Web</a>
-        ${vnc ? `<a class="btn ghost" href="vnc://${esc(d.ip)}:5900">VNC</a><button type="button" class="btn ghost" data-i="${i * 3 + 1}">.vnc</button><button type="button" class="btn ghost" data-i="${i * 3 + 2}">Copy</button>` : ''}</span>` : ''}</div>`;
+        ${vnc ? `<a class="btn ghost" href="vnc://${esc(d.ip)}:5900" aria-label="VNC to ${esc(name)}">VNC</a><button type="button" class="btn ghost" data-i="${i * 3 + 1}" aria-label="VNC file for ${esc(name)}">File</button><button type="button" class="btn ghost" data-i="${i * 3 + 2}" aria-label="Copy the VNC address of ${esc(name)}">Copy</button>` : ''}</span>` : ''}</div>`;
   }).join('') || '<div class="home-row"><span class="home-sub">No matching devices.</span></div>', n => {
     const d = list[Math.floor(n / 3)];
     [() => checkDevice(d), () => downloadVncFile(d.ip, d.host || d.machine || d.eq || d.ip), () => {
@@ -416,7 +501,7 @@ $('ndc-dir-search').oninput = () => renderLine();
 document.querySelectorAll('#ndc-role-chips .chip').forEach(btn => {
   btn.onclick = () => {
     NDC_DIR_ROLE = btn.dataset.nrole;
-    document.querySelectorAll('#ndc-role-chips .chip').forEach(x => x.classList.toggle('active', x === btn));
+    document.querySelectorAll('#ndc-role-chips .chip').forEach(x => { x.classList.toggle('active', x === btn); x.setAttribute('aria-pressed', String(x === btn)); });
     renderLine();
   };
 });
@@ -436,9 +521,12 @@ function lineFormKind() {
 }
 $('lf-mode').onchange = lineFormKind;
 
-function openLineForm(p) {
+// start: addresses to begin a new line with
+function openLineForm(p, start) {
   LINE_EDIT = p;
-  $('line-form-title').textContent = p ? `Edit ${p.name}` : 'Type the addresses';
+  if ($('line-saved').contains($('line-choose'))) $('line-saved').open = true;
+  $('line-form-title').textContent = p ? `Edit ${p.name}` : (start ? 'Save this connection' : 'Type the addresses');
+  p = p || start;
   $('lf-mode').value = p ? p.mode : 'krones_machine';
   Object.keys(LINE_FIELDS).forEach(k => { $(LINE_FIELDS[k]).value = p ? (p[k] || '') : (k === 'ot_netmask' ? '255.255.255.0' : ''); });
   $('lf-err').textContent = '';
@@ -477,13 +565,29 @@ $('line-form').onsubmit = async (e) => {
   });
 };
 
+// --- Connect with an address, nothing saved -------------------------------------
+$('lq-ip').oninput = () => { $('lq-ip').dataset.touched = '1'; };
+$('line-quick').onsubmit = (e) => {
+  e.preventDefault();
+  const v = (id) => $(id).value.trim();
+  const ip = v('lq-ip'), mask = v('lq-mask') || '255.255.255.0', gw = v('lq-gw'), routes = v('lq-routes');
+  const mode = gw ? 'krones_line' : 'krones_machine';
+  const err = routes && !gw ? 'Other networks need the gateway of the line.' : otInputError(mode, ip, mask, gw, routes);
+  $('lq-err').textContent = err || '';
+  if (err) return;
+  runLineWizard({ id: '', name: ip, mode, ot_ip: ip, ot_netmask: mask, ot_gateway: gw, ot_routes: routes, tech_ips: '', probe_ips: '' });
+};
+$('line-keep').onclick = () => {
+  const fm = LAST_STATE.fm || {}, line = fm.mode === 'krones_line';
+  openLineForm(null, { mode: fm.mode, name: '', ot_ip: fm.ot_ip, ot_netmask: fm.ot_netmask, ot_gateway: line ? fm.ot_gateway : '', ot_routes: line ? fm.ot_routes : '', probe_ips: '' });
+};
+
 function openExpert(id) {
   switchTab('krones');
   if (LINE) return toast('Finish or stop the guided steps first', 'warn');
-  $('line-expert').open = true;
-  const row = id ? $(id).closest('.set-row') : $('exp-mode');
+  const el = $(id || 'exp-mode'), row = el.closest('.set-row');
   row.open = true;
-  if (id) $(id).click();
+  if (el !== row) el.click();
   row.scrollIntoView({ block: 'start' });
 }
 $('line-l2-link').onclick = () => { openExpert(); document.querySelector('.mode-card[data-mode=krones_l2]').click(); };

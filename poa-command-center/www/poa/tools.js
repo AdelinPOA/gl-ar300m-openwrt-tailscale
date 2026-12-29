@@ -1,17 +1,11 @@
 'use strict';
-// The Tools page. Loaded after settings.js. What it says is decided in tools-state.js.
+// Devices, tests and status of the router, on the pages Wi-Fi and Router. Loaded after settings.js. What it says is decided in tools-state.js.
 
 let LAST_CPU = null;
 let INSPECT_ERR = '';
 let LOG_ERR = '';
 let LOG_PROBLEMS = false;
 let LOG_BUSY = false;
-
-function showTool(id) {
-  switchTab('system');
-  $(id).open = true;
-  $(id).scrollIntoView({ block: 'start' });
-}
 
 const toolValue = (id, v) => { setText(id, v.value); $(id).classList.toggle('bad', !!v.bad); };
 const kvRows = (list) => list.filter(r => r[1]).map(([k, v]) => `<div><span class="muted">${esc(k)}</span><span>${esc(v)}</span></div>`).join('');

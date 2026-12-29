@@ -83,15 +83,6 @@
         <button id="mob-cmdk-btn" class="icon-btn" title="Quick actions (Ctrl+K)" aria-label="Quick actions">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         </button>
-        <button id="mob-theme-btn" class="icon-btn" title="Dark or light theme" aria-label="Dark or light theme">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
-        </button>
-        <a href="/cgi-bin/luci/" target="_blank" class="icon-btn" title="Classic LuCI" aria-label="Classic LuCI">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-        </a>
-        <button id="mob-logout-btn" class="icon-btn" title="Sign out" aria-label="Sign out">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-        </button>
       </div>
     </header>
 
@@ -119,18 +110,22 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg>
           <span>Home</span>
         </button>
+        <button class="nav-item" data-tab="wifi">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M2 9a15 15 0 0 1 20 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><path d="M12 19.5h.01"/></svg>
+          <span>Wi-Fi</span>
+          <span id="nav-turbo-dot" class="nav-turbo-pill hidden">⚡</span>
+        </button>
+        <button class="nav-item" data-tab="vpn">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.2 7.6-8 9-4.8-1.4-8-4.5-8-9V6z"/></svg>
+          <span>VPN</span>
+        </button>
         <button class="nav-item" data-tab="krones">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
           <span>Line</span>
         </button>
-        <button class="nav-item" data-tab="settings">
+        <button class="nav-item" data-tab="system">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h9M19 6h1M4 12h1M11 12h9M4 18h9M19 18h1"/><circle cx="16" cy="6" r="2.5"/><circle cx="8" cy="12" r="2.5"/><circle cx="16" cy="18" r="2.5"/></svg>
-          <span>Settings</span>
-          <span id="nav-turbo-dot" class="nav-turbo-pill hidden">⚡</span>
-        </button>
-        <button id="nav-tools" class="nav-item" data-tab="system">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
-          <span>Tools</span>
+          <span>Router</span>
         </button>
       </nav>
 
@@ -194,8 +189,8 @@
               <button id="home-btn2" class="btn ghost hidden"></button>
             </div>
             <ol id="home-steps" class="home-steps hidden">
-              <li>Open its sign-in page.</li>
-              <li>Sign in there, for example with your room number.</li>
+              <li>Use a device that is online only through this router. On a phone, turn mobile data off. On a laptop, disconnect its own Wi-Fi.</li>
+              <li>Open the sign-in page and sign in, for example with your room number.</li>
               <li>Come back here. All your devices are then online.</li>
             </ol>
             <div id="home-pick"><div id="wifi-pick">
@@ -222,6 +217,7 @@
             <div id="home-nets" class="hidden">
               <div id="home-nets-list"></div>
               <button id="home-scan-btn" class="btn ghost full">Look again</button>
+                <p class="home-sub home-band">Network missing? This router sees only 2.4 GHz Wi-Fi. Your phone may also see 5 GHz networks.</p>
             </div>
             </div></div>
           </div>
@@ -245,6 +241,257 @@
           </div>
         </div>
       </section>
+      <!-- WI-FI: the internet side and the router's own network (settings-state.js decides what each row says) -->
+      <section id="tab-wifi" class="tab-panel">
+        <div class="set-page">
+        <div id="set-turbo-note" class="home-note hidden"><span><strong>TURBO RF is on.</strong> It can exceed the legal power limit where you are.</span><button id="set-turbo-off" type="button" class="btn ghost">Turn off</button></div>
+        <h4>Internet</h4>
+        <div class="home-list">
+          <details class="set-row" id="set-wifi">
+            <summary class="home-row"><strong>Change network</strong><span id="sv-wifi" class="set-val">...</span></summary>
+            <div class="set-body">
+              <div role="status" aria-live="polite"><strong id="set-wifi-title"></strong><p id="set-wifi-msg" class="home-sub"></p></div>
+              <div id="set-wifi-acts" class="home-acts hidden"></div>
+              <div id="set-lock" class="alert warn hidden"><span>The router uses only one access point of this Wi-Fi. Remove the lock before you go somewhere else.</span> <button id="set-unlock-btn" type="button" class="btn ghost">Remove the lock</button></div>
+              <div id="set-pick"></div>
+              <div id="set-wifi-more">
+                <div class="home-acts">
+                  <button id="set-hidden-btn" type="button" class="btn ghost">Network with a hidden name</button>
+                  <button id="rep-disc-btn" type="button" class="btn danger ghost">Disconnect</button>
+                </div>
+                <details class="adv-box">
+                  <summary>Advanced: look like another device (MAC address), one access point, channel</summary>
+                  <p class="home-sub">Used for the next network you pick here.</p>
+                  <div class="form-grid cols-2">
+                    <div class="field"><label for="rep-chan">Channel</label><input id="rep-chan" type="text" inputmode="numeric" placeholder="Automatic" class="mono"></div>
+                    <div class="field"><label for="rep-bssid">Only this access point</label><input id="rep-bssid" type="text" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
+                    <div class="field"><label for="rep-mac">MAC address the router shows</label><input id="rep-mac" type="text" placeholder="Its own" class="mono"></div>
+                  </div>
+                  <button type="button" id="rep-rand-mac" class="btn ghost">Use a random MAC address</button>
+                </details>
+              </div>
+            </div>
+          </details>
+        </div>
+        <h4>Your Wi-Fi</h4>
+        <div class="home-list">
+          <details class="set-row" id="set-ap">
+            <summary class="home-row"><strong>Name and password</strong><span id="sv-ap" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p id="set-ap-msg" class="home-sub"></p>
+              <fieldset id="ap-form" class="form-grid" disabled>
+                <div class="field"><label for="ap-ssid">Wi-Fi name</label><input id="ap-ssid" type="text" autocomplete="off"></div>
+                <div class="field"><label for="ap-key">New password</label><div class="set-eye"><input id="ap-key" type="password" autocomplete="new-password" maxlength="63" placeholder="Unchanged"><button id="ap-key-eye" type="button" class="btn ghost" aria-label="Show or hide the password">Show</button></div></div>
+                <div class="field"><label for="ap-enc">Security</label><select id="ap-enc">
+                    <option value="psk2">WPA2</option>
+                    <option value="sae-mixed">WPA2 and WPA3</option>
+                    <option value="none">No password</option>
+                  </select></div>
+                <div class="home-acts"><button id="ap-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="ap-form">Undo changes</button></div>
+              </fieldset>
+              <div id="ap-status-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="tool-clients">
+            <summary class="home-row"><strong>Devices on this router</strong><span id="tv-clients" class="set-val">...</span></summary>
+            <div class="set-body">
+              <div id="client-find" class="field hidden"><label for="client-filter">Find a device</label><input id="client-filter" type="text" placeholder="Name or address" autocomplete="off"></div>
+              <div id="clients-list" class="home-list"><p class="home-row home-sub">One moment...</p></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-radio">
+            <summary class="home-row"><strong>Channel and power</strong></summary>
+            <div class="set-body">
+              <fieldset id="radio-form" class="form-grid cols-2" disabled>
+                <div class="field"><label for="ap-chan">Channel</label><select id="ap-chan">
+                    <option value="auto">Auto</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                    <option value="6">6</option>
+                    <option value="7">7</option>
+                    <option value="8">8</option>
+                    <option value="9">9</option>
+                    <option value="10">10</option>
+                    <option value="11">11</option>
+                    <option value="12">12</option>
+                    <option value="13">13</option>
+                  </select></div>
+                <div class="field"><label for="ap-ht">Channel width</label><select id="ap-ht">
+                    <option value="HT20">20 MHz, best range</option>
+                    <option value="HT40">40 MHz, faster</option>
+                  </select></div>
+                <div class="field"><label for="ap-txpower">Transmit power</label><select id="ap-txpower">
+                    <option value="auto">Automatic</option>
+                  </select></div>
+                <div class="field"><label for="ap-distance">Distance</label><select id="ap-distance">
+                  <option value="0">Normal, indoors</option>
+                  <option value="300">Up to 300 m</option>
+                  <option value="1000">Up to 1000 m</option>
+                  <option value="2500">Up to 2500 m</option>
+                  <option value="5000">Up to 5000 m</option>
+                </select></div>
+                <label class="toggle-row"><input id="ap-hidden" type="checkbox"><span>Hide the Wi-Fi name</span></label>
+                <label class="toggle-row"><input id="ap-isolate" type="checkbox"><span>Devices cannot see each other</span></label>
+                <label class="toggle-row"><input id="ap-dis" type="checkbox"><span>Turn off the router's own Wi-Fi</span></label>
+                <div class="home-acts"><button id="radio-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="radio-form">Undo changes</button></div>
+              </fieldset>
+              <div id="radio-msg" class="action-banner hidden" aria-live="polite"></div>
+              <div class="set-sub"><strong>Channels around you</strong><span id="spec-ap-count" class="home-sub">Not scanned</span></div>
+              <div id="spectrum-wrap" class="spectrum-box"><div class="spectrum-empty home-sub">Scan to see how busy each channel is.</div></div>
+              <div class="home-acts"><button id="spec-scan-btn" type="button" class="btn ghost">Scan channels</button><span id="spec-best-wrap" class="hidden"><button id="spec-apply-best" type="button" class="btn ghost">Use the quietest channel</button></span></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-country">
+            <summary class="home-row"><strong>Country</strong><span id="sv-country" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p id="set-country-msg" class="home-sub">Sets the channels and the power that are legal where you are.</p>
+              <fieldset id="country-form" class="form-grid" disabled>
+                <div class="field"><label for="ap-country">Country you are in</label><select id="ap-country"></select></div>
+                <div class="home-acts"><button id="country-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="country-form">Undo changes</button></div>
+              </fieldset>
+              <div id="country-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-turbo">
+            <summary class="home-row"><strong>TURBO RF</strong><span id="sv-turbo" class="set-val"><span id="turbo-state-badge">Off</span></span></summary>
+            <div class="set-body">
+              <p class="home-sub">Raises the transmit power above the legal limit in most countries, including the EU. Leave it off unless you know you may use it.</p>
+              <div class="rf-metrics-strip">
+            <div class="rf-metric">
+              <span class="rf-m-label">Country rules</span>
+              <strong id="rf-country" class="mono">—</strong>
+            </div>
+            <div class="rf-metric">
+              <span class="rf-m-label">Power now</span>
+              <strong id="rf-txpower" class="mono">— dBm</strong>
+            </div>
+            <div class="rf-metric">
+              <span class="rf-m-label">Highest power</span>
+              <strong id="rf-max-txp" class="mono">— dBm</strong>
+            </div>
+            <div class="rf-metric">
+              <span class="rf-m-label">Channel</span>
+              <strong id="rf-chan-live" class="mono">—</strong>
+            </div>
+            <div class="rf-metric">
+              <span class="rf-m-label">Noise</span>
+              <strong id="rf-noise" class="mono">— dBm</strong>
+            </div>
+            <div class="rf-metric">
+              <span class="rf-m-label">Distance</span>
+              <strong id="rf-dist-live" class="mono">Normal</strong>
+            </div>
+          </div>
+              <div class="home-acts"><button id="wifi-turbo-btn" class="btn turbo-btn"><span id="wifi-turbo-btn-txt">Turn TURBO RF on</span></button></div>
+            </div>
+          </details>
+        </div>
+        </div>
+      </section>
+
+      <!-- VPN -->
+      <section id="tab-vpn" class="tab-panel">
+        <div class="set-page">
+        <h4>Tailscale</h4>
+        <div class="home-list">
+          <details class="set-row" id="set-ts">
+            <summary class="home-row"><strong>Tailscale</strong><span id="sv-ts" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p id="set-ts-msg" class="home-sub" role="status"></p>
+              <div class="home-acts"><a id="ts-auth-link" class="btn primary hidden" target="_blank" rel="noopener noreferrer">Open the sign-in page</a><button id="ts-power-btn" type="button" class="btn hidden"></button></div>
+              <div id="ts-status-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-exit">
+            <summary class="home-row"><strong>Exit node</strong><span id="sv-exit" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p id="set-exit-msg" class="home-sub"></p>
+              <fieldset id="exit-form" class="form-grid" disabled>
+                <div class="field"><label for="ts-exit-sel">Send internet traffic through</label><select id="ts-exit-sel"><option value="">Direct</option></select></div>
+                <div class="home-acts"><button id="exit-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="exit-form">Undo changes</button></div>
+              </fieldset>
+              <div id="exit-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-peers">
+            <summary class="home-row"><strong>Your devices</strong><span id="sv-peers" class="set-val"><span id="peers-online-badge">...</span></span></summary>
+            <div class="set-body">
+              <div class="btn-row"><button id="peer-online-chip" type="button" class="chip" aria-pressed="false">Online only</button><input id="peer-filter" type="text" class="search-sm" placeholder="Find a device" aria-label="Find a device"></div>
+              <div class="table-wrap peers">
+            <table>
+              <thead><tr><th>Name</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Path</th><th>Action</th></tr></thead>
+              <tbody id="ts-peers-tbody"></tbody>
+            </table>
+          </div>
+            </div>
+          </details>
+          <details class="set-row" id="set-tsopt">
+            <summary class="home-row"><strong>Reach your home network</strong><span id="sv-tsopt" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p class="home-sub">For devices behind another Tailscale device, such as a printer or NAS at home. That device must share its network.</p>
+              <p id="set-tsopt-msg" class="home-sub"></p>
+              <fieldset id="tsopt-form" class="form-grid" disabled>
+                <label class="toggle-row"><input id="ts-routes" type="checkbox"><span>Reach networks behind my other devices (accept routes)</span></label>
+                <details class="adv-box"><summary>Other Tailscale options</summary>
+                <label class="toggle-row"><input id="ts-ssh" type="checkbox"><span>Tailscale SSH into this router</span></label>
+                <label class="toggle-row"><input id="ts-adv-exit" type="checkbox"><span>Offer this router as an exit node</span></label>
+                <label class="toggle-row"><input id="ts-dns" type="checkbox"><span>Use the tailnet's DNS (accept DNS)</span></label>
+              <div class="kv-list">
+              <div><span class="muted">Tailscale IP</span><code id="ts-ip">—</code></div>
+              <div><span class="muted">Name in the tailnet</span><span id="ts-dnsname" class="mono sm">—</span></div>
+              <div><span class="muted">Computer name and relay</span><span id="ts-host" class="mono sm">—</span></div>
+              <div><span class="muted">Version</span><span id="ts-ver" class="mono sm">—</span></div>
+              </div>
+                </details>
+                <div class="home-acts"><button id="ts-apply-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="tsopt-form">Undo changes</button><button id="ts-restart-btn" type="button" class="btn ghost">Restart Tailscale</button></div>
+              </fieldset>
+              <div id="tsopt-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-dns">
+            <summary class="home-row"><strong>Names of remote networks (DNS)</strong><span id="sv-dns" class="set-val"><span id="sdns-badge">...</span></span></summary>
+            <div class="set-body">
+              <div id="sdns-summary" class="mono sm muted">—</div>
+          <label class="toggle-row">
+            <input id="sdns-enabled" type="checkbox">
+            <span>Use these DNS servers while Tailscale is up (paused on a line or a sign-in page)</span>
+          </label>
+          <div class="form-grid cols-2">
+            <div class="field"><label for="sdns-ts-domain">Tailnet name (filled in by itself)</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
+            <div class="field"><label for="sdns-ts-dns">MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
+          </div>
+          <div id="sdns-sites" class="form-grid"></div>
+          <div class="home-acts">
+            <button id="sdns-add-btn" class="btn ghost">Add a domain</button>
+            <button id="sdns-save-btn" class="btn primary">Save</button>
+          </div>
+              <div id="sdns-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+        </div>
+        <h4>WireGuard</h4>
+        <div class="home-list">
+          <details class="set-row" id="set-wg">
+            <summary class="home-row"><strong>WireGuard</strong><span id="sv-wg" class="set-val"><span id="wg-badge">...</span></span></summary>
+            <div class="set-body">
+              <p class="home-sub">A second way home if Tailscale is down. You add the peer in classic LuCI; its keys stay on this router and survive updates.</p>
+              <div class="kv-list">
+              <div><span class="muted">Firewall zone</span><code id="wg-zone">—</code></div>
+              <div><span class="muted">Interfaces</span><code id="wg-list">none</code></div>
+              <div><span class="muted">Peer</span><span id="wg-peer" class="mono sm">—</span></div>
+              <div><span class="muted">Last contact and traffic</span><span id="wg-hs" class="mono sm">—</span></div>
+              <div><span class="muted">Tailscale traffic</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
+            </div>
+              <div class="home-acts"><a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Set up WireGuard in LuCI ↗</a></div>
+            </div>
+          </details>
+        </div>
+        </div>
+      </section>
+
 
       <section id="tab-krones" class="tab-panel">
         <div class="home line-page">
@@ -265,6 +512,19 @@
 
         <div id="line-choose" class="home line-page hidden">
           <div class="home-main">
+            <form id="line-quick" class="home-list line-quick" novalidate>
+              <label for="lq-ip"><strong>Connect with an address</strong></label>
+              <div class="line-quick-row"><input id="lq-ip" type="text" class="mono" inputmode="decimal" placeholder="192.168.0.240" autocomplete="off" aria-describedby="lq-help"><button type="submit" class="btn primary">Connect</button></div>
+              <p id="lq-err" class="err-msg" role="alert"></p>
+              <p id="lq-help" class="home-sub">Your own address on the machine. The router first checks that nobody else uses it.</p>
+              <details><summary>Netmask, gateway of a whole line</summary>
+                <div class="form-grid cols-2">
+                  <div class="field"><label for="lq-mask">Netmask</label><input id="lq-mask" type="text" class="mono" inputmode="decimal" placeholder="255.255.255.0"></div>
+                  <div class="field"><label for="lq-gw">Gateway of the line</label><input id="lq-gw" type="text" class="mono" inputmode="decimal" placeholder="Only for a whole line"></div>
+                  <div class="field"><label for="lq-routes">Other networks of the line</label><input id="lq-routes" type="text" class="mono" placeholder="10.50.0.0/16"></div>
+                </div>
+              </details>
+            </form>
             <div id="line-list" class="line-list"></div>
           </div>
           <div class="home-side">
@@ -343,16 +603,17 @@
               <label for="ndc-dir-search" class="sr-only">Find a device</label>
               <input id="ndc-dir-search" type="text" placeholder="Find a name, type or address">
               <div class="chip-row" id="ndc-role-chips">
-                <button type="button" class="chip active" data-nrole="all">All</button>
-                <button type="button" class="chip" data-nrole="plc">PLC</button>
-                <button type="button" class="chip" data-nrole="hmi">HMI</button>
-                <button type="button" class="chip" data-nrole="net">Switch / Router</button>
-                <button type="button" class="chip" data-nrole="ipc">IPC</button>
-                <button type="button" class="chip" data-nrole="drive">Drive</button>
-                <button type="button" class="chip" data-nrole="oem">OEM / Energy</button>
+                <button type="button" class="chip active" data-nrole="all" aria-pressed="true">All</button>
+                <button type="button" class="chip" data-nrole="plc" aria-pressed="false">PLC</button>
+                <button type="button" class="chip" data-nrole="hmi" aria-pressed="false">HMI</button>
+                <button type="button" class="chip" data-nrole="net" aria-pressed="false">Switch / Router</button>
+                <button type="button" class="chip" data-nrole="ipc" aria-pressed="false">IPC</button>
+                <button type="button" class="chip" data-nrole="drive" aria-pressed="false">Drive</button>
+                <button type="button" class="chip" data-nrole="oem" aria-pressed="false">OEM / Energy</button>
               </div>
             </div>
             <div id="ndc-dir-list" class="home-list"></div>
+            <button type="button" id="line-keep" class="btn ghost hidden">Save this connection for next time</button>
             <button type="button" id="ndc-dir-all" class="btn ghost hidden">Show all</button>
             <details id="ndc-dir-file" class="adv-box">
               <summary>About this line file</summary>
@@ -363,14 +624,64 @@
           </div>
         </div>
 
-        <!-- Laptops only: the saved lines while on a line; line.js moves line-choose in here -->
-        <details id="line-saved" class="line-expert hidden"><summary>Saved lines and adding a line</summary></details>
+        <!-- While on a line: line.js moves line-choose in here -->
+        <details id="line-saved" class="line-expert hidden"><summary>Connect to another machine, or add a line</summary></details>
 
-        <p id="line-l2" class="line-l2 home-sub">Does TIA Portal need to find devices by name? That takes L2 PROFINET, which puts one laptop straight onto the line.<br><button type="button" id="line-l2-link" class="link-btn">Open L2 PROFINET</button></p>
+        <p id="line-switch" class="line-l2 home-sub hidden">Without a phone: slide the switch on the side of the router to the right to connect with the address used last (<span id="line-switch-ip" class="mono"></span>). Before you slide it back to the left, for Travel, unplug the line cable.</p>
 
-        <details id="line-expert" class="line-expert">
-          <summary>Expert: modes, L2 PROFINET, automatic switching</summary>
-          <div class="set-page"><div class="home-list">
+        <div id="line-expert" class="line-more"><div class="set-page">
+        <h4>At the machine</h4>
+        <div class="home-list">
+          <details class="set-row" id="exp-scan">
+            <summary class="home-row"><strong>Find a free address</strong></summary>
+            <div class="set-body">
+              <form id="scan-form" class="form-grid">
+                <div class="field"><label for="scan-ip">An address on that network</label><input id="scan-ip" type="text" class="mono" inputmode="decimal" autocomplete="off" placeholder="192.168.0.240" aria-describedby="scan-help"><p id="scan-help" class="home-sub">The line cable must be in the WAN port. The router only asks, it takes no address. A device that is switched off does not answer, so its address looks free.</p></div>
+                <p id="scan-err" class="err-msg" role="alert"></p>
+                <div class="home-acts"><button id="fm-scan-btn" type="submit" class="btn primary">Look for free addresses</button></div>
+              </form>
+              <div id="fm-scan-out" class="probe-panel hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="exp-probe">
+            <summary class="home-row"><strong>Test a PLC or HMI</strong></summary>
+            <div class="set-body">
+              <form id="probe-form" class="form-grid">
+                <div class="field"><label for="probe-ip">An address on that network</label><input id="probe-ip" type="text" class="mono" inputmode="decimal" autocomplete="off" placeholder="192.168.0.240" aria-describedby="probe-help"><p id="probe-help" class="home-sub">Tests the usual places: the PLC at .2 and the HMI at .250. Connect to the machine first.</p></div>
+                <p id="probe-err" class="err-msg" role="alert"></p>
+                <div class="home-acts"><button id="fm-probe-btn" type="submit" class="btn primary">Test PLC and HMI</button><button id="probe-other" type="button" class="btn ghost">Test another address</button></div>
+              </form>
+              <div id="fm-probe-out" class="probe-cards hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="exp-l2">
+            <summary class="home-row"><strong>Let TIA Portal find devices by name</strong></summary>
+            <div class="set-body">
+              <p class="home-sub">This takes L2 PROFINET, which puts one laptop straight onto the line. Plug the line cable in first, and give that laptop a fixed address of the line.</p>
+              <div class="home-acts"><button type="button" id="line-l2-link" class="btn ghost">Open L2 PROFINET</button></div>
+            </div>
+          </details>
+        </div>
+        <h4>How the router switches</h4>
+        <div class="home-list">
+          <details class="set-row" id="exp-auto">
+            <summary class="home-row"><strong>Automatic switching</strong><span id="ev-auto" class="set-val">...</span></summary>
+            <div class="set-body">
+              <p class="home-sub">When a cable goes into the WAN port, the router finds out what it is.</p>
+              <div class="seg-ctrl" id="smart-policy-ctrl" role="group" aria-label="Automatic switching"><button type="button" class="seg-btn" data-spol="auto">Switch by itself</button><button type="button" class="seg-btn" data-spol="suggest">Only suggest</button><button type="button" class="seg-btn" data-spol="off">Off</button></div>
+              <label class="toggle-row"><input id="smart-revert-chk" type="checkbox" checked><span>Go back to Travel when the cable is unplugged</span></label>
+              <div class="kv-list">
+                <div><span class="muted">WAN cable</span><span id="sm-link">...</span></div>
+                <div><span class="muted">What it found</span><span id="sm-type">...</span></div>
+                <div><span class="muted">Mode that fits</span><span id="sm-rec">...</span></div>
+                <div><span class="muted">How sure</span><span id="sm-conf">...</span></div>
+                <div><span class="muted">What it did</span><span id="sm-act">...</span></div>
+              </div>
+              <p id="sm-evidence" class="home-sub"></p>
+              <div class="home-acts"><button id="smart-detect-btn" type="button" class="btn ghost">Detect what is connected</button><button id="smart-apply-rec-btn" type="button" class="btn primary hidden"></button></div>
+              <details class="adv-box"><summary>What it saw before</summary><div id="smart-history" class="home-list"></div></details>
+            </div>
+          </details>
           <details class="set-row" id="exp-mode">
             <summary class="home-row"><strong>Change the mode yourself</strong><span id="ev-mode" class="set-val"></span></summary>
             <div class="set-body">
@@ -394,29 +705,9 @@
                 <p id="ot-val-err" class="err-msg hidden" role="alert"></p>
                 <p class="home-sub">The router always checks that the address is free before it uses it. <span id="ot-preview-pill"></span></p>
               </div>
-              <div class="home-acts"><button id="fm-apply-btn" type="button" class="btn primary">Switch to this mode</button><button id="fm-scan-btn" type="button" class="btn ghost">Find a free address</button><button id="fm-probe-btn" type="button" class="btn ghost">Check PLC and HMI</button></div>
+              <div class="home-acts"><button id="fm-apply-btn" type="button" class="btn primary">Switch to this mode</button></div>
               <div id="fm-status-msg" class="action-banner hidden" aria-live="polite"></div>
-              <div id="fm-probe-out" class="probe-cards hidden"></div>
-              <div id="fm-scan-out" class="probe-panel hidden"></div>
               <div id="fm-save-box" class="field"><label for="fm-prof-name">Save these addresses as a line</label><div class="set-eye"><input id="fm-prof-name" type="text" maxlength="64" placeholder="Filler Line 3"><button id="fm-prof-save" type="button" class="btn ghost">Save</button></div></div>
-            </div>
-          </details>
-          <details class="set-row" id="exp-auto">
-            <summary class="home-row"><strong>Automatic switching</strong><span id="ev-auto" class="set-val">...</span></summary>
-            <div class="set-body">
-              <p class="home-sub">When a cable goes into the WAN port, the router finds out what it is.</p>
-              <div class="seg-ctrl" id="smart-policy-ctrl" role="group" aria-label="Automatic switching"><button type="button" class="seg-btn" data-spol="auto">Switch by itself</button><button type="button" class="seg-btn" data-spol="suggest">Only suggest</button><button type="button" class="seg-btn" data-spol="off">Off</button></div>
-              <label class="toggle-row"><input id="smart-revert-chk" type="checkbox" checked><span>Go back to Travel when the cable is unplugged</span></label>
-              <div class="kv-list">
-                <div><span class="muted">WAN cable</span><span id="sm-link">...</span></div>
-                <div><span class="muted">What it found</span><span id="sm-type">...</span></div>
-                <div><span class="muted">Mode that fits</span><span id="sm-rec">...</span></div>
-                <div><span class="muted">How sure</span><span id="sm-conf">...</span></div>
-                <div><span class="muted">What it did</span><span id="sm-act">...</span></div>
-              </div>
-              <p id="sm-evidence" class="home-sub"></p>
-              <div class="home-acts"><button id="smart-detect-btn" type="button" class="btn ghost">Detect what is connected</button><button id="smart-apply-rec-btn" type="button" class="btn primary hidden"></button></div>
-              <details class="adv-box"><summary>What it saw before</summary><div id="smart-history" class="home-list"></div></details>
             </div>
           </details>
           <details class="set-row" id="exp-pic">
@@ -426,95 +717,14 @@
               <div id="mode-blueprint-wrap" class="unifi-canvas compact"></div>
             </div>
           </details>
-          </div></div>
-        </details>
+        </div>
+        </div></div>
       </section>
 
-      <!-- TAB 3: SETTINGS (what each row says is decided in settings-state.js) -->
-      <section id="tab-settings" class="tab-panel">
+      <!-- ROUTER (settings-state.js and tools-state.js) -->
+      <section id="tab-system" class="tab-panel">
         <div class="set-page">
-        <div id="set-turbo-note" class="home-note hidden"><span><strong>TURBO RF is on.</strong> It can exceed the legal power limit where you are.</span><button id="set-turbo-off" type="button" class="btn ghost">Turn off</button></div>
-        <h4>Internet</h4>
-        <div class="home-list">
-          <details class="set-row" id="set-wifi">
-            <summary class="home-row"><strong>Wi-Fi networks</strong><span id="sv-wifi" class="set-val">...</span></summary>
-            <div class="set-body">
-              <div role="status" aria-live="polite"><strong id="set-wifi-title"></strong><p id="set-wifi-msg" class="home-sub"></p></div>
-              <div id="set-wifi-acts" class="home-acts hidden"></div>
-              <div id="set-pick"></div>
-              <div id="set-wifi-more">
-                <div class="home-acts">
-                  <button id="set-hidden-btn" type="button" class="btn ghost">Network with a hidden name</button>
-                  <button id="rep-disc-btn" type="button" class="btn danger ghost">Disconnect</button>
-                </div>
-                <details class="adv-box">
-                  <summary>Expert: channel, access point, MAC address</summary>
-                  <p class="home-sub">Used for the next network you pick here.</p>
-                  <div class="form-grid cols-2">
-                    <div class="field"><label for="rep-chan">Channel</label><input id="rep-chan" type="text" inputmode="numeric" placeholder="Automatic" class="mono"></div>
-                    <div class="field"><label for="rep-bssid">Only this access point</label><input id="rep-bssid" type="text" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
-                    <div class="field"><label for="rep-mac">MAC address the router shows</label><input id="rep-mac" type="text" placeholder="Its own" class="mono"></div>
-                  </div>
-                  <button type="button" id="rep-rand-mac" class="btn ghost">Use a random MAC address</button>
-                </details>
-              </div>
-            </div>
-          </details>
-        </div>
-        <h4>Your Wi-Fi</h4>
-        <div class="home-list">
-          <details class="set-row" id="set-ap">
-            <summary class="home-row"><strong>Name and password</strong><span id="sv-ap" class="set-val">...</span></summary>
-            <div class="set-body">
-              <p id="set-ap-msg" class="home-sub"></p>
-              <fieldset id="ap-form" class="form-grid" disabled>
-                <div class="field"><label for="ap-ssid">Wi-Fi name</label><input id="ap-ssid" type="text" autocomplete="off"></div>
-                <div class="field"><label for="ap-key">New password</label><div class="set-eye"><input id="ap-key" type="password" autocomplete="new-password" maxlength="63" placeholder="Unchanged"><button id="ap-key-eye" type="button" class="btn ghost" aria-label="Show or hide the password">Show</button></div></div>
-                <div class="field"><label for="ap-enc">Security</label><select id="ap-enc">
-                    <option value="psk2">WPA2</option>
-                    <option value="sae-mixed">WPA2 and WPA3</option>
-                    <option value="none">No password</option>
-                  </select></div>
-                <div class="home-acts"><button id="ap-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="ap-form">Undo changes</button></div>
-              </fieldset>
-              <div id="ap-status-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-country">
-            <summary class="home-row"><strong>Country</strong><span id="sv-country" class="set-val">...</span></summary>
-            <div class="set-body">
-              <p id="set-country-msg" class="home-sub">Sets the channels and the power that are legal where you are.</p>
-              <fieldset id="country-form" class="form-grid" disabled>
-                <div class="field"><label for="ap-country">Country you are in</label><select id="ap-country"></select></div>
-                <div class="home-acts"><button id="country-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="country-form">Undo changes</button></div>
-              </fieldset>
-              <div id="country-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-        </div>
-        <h4>VPN</h4>
-        <div class="home-list">
-          <details class="set-row" id="set-ts">
-            <summary class="home-row"><strong>Tailscale</strong><span id="sv-ts" class="set-val">...</span></summary>
-            <div class="set-body">
-              <p id="set-ts-msg" class="home-sub" role="status"></p>
-              <div class="home-acts"><a id="ts-auth-link" class="btn primary hidden" target="_blank" rel="noopener noreferrer">Open the sign-in page</a><button id="ts-power-btn" type="button" class="btn hidden"></button></div>
-              <div id="ts-status-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-exit">
-            <summary class="home-row"><strong>Send traffic through</strong><span id="sv-exit" class="set-val">...</span></summary>
-            <div class="set-body">
-              <p id="set-exit-msg" class="home-sub"></p>
-              <fieldset id="exit-form" class="form-grid" disabled>
-                <div class="field"><label for="ts-exit-sel">Way to the internet</label><select id="ts-exit-sel"><option value="">Direct</option></select></div>
-                <div class="home-acts"><button id="exit-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="exit-form">Undo changes</button></div>
-              </fieldset>
-              <div id="exit-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-        </div>
-        <h4>Router</h4>
+        <h4>This router</h4>
         <div class="home-list">
           <details class="set-row" id="set-update">
             <summary class="home-row"><strong>Updates</strong><span id="sv-update" class="set-val"><span id="upd-badge">...</span></span></summary>
@@ -530,10 +740,10 @@
             </div>
           </details>
           <details class="set-row" id="set-backup">
-            <summary class="home-row"><strong>Backup and support report</strong></summary>
+            <summary class="home-row"><strong>Backup</strong></summary>
             <div class="set-body">
-              <p class="home-sub">The backup contains your passwords: keep it private. The support report has passwords, keys and customer names removed.</p>
-              <div class="home-acts"><button id="bak-btn" type="button" class="btn ghost">Download backup</button><button id="rpt-btn" type="button" class="btn ghost">Download support report</button></div>
+              <p class="home-sub">All settings, networks and lines. It contains your passwords: keep it private.</p>
+              <div class="home-acts"><button id="bak-btn" type="button" class="btn ghost">Download backup</button></div>
             </div>
           </details>
           <details class="set-row" id="set-pass">
@@ -556,175 +766,10 @@
               <div class="home-acts"><button id="sys-reboot-btn" type="button" class="btn danger ghost">Restart router</button></div>
             </div>
           </details>
+          <button type="button" id="set-theme-btn" class="home-row phone-row"><strong>Dark or light theme</strong></button>
+          <button type="button" id="set-logout-btn" class="home-row phone-row"><strong>Sign out</strong></button>
         </div>
-        <h4 class="more-tools">More</h4>
-        <div class="home-list more-tools">
-          <button type="button" class="home-row" data-goto="system"><span class="home-row-txt"><strong>Tools</strong><span class="home-sub">Connection tests, logs, network map, connected devices</span></span><span class="home-chev" aria-hidden="true">›</span></button>
-        </div>
-        <details id="set-expert" class="line-expert">
-          <summary>Expert: radio, TURBO RF, Tailscale options, DNS, WireGuard</summary>
-          <div class="home-list">
-          <details class="set-row" id="set-radio">
-            <summary class="home-row"><strong>Radio</strong></summary>
-            <div class="set-body">
-              <fieldset id="radio-form" class="form-grid cols-2" disabled>
-                <div class="field"><label for="ap-chan">Channel</label><select id="ap-chan">
-                    <option value="auto">Auto</option>
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                    <option value="3">3</option>
-                    <option value="4">4</option>
-                    <option value="5">5</option>
-                    <option value="6">6</option>
-                    <option value="7">7</option>
-                    <option value="8">8</option>
-                    <option value="9">9</option>
-                    <option value="10">10</option>
-                    <option value="11">11</option>
-                    <option value="12">12</option>
-                    <option value="13">13</option>
-                  </select></div>
-                <div class="field"><label for="ap-ht">Channel width</label><select id="ap-ht">
-                    <option value="HT20">20 MHz, best range</option>
-                    <option value="HT40">40 MHz, faster</option>
-                  </select></div>
-                <div class="field"><label for="ap-txpower">Transmit power</label><select id="ap-txpower">
-                    <option value="auto">Automatic</option>
-                  </select></div>
-                <div class="field"><label for="ap-distance">Distance</label><select id="ap-distance">
-                  <option value="0">Normal, indoors</option>
-                  <option value="300">Up to 300 m</option>
-                  <option value="1000">Up to 1000 m</option>
-                  <option value="2500">Up to 2500 m</option>
-                  <option value="5000">Up to 5000 m</option>
-                </select></div>
-                <label class="toggle-row"><input id="ap-hidden" type="checkbox"><span>Hide the Wi-Fi name</span></label>
-                <label class="toggle-row"><input id="ap-isolate" type="checkbox"><span>Devices cannot see each other</span></label>
-                <label class="toggle-row"><input id="ap-dis" type="checkbox"><span>Turn off the router's own Wi-Fi</span></label>
-                <div class="home-acts"><button id="radio-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="radio-form">Undo changes</button></div>
-              </fieldset>
-              <div id="radio-msg" class="action-banner hidden" aria-live="polite"></div>
-              <div class="set-sub"><strong>Channels around you</strong><span id="spec-ap-count" class="home-sub">Not scanned</span></div>
-              <div id="spectrum-wrap" class="spectrum-box"><div class="spectrum-empty home-sub">Scan to see how busy each channel is.</div></div>
-              <div class="home-acts"><button id="spec-scan-btn" type="button" class="btn ghost">Scan channels</button><span id="spec-best-wrap" class="hidden"><button id="spec-apply-best" type="button" class="btn ghost">Use the quietest channel</button></span></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-turbo">
-            <summary class="home-row"><strong>TURBO RF</strong><span id="sv-turbo" class="set-val"><span id="turbo-state-badge">Off</span></span></summary>
-            <div class="set-body">
-              <p class="home-sub">Raises the transmit power above the legal limit in most countries, including the EU. Leave it off unless you know you may use it.</p>
-              <div class="rf-metrics-strip">
-            <div class="rf-metric">
-              <span class="rf-m-label">Country rules</span>
-              <strong id="rf-country" class="mono">—</strong>
-            </div>
-            <div class="rf-metric">
-              <span class="rf-m-label">Power now</span>
-              <strong id="rf-txpower" class="mono">— dBm</strong>
-            </div>
-            <div class="rf-metric">
-              <span class="rf-m-label">Highest power</span>
-              <strong id="rf-max-txp" class="mono">— dBm</strong>
-            </div>
-            <div class="rf-metric">
-              <span class="rf-m-label">Channel</span>
-              <strong id="rf-chan-live" class="mono">—</strong>
-            </div>
-            <div class="rf-metric">
-              <span class="rf-m-label">Noise</span>
-              <strong id="rf-noise" class="mono">— dBm</strong>
-            </div>
-            <div class="rf-metric">
-              <span class="rf-m-label">Distance</span>
-              <strong id="rf-dist-live" class="mono">Normal</strong>
-            </div>
-          </div>
-              <div class="home-acts"><button id="wifi-turbo-btn" class="btn turbo-btn"><span id="wifi-turbo-btn-txt">Turn TURBO RF on</span></button></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-tsopt">
-            <summary class="home-row"><strong>Tailscale options</strong></summary>
-            <div class="set-body">
-              <div class="kv-list">
-              <div><span class="muted">Tailscale IP</span><code id="ts-ip">—</code></div>
-              <div><span class="muted">Name in the tailnet</span><span id="ts-dnsname" class="mono sm">—</span></div>
-              <div><span class="muted">Name and relay</span><span id="ts-host" class="mono sm">—</span></div>
-              <div><span class="muted">Version</span><span id="ts-ver" class="mono sm">—</span></div>
-              </div>
-              <p id="set-tsopt-msg" class="home-sub"></p>
-              <fieldset id="tsopt-form" class="form-grid" disabled>
-                <label class="toggle-row"><input id="ts-routes" type="checkbox"><span>Reach networks behind other tailnet devices (accept routes)</span></label>
-                <label class="toggle-row"><input id="ts-ssh" type="checkbox"><span>Tailscale SSH into this router</span></label>
-                <label class="toggle-row"><input id="ts-adv-exit" type="checkbox"><span>Offer this router as an exit node</span></label>
-                <label class="toggle-row"><input id="ts-dns" type="checkbox"><span>Use the tailnet's DNS (accept DNS)</span></label>
-                <div class="home-acts"><button id="ts-apply-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="tsopt-form">Undo changes</button><button id="ts-restart-btn" type="button" class="btn ghost">Restart Tailscale</button></div>
-              </fieldset>
-              <div id="tsopt-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-peers">
-            <summary class="home-row"><strong>Devices in your tailnet</strong><span id="sv-peers" class="set-val"><span id="peers-online-badge">...</span></span></summary>
-            <div class="set-body">
-              <div class="btn-row"><button id="peer-online-chip" type="button" class="chip">Online only</button><input id="peer-filter" type="text" class="search-sm" placeholder="Find a device" aria-label="Find a device"></div>
-              <div class="table-wrap">
-            <table>
-              <thead><tr><th>Name</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Path</th><th>Action</th></tr></thead>
-              <tbody id="ts-peers-tbody"></tbody>
-            </table>
-          </div>
-            </div>
-          </details>
-          <details class="set-row" id="set-dns">
-            <summary class="home-row"><strong>Names of remote networks</strong><span id="sv-dns" class="set-val"><span id="sdns-badge">...</span></span></summary>
-            <div class="set-body">
-              <div id="sdns-summary" class="mono sm muted">—</div>
-          <label class="toggle-row">
-            <input id="sdns-enabled" type="checkbox">
-            <span>Use these DNS servers while Tailscale is up (paused on a line or a sign-in page)</span>
-          </label>
-          <div class="form-grid cols-2">
-            <div class="field"><label for="sdns-ts-domain">Tailnet name (filled in by itself)</label><input id="sdns-ts-domain" type="text" class="mono" placeholder="example-tailnet.ts.net"></div>
-            <div class="field"><label for="sdns-ts-dns">MagicDNS IP</label><input id="sdns-ts-dns" type="text" class="mono" placeholder="100.100.100.100"></div>
-          </div>
-          <div id="sdns-sites" class="form-grid"></div>
-          <div class="home-acts">
-            <button id="sdns-add-btn" class="btn ghost">Add a domain</button>
-            <button id="sdns-save-btn" class="btn primary">Save</button>
-          </div>
-              <div id="sdns-msg" class="action-banner hidden" aria-live="polite"></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-wg">
-            <summary class="home-row"><strong>WireGuard</strong><span id="sv-wg" class="set-val"><span id="wg-badge">...</span></span></summary>
-            <div class="set-body">
-              <p class="home-sub">A second way home if Tailscale is down. You add the peer in classic LuCI; its keys stay on this router and survive updates.</p>
-              <div class="kv-list">
-              <div><span class="muted">Firewall zone</span><code id="wg-zone">—</code></div>
-              <div><span class="muted">Interfaces</span><code id="wg-list">none</code></div>
-              <div><span class="muted">Peer</span><span id="wg-peer" class="mono sm">—</span></div>
-              <div><span class="muted">Last contact and traffic</span><span id="wg-hs" class="mono sm">—</span></div>
-              <div><span class="muted">Tailscale traffic</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
-            </div>
-              <div class="home-acts"><a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Set up WireGuard in LuCI ↗</a></div>
-            </div>
-          </details>
-          <details class="set-row" id="set-luci">
-            <summary class="home-row"><strong>Classic LuCI</strong></summary>
-            <div class="set-body">
-              <p class="home-sub">The standard OpenWrt pages. They do not stop you from breaking the connection.</p>
-              <div class="home-acts"><a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost">SSH keys ↗</a><a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost">Restore a backup or flash a file ↗</a><a href="/cgi-bin/luci/" target="_blank" class="btn ghost">Open LuCI ↗</a></div>
-            </div>
-          </details>
-          </div>
-        </details>
-        </div>
-      </section>
-
-      <!-- TOOLS, opened from Settings -->
-      <section id="tab-system" class="tab-panel">
-        <div class="set-page">
-        <button type="button" class="link-btn more-tools" data-goto="settings">‹ Settings</button>
-        <h4>Connection</h4>
+        <h4>Something wrong?</h4>
         <div class="home-list">
           <details class="set-row" id="tool-test">
             <summary class="home-row"><strong>Connection test</strong><span id="tv-test" class="set-val"></span></summary>
@@ -759,13 +804,36 @@
               </div>
             </div>
           </details>
-          <details class="set-row" id="tool-clients">
-            <summary class="home-row"><strong>Devices on this router</strong><span id="tv-clients" class="set-val">...</span></summary>
+          <details class="set-row" id="tool-health">
+            <summary class="home-row"><strong>Router health</strong><span id="tv-health" class="set-val">...</span></summary>
             <div class="set-body">
-              <div id="client-find" class="field hidden"><label for="client-filter">Find a device</label><input id="client-filter" type="text" placeholder="Name or address" autocomplete="off"></div>
-              <div id="clients-list" class="home-list"><p class="home-row home-sub">One moment...</p></div>
+              <div id="health-bars" class="tool-bars"><p class="home-sub">One moment...</p></div>
+              <div id="health-info" class="kv-list"></div>
             </div>
           </details>
+          <details class="set-row" id="tool-report">
+            <summary class="home-row"><strong>Support report</strong></summary>
+            <div class="set-body">
+              <p class="home-sub">For somebody who helps you. Passwords, keys and customer names are removed; read it before you send it.</p>
+              <div class="home-acts"><button id="rpt-btn" type="button" class="btn ghost">Download support report</button></div>
+            </div>
+          </details>
+          <details class="set-row" id="tool-logs">
+            <summary class="home-row"><strong>System log</strong><span id="tv-logs" class="set-val"></span></summary>
+            <div class="set-body">
+              <div class="form-grid cols-2">
+                <div class="field"><label for="logs-filter">Find in the log</label><input id="logs-filter" type="text" autocomplete="off"></div>
+                <div class="field"><label for="logs-lines">How much</label><select id="logs-lines"><option value="50">Last 50 lines</option><option value="100" selected>Last 100 lines</option><option value="200">Last 200 lines</option></select></div>
+              </div>
+              <div class="chip-row"><button id="logs-problems-btn" type="button" class="chip" aria-pressed="false">Problems only</button><button id="logs-auto-btn" type="button" class="chip" aria-pressed="false">Keep reading</button></div>
+              <p id="logs-err" class="action-banner error hidden" role="status"></p>
+              <div id="logs-out" class="log-console" tabindex="0" role="region" aria-label="System log"><p class="muted">Reading the log...</p></div>
+              <div class="home-acts"><button id="logs-refresh-btn" type="button" class="btn ghost">Read again</button><button id="logs-dl-btn" type="button" class="btn ghost" disabled>Download</button></div>
+            </div>
+          </details>
+        </div>
+        <h4>More</h4>
+        <div class="home-list">
           <details class="set-row" id="tool-traffic">
             <summary class="home-row"><strong>Traffic now</strong><span id="tv-traffic" class="set-val">...</span></summary>
             <div class="set-body">
@@ -787,22 +855,12 @@
           <details class="set-row" id="tool-map">
             <summary class="home-row"><strong>Map of the connections</strong></summary>
             <div class="set-body">
-              <p class="home-sub">Press a box to open its page. On a phone, move the map sideways.</p>
+              <p class="home-sub">Press a box to open its page. <span class="map-hint">Move the map sideways to see all of it.</span></p>
               <div id="unifi-topo-wrap" class="unifi-canvas"></div>
             </div>
           </details>
-        </div>
-        <h4>Router</h4>
-        <div class="home-list">
-          <details class="set-row" id="tool-health">
-            <summary class="home-row"><strong>Router health</strong><span id="tv-health" class="set-val">...</span></summary>
-            <div class="set-body">
-              <div id="health-bars" class="tool-bars"><p class="home-sub">One moment...</p></div>
-              <div id="health-info" class="kv-list"></div>
-            </div>
-          </details>
           <details class="set-row" id="tool-inspect">
-            <summary class="home-row"><strong>Services and addresses</strong><span id="tv-inspect" class="set-val"></span></summary>
+            <summary class="home-row"><strong>Services, addresses, routes</strong><span id="tv-inspect" class="set-val"></span></summary>
             <div class="set-body">
               <div class="seg-ctrl" id="insp-tab-ctrl" role="group" aria-label="What to show"><button type="button" class="seg-btn" data-itab="services">Services</button><button type="button" class="seg-btn" data-itab="interfaces">Interfaces</button><button type="button" class="seg-btn" data-itab="routes">Routes</button><button type="button" class="seg-btn" data-itab="arp">Neighbours</button></div>
               <p id="insp-err" class="action-banner error hidden" role="status"></p>
@@ -811,23 +869,13 @@
               <div class="home-acts"><button id="insp-refresh-btn" type="button" class="btn ghost">Read again</button></div>
             </div>
           </details>
-        </div>
-        <h4>Support</h4>
-        <div class="home-list">
-          <details class="set-row" id="tool-logs">
-            <summary class="home-row"><strong>System log</strong><span id="tv-logs" class="set-val"></span></summary>
+          <details class="set-row" id="set-luci">
+            <summary class="home-row"><strong>Classic LuCI</strong></summary>
             <div class="set-body">
-              <div class="form-grid cols-2">
-                <div class="field"><label for="logs-filter">Find in the log</label><input id="logs-filter" type="text" autocomplete="off"></div>
-                <div class="field"><label for="logs-lines">How much</label><select id="logs-lines"><option value="50">Last 50 lines</option><option value="100" selected>Last 100 lines</option><option value="200">Last 200 lines</option></select></div>
-              </div>
-              <div class="chip-row"><button id="logs-problems-btn" type="button" class="chip" aria-pressed="false">Problems only</button><button id="logs-auto-btn" type="button" class="chip" aria-pressed="false">Keep reading</button></div>
-              <p id="logs-err" class="action-banner error hidden" role="status"></p>
-              <div id="logs-out" class="log-console" tabindex="0" role="region" aria-label="System log"><p class="muted">Reading the log...</p></div>
-              <div class="home-acts"><button id="logs-refresh-btn" type="button" class="btn ghost">Read again</button><button id="logs-dl-btn" type="button" class="btn ghost" disabled>Download</button></div>
+              <p class="home-sub">The standard OpenWrt pages. They do not stop you from breaking the connection.</p>
+              <div class="home-acts"><a href="/cgi-bin/luci/admin/system/admin/sshkeys" target="_blank" class="btn ghost">SSH keys ↗</a><a href="/cgi-bin/luci/admin/system/flash" target="_blank" class="btn ghost">Restore a backup or flash a file ↗</a><a href="/cgi-bin/luci/" target="_blank" class="btn ghost">Open LuCI ↗</a></div>
             </div>
           </details>
-          <button type="button" class="home-row tool-link" data-goto="report"><strong>Support report</strong><span class="set-val">In Settings, with the backup</span><span class="home-chev" aria-hidden="true">›</span></button>
         </div>
         </div>
       </section>
@@ -872,10 +920,10 @@
   <div id="cmdk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick actions">
     <div class="cmdk-box">
       <div class="cmdk-head">
-        <input id="cmdk-input" type="text" placeholder="What do you want to do?" aria-label="Find an action" autocomplete="off">
+        <input id="cmdk-input" type="text" placeholder="What do you want to do?" aria-label="Find an action" role="combobox" aria-expanded="true" aria-controls="cmdk-list" autocomplete="off">
         <button id="cmdk-close" type="button" class="btn ghost">Close</button>
       </div>
-      <div id="cmdk-list" class="cmdk-list"></div>
+      <div id="cmdk-list" class="cmdk-list" role="listbox" aria-label="Actions"></div>
     </div>
   </div>
 

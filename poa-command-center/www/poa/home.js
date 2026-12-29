@@ -49,6 +49,8 @@ let HOME_NET = null;     // the network whose password is asked, or that was tri
 let HOME_ASK = false;    // the password form is open
 let HOME_PICK = false;   // choosing a Wi-Fi although there is a connection
 let HOME_SCANNED = false;
+let HOME_PORTAL_AT = 0;  // when the sign-in page was first opened from here
+let HOME_KIND = '';      // what Home showed last
 let HOME_DRAWN = {};
 
 const JOIN_MSGS = ['', 'Starting the radio.', 'Looking for the network.', 'Checking the password.', 'Getting an address.'];
@@ -65,10 +67,16 @@ const HOME_ACTS = {
   restart: ['Restart router', () => $('sys-reboot-btn').click()],
   devices: ['Show the devices', () => switchTab('krones')],
   disconnect: ['Disconnect from line', () => disconnectLine()],
+  travel: ['Back to Travel', () => disconnectLine()],
+  signin: ['Sign in to Tailscale', () => openSetting('set-ts')],
+  direct: ['Go out directly', () => applyTailscaleWithExit('')],
+  keep: ['Keep this Wi-Fi', () => { HOME_JOIN = null; renderHome(); }],
+  unlock: ['Remove the lock', () => unlockWifi()],
   test: ['Test now', () => { switchTab('krones'); testNow(); }],
   line: ['Open Line', () => switchTab('krones')],
   // Opened from this device, so the hotel page sees a normal browser
   portal: ['Open sign-in page', () => {
+    HOME_PORTAL_AT = HOME_PORTAL_AT || Date.now();
     const url = ((LAST_STATE.ov || {}).uplink || {}).portal_url || '';
     window.open(/^https?:\/\//.test(url) ? url : 'http://neverssl.com/', '_blank', 'noopener');
   }],
@@ -78,7 +86,6 @@ const HOME_ACTS = {
     renderHome();
     runWifiScan();
   }],
-  wifi: ['Open Wi-Fi settings', () => switchTab('wifi')],
   unpick: ['Cancel', () => { HOME_PICK = false; renderHome(); }],
   password: ['Enter password', () => {
     const ssid = (HOME_JOIN || {}).ssid || ((LAST_STATE.ov || {}).uplink || {}).ssid || '';
@@ -90,6 +97,12 @@ const HOME_ACTS = {
     else askPassword(net);
   }]
 };
+
+// The same network again, through whichever access point is best
+function unlockWifi() {
+  const ssid = (LAST_STATE.rep || {}).target_ssid || (LAST_STATE.rep || {}).ssid || '';
+  joinFromHome({ ssid, encryption: (savedNets().find(n => n.ssid === ssid) || {}).encryption || 'psk2' });
+}
 
 function askPassword(net) {
   HOME_NET = net;
@@ -109,7 +122,7 @@ function askPassword(net) {
 
 async function joinFromHome(net) {
   // The expert fields of Settings; kept with the network, so that Try again uses them too
-  const extra = (id, old) => (ACTIVE_TAB === 'settings' && $(id).value.trim()) || old || '';
+  const extra = (id, old) => (ACTIVE_TAB === 'wifi' && $(id).value.trim()) || old || '';
   net = { ...net, channel: extra('rep-chan', net.channel), bssid: extra('rep-bssid', net.bssid), macaddr: extra('rep-mac', net.macaddr) };
   HOME_NET = net;
   const err = await joinWifi({
@@ -176,7 +189,7 @@ function homeNets() {
     return homeRow(n.ssid, saved ? 'Saved' : (open ? (isSavedNet(n.ssid) ? 'Open, not the network you saved' : 'Open') : 'Needs a password'), wifiBarsSvg(n.signal), i, radio(n));
   };
   // Settings also offers to forget a network
-  const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid, n.encryption === 'none')
+  const full = (n, i) => ACTIVE_TAB === 'wifi' && isSavedNet(n.ssid, n.encryption === 'none')
     ? `<div class="set-net">${row(n, i)}<button type="button" class="btn ghost" data-forget="${esc(n.ssid)}" aria-label="Forget ${esc(n.ssid)}">Forget</button></div>` : row(n, i);
   const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => full(n, from + k)).join('')}</div>` : '';
   const empty = near.length ? '' : `<p class="home-sub">${SCAN_IN_FLIGHT ? 'Looking for networks...' : (HOME_SCANNED ? 'No networks found.' : '')}</p>`;
@@ -191,31 +204,33 @@ function homeNets() {
 
 function homeRows(kind, exit) {
   const ov = LAST_STATE.ov, fm = LAST_STATE.fm || {}, n = (ov.clients || []).length;
-  const vpn = ['VPN', PoaHome.vpnText(LAST_STATE.ts, ov.wg_status, exit), '', () => switchTab('vpn')];
+  const vpn = ['VPN', PoaHome.vpnText(LAST_STATE.ts, ov.wg_status, exit), PoaHome.vpnTrouble(LAST_STATE.ts) === 'signin' ? '<span class="home-link">Sign in</span>' : '', () => switchTab('vpn')];
   const lines = (fm.profiles || []).length;
   const rows = [];
   if (kind.startsWith('line')) {
     // Only an address the router really has: after a conflict it has none
     if (/^\d/.test(ov.eth1_ip || '')) rows.push(['Router address on the line', '', `<span class="mono">${esc(ov.eth1_ip.split('/')[0])}</span>`]);
-    rows.push(['Internet', ov.internet_ok ? `Works through ${PoaHome.wifiUplink(LAST_STATE) ? `Wi-Fi '${PoaHome.wifiUplink(LAST_STATE)}'` : 'the uplink'}` : 'No connection. Choose a Wi-Fi', '', () => openSetting('set-wifi')]);
+    const ssid = PoaHome.wifiUplink(LAST_STATE);
+    rows.push(['Internet', ssid && (ov.wan_up || ov.internet_ok) ? `Through Wi-Fi '${ssid}', not tested on a line` : 'No Wi-Fi. Choose one', '', () => openSetting('set-wifi')]);
     rows.push(vpn);
   } else {
     if (kind === 'online') {
       const ssid = PoaHome.wifiUplink(LAST_STATE);
       const sig = Number((LAST_STATE.rep || {}).signal);
       const good = !sig ? '' : sig >= -68 ? ', good signal' : sig >= -78 ? ', fair signal' : ', weak signal';
-      rows.push(ssid ? ['Wi-Fi', ssid + good, '<span class="home-link">Change</span>', HOME_ACTS.pick[1]]
+      const lock = (LAST_STATE.rep || {}).locked_bssid ? ', one access point only' : '';
+      rows.push(ssid ? ['Wi-Fi', ssid + good + lock, '<span class="home-link">Change</span>', HOME_ACTS.pick[1]]
         : ['WAN cable', 'Internet comes through the cable', '<span class="home-link">Use Wi-Fi</span>', HOME_ACTS.pick[1]]);
       rows.push(vpn);
     }
-    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => showTool('tool-clients')]);
-    rows.push(['Going to a machine?', lines ? 'Connect to a saved line' : 'Set up a line', '', () => switchTab('krones')]);
+    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => openSetting('tool-clients')]);
+    rows.push(['Going to a machine?', lines ? 'Connect with an address or a saved line' : 'Set up a line', '', () => switchTab('krones')]);
   }
   homeDraw('home-rows', rows.map((r, i) => homeRow(r[0], r[1], r[2], r[3] ? i : undefined)).join(''), i => rows[i][3]());
 }
 
 // Laptops show this instead of the rows above; style.css decides which one is on screen
-const HOME_LINKS = { pick: () => HOME_ACTS.pick[1](), wifi: () => switchTab('wifi'), vpn: () => switchTab('vpn'), exit: () => openSetting('set-exit'), ap: () => openSetting('set-ap') };
+const HOME_LINKS = { pick: () => HOME_ACTS.pick[1](), wifi: () => openSetting('set-wifi'), vpn: () => switchTab('vpn'), exit: () => openSetting('set-exit'), ap: () => openSetting('set-ap') };
 function homeWide(kind, exit) {
   const online = kind === 'online', wide = online || kind.startsWith('line_');
   document.querySelector('#tab-overview .home').classList.toggle('wide', wide);
@@ -223,7 +238,7 @@ function homeWide(kind, exit) {
   $('home-more').classList.toggle('hidden', !online);
   if (!wide) return;
   const { ov, rep, ts } = LAST_STATE, fm = LAST_STATE.fm || {};
-  const cells = PoaHome.pathCells({ ov, rep, ts, ap: LAST_AP, mode: fm.mode, exit, tested: LINE_TESTED });
+  const cells = PoaHome.pathCells({ ov, rep, ts, ap: LAST_AP, mode: fm.mode, otIp: fm.ot_ip, exit, tested: LINE_TESTED });
   homeDraw('home-path', cells.map((c, i) => `<div class="path-cell"><span class="home-sub path-name ${c.color}"><span class="home-dot"></span>${esc(c.name)}</span>
     <strong>${esc(c.value)}</strong>${c.note ? `<span class="home-sub">${esc(c.note)}</span>` : ''}${c.act ? `<button type="button" class="path-link" data-i="${i}">${esc(c.act[0])}</button>` : ''}</div>`).join(''),
   i => HOME_LINKS[cells[i].act[1]]());
@@ -233,13 +248,19 @@ function homeWide(kind, exit) {
   setText('home-devs-title', `Devices on this router, ${devs.length}`);
   homeDraw('home-devs', devs.slice(0, 5).map(c => `<div class="home-row home-dev"><strong>${esc(c.host || c.ip)}</strong><span class="home-sub mono">${esc(c.ip)}</span>
     <span class="home-sub">${c.conn === 'wifi' ? 'Wi-Fi' + (Number(c.signal) ? `, ${esc(c.signal)} dBm` : '') : (c.state === 'active' ? 'Cable' : 'Cable, idle')}</span></div>`).join('') +
-    homeRow(devs.length > 5 ? 'Show all' : 'Details', '', '', 0), () => showTool('tool-clients'));
+    homeRow(devs.length > 5 ? 'Show all' : 'Details', '', '', 0), () => openSetting('tool-clients'));
   homeDraw('home-lines', lines.slice(0, 4).map((p, i) => `<div class="home-row"><span class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub mono">${esc(p.ot_ip || '')}</span></span>
     <button type="button" class="btn ghost" data-i="${i + 1}" aria-label="Connect to ${esc(p.name)}">Connect</button></div>`).join('') +
     homeRow(lines.length > 4 ? `All ${lines.length} lines` : (lines.length ? 'Edit or add a line' : 'Set up a line'), '', '', 0), i => {
     switchTab('krones');
     if (i) connectProfile(lines[i - 1]);
   });
+}
+
+// The exit node that is chosen, also while it does not work; '' while Tailscale is off
+function chosenExit() {
+  const state = ((LAST_STATE.ts || {}).data || {}).BackendState || '';
+  return state && state !== 'Stopped' ? (PoaSettings.exitNode(LAST_STATE.ts) || {}).name || '' : '';
 }
 
 function renderHome() {
@@ -249,12 +270,16 @@ function renderHome() {
   const fm = LAST_STATE.fm || {};
   // The router takes a moment to test the internet after joining
   if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
+  if (HOME_JOIN && HOME_JOIN.phase !== 'busy' && ov.internet_ok && PoaHome.wifiUplink(LAST_STATE) === HOME_JOIN.ssid) HOME_JOIN = null;
+  if (!ov.captive_portal) HOME_PORTAL_AT = 0;
   const exit = CURRENT_EXIT ? CURRENT_EXIT_NAME : '';
+  const exitSet = chosenExit();
   const mode = fm.mode || '';
   // A guided step that failed counts here too: Home must not look better than the Line page
   const onLine = LINE && LINE.kind === 'bad' ? { ...PoaLine.runState(LINE), kind: 'failed', acts: ['line'], main: true }
     : PoaLine.lineState({ ov, fm, profile: lineProfile(), tested: LINE_TESTED });
-  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, offline: offlineInfo(), mode, onLine, exit, join: HOME_JOIN, picking: HOME_PICK });
+  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, offline: offlineInfo(), mode, onLine, exit, exitSet, vpn: PoaHome.vpnTrouble(LAST_STATE.ts),
+    join: HOME_JOIN, picking: HOME_PICK, portalTried: HOME_PORTAL_AT && Date.now() - HOME_PORTAL_AT > 20000 });
 
   $('home-state').className = 'home-state ' + st.color;
   [['home-label', st.label], ['home-title', st.title], ['home-msg', st.msg]].forEach(([id, txt]) => {
@@ -272,7 +297,7 @@ function renderHome() {
   $('home-btn').classList.toggle('ghost', !st.main);
   $('home-acts').classList.toggle('hidden', !st.acts.length || ask);
   $('home-steps').classList.toggle('hidden', st.kind !== 'portal' || ask);
-  if (ACTIVE_TAB !== 'settings') {
+  if (ACTIVE_TAB !== 'wifi') {
     $('home-join').classList.toggle('hidden', !ask);
     $('home-nets').classList.toggle('hidden', !st.nets || ask);
     if (st.nets) homeNets();
@@ -286,6 +311,12 @@ function renderHome() {
   $('home-update').classList.toggle('hidden', !fresh || isOffline());
   $('home-update-txt').textContent = fresh ? `Version ${fresh} is available.` : '';
 
+  // Another place: the networks seen before are from the last one
+  if (st.kind !== HOME_KIND && ['none', 'missing'].includes(st.kind) && LAST_SCAN_AT && Date.now() - LAST_SCAN_AT > 120000) {
+    HOME_SCANNED = false;
+    LAST_SCAN_APS = [];
+  }
+  HOME_KIND = st.kind;
   // Look for networks once by itself; every scan briefly disturbs the router's own Wi-Fi
   if (!HOME_SCANNED && (st.kind === 'none' || st.kind === 'missing') && LAST_STATE.rep && ACTIVE_TAB === 'overview' && !ov.setup_pending && !ov.transition_in_progress) {
     HOME_SCANNED = true;

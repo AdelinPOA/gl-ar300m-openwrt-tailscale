@@ -10,7 +10,6 @@ let SID = sessionStorage.getItem('poa_sid') || '';
 let ACTIVE_TAB = 'overview';
 let SELECTED_MODE = 'travel';
 let ACTIVE_ROUTER_MODE = 'travel';
-let DEFAULT_EXIT_IP = '';
 let DEFAULT_EXIT_NAME = '';
 let CURRENT_EXIT = '';
 let CURRENT_EXIT_NAME = '';
@@ -300,7 +299,7 @@ function toggleTheme() {
   localStorage.setItem('poa_theme', next);
 }
 $('theme-toggle').onclick = toggleTheme;
-$('mob-theme-btn').onclick = toggleTheme;
+$('set-theme-btn').onclick = toggleTheme;
 
 // Password eye toggles
 function wireEye(btnId, inpId) {
@@ -368,7 +367,7 @@ function setLinkHealth(ok) {
 const offlineInfo = () => isOffline() ? { seen: LAST_SEEN, restarting: !!RESTART_AT } : null;
 function renderStale() {
   const off = offlineInfo(), el = $('stale-note');
-  el.classList.toggle('hidden', !off || !(LINE || ['settings', 'system'].includes(ACTIVE_TAB)));
+  el.classList.toggle('hidden', !off || !(LINE || ROW_PAGES.includes(ACTIVE_TAB)));
   if (!off) return;
   const st = PoaHome.offlineState(off);
   const txt = `${st.title}. ${st.msg}`;
@@ -380,16 +379,15 @@ wireEye('login-pass-eye', 'login-pass');
 // Navigation
 const TITLES = {
   overview: 'Home',
+  wifi: 'Wi-Fi',
+  vpn: 'VPN',
   krones: 'Line',
-  settings: 'Settings',
-  system: 'Tools'
+  system: 'Router'
 };
 
-// Old names of what is now one row of Settings; the network map and the labels at the top use them
-const SETTING_ROWS = { wifi: 'set-wifi', vpn: 'set-ts', turbo: 'set-turbo', report: 'set-backup' };
-
 // The address remembers the page, so reload and the browser's Back button work
-const PAGES = { overview: 'home', krones: 'line', settings: 'settings', system: 'tools' };
+const PAGES = { overview: 'home', wifi: 'wifi', vpn: 'vpn', krones: 'line', system: 'router' };
+const ROW_PAGES = ['wifi', 'vpn', 'system']; // the pages made of rows that open
 const pageFromAddress = () => Object.keys(PAGES).find(t => '#' + PAGES[t] === location.hash) || 'overview';
 window.addEventListener('popstate', () => {
   if (!SID) return;
@@ -398,7 +396,6 @@ window.addEventListener('popstate', () => {
 });
 
 window.switchTab = function(tab) {
-  if (SETTING_ROWS[tab]) return openSetting(SETTING_ROWS[tab]);
   if (tab !== ACTIVE_TAB) {
     HOME_ASK = HOME_PICK = false;
     window.scrollTo(0, 0);
@@ -406,17 +403,15 @@ window.switchTab = function(tab) {
   ACTIVE_TAB = tab;
   if (location.hash !== '#' + PAGES[tab]) history.pushState(null, '', '#' + PAGES[tab]);
   document.querySelectorAll('.nav-item').forEach(b => {
-    // Phones have no Tools button: there Tools is a part of Settings
-    const tools = tab === 'system' && !$('nav-tools').offsetWidth;
-    const here = b.dataset.tab === (tools ? 'settings' : tab);
+    const here = b.dataset.tab === tab;
     b.classList.toggle('active', here);
     if (here) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
   document.querySelector('.main').classList.toggle('at-home', tab === 'overview' || tab === 'krones');
-  document.querySelector('.main').classList.toggle('at-settings', tab === 'settings' || tab === 'system');
-  // One Wi-Fi picker, used by Home and by Settings
-  $(tab === 'settings' ? 'set-pick' : 'home-pick').appendChild($('wifi-pick'));
+  document.querySelector('.main').classList.toggle('at-settings', ROW_PAGES.includes(tab));
+  // One Wi-Fi picker, used by Home and by Wi-Fi
+  $(tab === 'wifi' ? 'set-pick' : 'home-pick').appendChild($('wifi-pick'));
   renderHome();
   $('page-title').textContent = TITLES[tab];
   document.title = TITLES[tab] + ' - POA-WRT';
@@ -432,31 +427,42 @@ window.switchTab = function(tab) {
 document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
 // Command Palette (Ctrl+K / Cmd+K) with full keyboard navigation
+// words: what people may type for it besides the name
 const CMD_ACTIONS = [
   { name: 'Home', hint: 'Page', run: () => switchTab('overview') },
-  { name: 'Line', hint: 'Page', run: () => switchTab('krones') },
-  { name: 'Settings', hint: 'Page', run: () => switchTab('settings') },
-  { name: 'Tools', hint: 'Page', run: () => switchTab('system') },
-  { name: 'Change the internet Wi-Fi', hint: 'Settings', run: () => { switchTab('wifi'); runWifiScan(); } },
-  { name: "Change the router's Wi-Fi name and password", hint: 'Settings', run: () => openSetting('set-ap') },
-  { name: 'Tailscale: on, off and sign-in', hint: 'Settings', run: () => switchTab('vpn') },
-  { name: 'Exit node: switch on or off', hint: 'Settings', run: () => toggleExit() },
-  { name: 'Check for updates', hint: 'Settings', run: () => { openSetting('set-update'); $('upd-check-btn').click(); } },
-  { name: 'Download a support report', hint: 'Settings', run: () => { openSetting('set-backup'); $('rpt-btn').click(); } },
-  { name: 'TURBO RF', hint: 'Expert', run: () => { switchTab('turbo'); $('wifi-turbo-btn').click(); } },
+  { name: 'Wi-Fi', hint: 'Page', words: 'internet network', run: () => switchTab('wifi') },
+  { name: 'VPN', hint: 'Page', words: 'tailscale wireguard homelab', run: () => switchTab('vpn') },
+  { name: 'Line', hint: 'Page', words: 'krones machine plc connect', run: () => switchTab('krones') },
+  { name: 'Router', hint: 'Page', words: 'settings tools', run: () => switchTab('system') },
+  { name: 'Connect to a machine with an address', hint: 'Line', words: 'quick ip 192.168.0.240 profinet technician krones', run: () => { switchTab('krones'); if (LINE) return; $('line-saved').open = true; $('lq-ip').focus(); } },
+  { name: 'Change the internet Wi-Fi', hint: 'Wi-Fi', words: 'hotel airplane plane network scan', run: () => { openSetting('set-wifi'); runWifiScan(); } },
+  { name: 'Open the sign-in page of this Wi-Fi', hint: 'Home', words: 'hotel captive portal login airplane plane', run: () => HOME_ACTS.portal[1]() },
+  { name: "Change the router's Wi-Fi name and password", hint: 'Wi-Fi', words: 'ssid key', run: () => openSetting('set-ap') },
+  { name: 'Tailscale: on, off and sign-in', hint: 'VPN', words: 'vpn homelab login', run: () => openSetting('set-ts') },
+  { name: () => CURRENT_EXIT ? `Exit node: stop using ${CURRENT_EXIT_NAME}` : 'Exit node: choose', hint: 'VPN', words: 'vpn homelab traffic direct', run: () => CURRENT_EXIT ? applyTailscaleWithExit('') : openSetting('set-exit') },
+  { name: 'Reach my home network (accept routes)', hint: 'VPN', words: 'subnet homelab nas printer tailscale options ssh', run: () => openSetting('set-tsopt') },
+  { name: 'My Tailscale devices', hint: 'VPN', words: 'peers online server tailnet', run: () => openSetting('set-peers') },
+  { name: 'Channel and power', hint: 'Wi-Fi', words: 'radio quiet scan', run: () => openSetting('set-radio') },
+  { name: 'WireGuard: status and setup', hint: 'VPN', words: 'vpn homelab wg', run: () => openSetting('set-wg') },
+  { name: 'Check for updates', hint: 'Router', words: 'version firmware', run: () => { openSetting('set-update'); $('upd-check-btn').click(); } },
+  { name: 'Download a support report', hint: 'Router', words: 'help problem', run: () => { openSetting('tool-report'); $('rpt-btn').click(); } },
+  { name: 'Download a backup', hint: 'Router', words: 'save settings', run: () => openSetting('set-backup') },
+  { name: 'TURBO RF', hint: 'Wi-Fi', words: 'power', run: () => { openSetting('set-turbo'); $('wifi-turbo-btn').click(); } },
   { name: 'What is on the WAN cable? (detect)', hint: 'Line', run: () => openExpert('smart-detect-btn') },
-  { name: 'Check the PLC and HMI of a machine', hint: 'Line', run: () => openExpert('fm-probe-btn') },
-  { name: 'Find a free address on the line', hint: 'Line', run: () => openExpert('fm-scan-btn') },
-  { name: 'Test a connection (ping, TCP, DNS)', hint: 'Tools', run: () => showTool('tool-test') },
-  { name: 'Connected devices', hint: 'Tools', run: () => showTool('tool-clients') },
-  { name: 'Router health', hint: 'Tools', run: () => showTool('tool-health') },
-  { name: 'Network map', hint: 'Tools', run: () => showTool('tool-map') },
-  { name: 'Services, addresses and routes', hint: 'Tools', run: () => showTool('tool-inspect') },
-  { name: 'System log', hint: 'Tools', run: () => showTool('tool-logs') },
+  { name: 'Check the PLC and HMI of a machine', hint: 'Line', run: () => openExpert('exp-probe') },
+  { name: 'Find a free address on the line', hint: 'Line', words: 'ip', run: () => openExpert('exp-scan') },
+  { name: 'Test a connection (ping, TCP, DNS)', hint: 'Router', run: () => openSetting('tool-test') },
+  { name: 'Connected devices', hint: 'Wi-Fi', words: 'clients', run: () => openSetting('tool-clients') },
+  { name: 'Router health', hint: 'Router', words: 'cpu memory', run: () => openSetting('tool-health') },
+  { name: 'Network map', hint: 'Router', run: () => openSetting('tool-map') },
+  { name: 'Services, addresses and routes', hint: 'Router', run: () => openSetting('tool-inspect') },
+  { name: 'System log', hint: 'Router', run: () => openSetting('tool-logs') },
   { name: 'Dark or light theme', hint: 'Page', run: toggleTheme },
   { name: 'Open classic LuCI', hint: 'New tab', run: () => window.open('/cgi-bin/luci/', '_blank') },
-  { name: 'Restart the router', hint: 'Settings', run: () => $('sys-reboot-btn').click() }
+  { name: 'Restart the router', hint: 'Router', words: 'reboot', run: () => $('sys-reboot-btn').click() },
+  { name: 'Sign out', hint: 'Page', words: 'logout', run: () => logout() }
 ];
+const cmdName = (a) => typeof a.name === 'function' ? a.name() : a.name;
 
 function openCmdk() {
   if (!SID || openDialogs()) return;
@@ -468,11 +474,12 @@ function openCmdk() {
 function closeCmdk() { closeDialog('cmdk-modal'); }
 function renderCmdk(q) {
   const f = q.toLowerCase();
-  CMDK_FILTERED = CMD_ACTIONS.filter(a => a.name.toLowerCase().includes(f) || a.hint.toLowerCase().includes(f));
+  CMDK_FILTERED = CMD_ACTIONS.filter(a => [cmdName(a), a.hint, a.words].join(' ').toLowerCase().includes(f));
   if (CMDK_IDX >= CMDK_FILTERED.length) CMDK_IDX = 0;
   $('cmdk-list').innerHTML = CMDK_FILTERED.map((a, i) =>
-    `<button class="cmdk-item${i === CMDK_IDX ? ' kb-active' : ''}" data-idx="${i}"><span>${esc(a.name)}</span><span>${esc(a.hint)}</span></button>`
+    `<button type="button" role="option" id="cmdk-${i}" aria-selected="${i === CMDK_IDX}" class="cmdk-item${i === CMDK_IDX ? ' kb-active' : ''}" data-idx="${i}"><span>${esc(cmdName(a))}</span><span>${esc(a.hint)}</span></button>`
   ).join('') || '<p class="home-sub cmdk-none">Nothing found. Try another word.</p>';
+  $('cmdk-input').setAttribute('aria-activedescendant', CMDK_FILTERED.length ? 'cmdk-' + CMDK_IDX : '');
   $('cmdk-list').querySelectorAll('.cmdk-item').forEach(btn => {
     btn.onclick = () => { closeCmdk(); CMDK_FILTERED[Number(btn.dataset.idx)].run(); };
   });
@@ -542,7 +549,7 @@ function logout(why) {
   document.title = 'Sign in - POA-WRT';
 }
 $('logout-btn').onclick = logout;
-$('mob-logout-btn').onclick = logout;
+$('set-logout-btn').onclick = logout;
 
 $('login-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -718,7 +725,7 @@ function renderOverviewMetrics(ov) {
     }
   }
 
-  const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? (ov.last_error || '') : '';
+  const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? PoaHome.lineProblem(ov, (LAST_STATE.fm || {}).ot_ip) : '';
   $('ot-alert').classList.toggle('hidden', !otErr);
   if ($('ot-alert-msg').textContent !== otErr) $('ot-alert-msg').textContent = otErr;
   const lg = ov.lan_guard || {};
@@ -888,8 +895,6 @@ function updateOtFormVisibility() {
   $('ot-none-hint').textContent = m === 'krones_l2'
     ? 'The router needs no address in this mode. Set a static address on your laptop.'
     : 'Travel needs no addresses.';
-  $('fm-probe-btn').classList.toggle('hidden', m !== 'krones_machine');
-  $('fm-scan-btn').classList.toggle('hidden', m === 'travel' || m === 'krones_l2');
   $('fm-save-box').classList.toggle('hidden', m === 'travel' || m === 'krones_l2');
   updateOtPreview();
   validateOtInputs();
@@ -992,7 +997,6 @@ function renderVpn(ts) {
     }
   });
   const chosenExit = preferredExit || firstOnlineExit || firstAnyExit;
-  DEFAULT_EXIT_IP = chosenExit ? chosenExit.ip : '';
   DEFAULT_EXIT_NAME = chosenExit ? chosenExit.name : '';
   renderPeersTable($('peer-filter').value);
 }
@@ -1008,7 +1012,7 @@ function renderPeersTable(q = '') {
     const path = p.Online ? (p.CurAddr ? 'Direct' : (p.Relay ? 'DERP (' + p.Relay + ')' : 'Idle')) : 'Offline';
     const isCurExit = ip === CURRENT_EXIT;
     const act = p.ExitNodeOption
-      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Stop using' : 'Use as exit node'}</button>`
+      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Stop using' : 'Use as exit'}</button>`
       : '<span class="muted">—</span>';
     return `<tr>
       <td><strong>${esc(p.HostName)}</strong></td>
@@ -1028,6 +1032,7 @@ $('peer-filter').oninput = (e) => renderPeersTable(e.target.value);
 $('peer-online-chip').onclick = () => {
   PEER_ONLINE_ONLY = !PEER_ONLINE_ONLY;
   $('peer-online-chip').classList.toggle('active', PEER_ONLINE_ONLY);
+  $('peer-online-chip').setAttribute('aria-pressed', String(PEER_ONLINE_ONLY));
   renderPeersTable($('peer-filter').value);
 };
 
@@ -1064,14 +1069,6 @@ $('sdns-save-btn').onclick = async () => {
     }
   });
 };
-function toggleExit() {
-  if (!CURRENT_EXIT && !DEFAULT_EXIT_IP) {
-    toast('No device in your tailnet offers itself as an exit node.', 'warn');
-    return;
-  }
-  applyTailscaleWithExit(CURRENT_EXIT ? '' : DEFAULT_EXIT_IP);
-}
-
 // Wi-Fi Repeater & Spectrum Scan
 function renderSpectrumPanel() {
   if (!window.PoaTopo || !LAST_SCAN_APS.length) return;
@@ -1101,6 +1098,7 @@ function renderSpectrumPanel() {
 }
 
 let SCAN_IN_FLIGHT = false;
+let LAST_SCAN_AT = 0;
 async function runWifiScan() {
   if (SCAN_IN_FLIGHT) return;
   SCAN_IN_FLIGHT = true;
@@ -1113,6 +1111,7 @@ async function runWifiScan() {
     const r = await ubusPollJob('luci.repeater', 'scan');
     const raw = (r.results || []).filter(x => x.ssid);
     LAST_SCAN_APS = raw;
+    LAST_SCAN_AT = Date.now();
     $('spec-ap-count').textContent = raw.length + ' access points';
 
     renderSpectrumPanel();
@@ -1405,13 +1404,24 @@ $('fm-apply-btn').onclick = async () => {
   });
 };
 
-$('fm-probe-btn').onclick = async () => {
+// The network both rows ask about: what was typed there, or else the last address on a line
+function rowAddress(id, err) {
+  const ip = $(id).value.trim() || (LAST_STATE.fm || {}).ot_ip || '192.168.0.240';
+  $(err).textContent = validIpv4(ip) ? '' : 'This address is not valid. Example: 192.168.0.240.';
+  return validIpv4(ip) ? ip : '';
+}
+$('probe-other').onclick = () => openSetting('tool-test');
+
+$('probe-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const ip = rowAddress('probe-ip', 'probe-err');
+  if (!ip) return;
   const out = $('fm-probe-out');
   out.classList.remove('hidden');
   out.innerHTML = '<p class="home-sub">Asking the PLC and the HMI...</p>';
   await withBusy($('fm-probe-btn'), 'Checking...', async () => {
     try {
-      const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
+      const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: ip });
       if (!r || r.error) {
         out.innerHTML = `<p class="home-sub">${esc((r && r.error) || 'The check did not run.')}</p>`;
         return;
@@ -1447,16 +1457,19 @@ $('fm-probe-btn').onclick = async () => {
   });
 };
 
-$('fm-scan-btn').onclick = async () => {
+$('scan-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const ip = rowAddress('scan-ip', 'scan-err');
+  if (!ip) return;
   const out = $('fm-scan-out');
   out.classList.remove('hidden');
   out.textContent = 'Asking which addresses are in use...';
   await withBusy($('fm-scan-btn'), 'Looking...', async () => {
     try {
-      const ip = $('fm-ip').value.trim() || '192.168.0.240';
       const sub = ip.split('.').slice(0, 3).join('.');
-      const profs = (LAST_STATE.fm && LAST_STATE.fm.profiles) || [];
-      const curProf = profs.find(p => p.id === SELECTED_PROFILE_ID && p.mode === 'krones_line' && p.tech_ips);
+      // On a whole line only the addresses of the technician may be used
+      const on = lineProfile();
+      const curProf = on && on.mode === 'krones_line' && on.tech_ips && on.ot_ip.startsWith(sub + '.') ? on : null;
       const scanProfId = curProf ? curProf.id : '';
       const scanIps = curProf ? curProf.tech_ips : '';
       const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: scanProfId, ips: scanIps });
@@ -1464,14 +1477,27 @@ $('fm-scan-btn').onclick = async () => {
         out.textContent = (r && r.error) || 'The check did not run.';
         return;
       }
-      renderOtScanResult(out, r, curProf ? `Technician addresses of ${curProf.name}` : `${r.prefix}.x`);
+      renderOtScanResult(out, r, curProf ? `Technician addresses of ${curProf.name}` : `${sub}.x`, curProf);
     } catch (e) {
       out.textContent = e.message;
     }
   });
 };
 
-function renderOtScanResult(outEl, r, label) {
+// A chosen address goes into 'Connect with an address'; nothing connects before the person presses Connect
+function pickFreeAddress(ip, p) {
+  const line = p && p.mode === 'krones_line';
+  $('lq-ip').value = ip;
+  $('lq-ip').dataset.touched = '1';
+  $('lq-mask').value = p ? p.ot_netmask || '' : '';
+  $('lq-gw').value = line ? p.ot_gateway || '' : '';
+  $('lq-routes').value = line ? p.ot_routes || '' : '';
+  $('line-saved').open = true;
+  $('line-quick').scrollIntoView({ block: 'center' });
+  toast(ip + ' is filled in. Press Connect to use it.', 'success', 4000);
+}
+
+function renderOtScanResult(outEl, r, label, p) {
   const pDev = r.probe_dev || 'eth1';
   const freeList = r.suggested_free || [];
   const results = Array.isArray(r.results) ? r.results : [];
@@ -1495,21 +1521,13 @@ function renderOtScanResult(outEl, r, label) {
   outEl.querySelectorAll('[data-free-ip]').forEach(btn => {
     btn.onclick = () => {
       const chosen = results[Number(btn.dataset.freeIp)].ip;
-      $('fm-ip').value = chosen;
-      updateOtPreview();
-      validateOtInputs();
-      renderBlueprintNow();
-      toast('Selected ' + chosen, 'success', 2200);
+      pickFreeAddress(chosen, p);
     };
   });
   outEl.querySelectorAll('[data-free-ip-fb]').forEach(btn => {
     btn.onclick = () => {
       const chosen = freeList[Number(btn.dataset.freeIpFb)];
-      $('fm-ip').value = chosen;
-      updateOtPreview();
-      validateOtInputs();
-      renderBlueprintNow();
-      toast('Selected ' + chosen, 'success', 2200);
+      pickFreeAddress(chosen, p);
     };
   });
 }
@@ -1754,7 +1772,7 @@ async function saveNdcProfile(autoConnect) {
       const sub = NDC_DIR_CATALOG.tech_ips[0].split('.').slice(0, 3).join('.');
       const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: NDC_DIR_PROFILE_ID, ips: ipsStr });
       if (!r || r.error) { outEl.textContent = (r && r.error) || 'Scan failed'; return; }
-      renderOtScanResult(outEl, r, 'Technician addresses');
+      renderOtScanResult(outEl, r, 'Technician addresses', ((LAST_STATE.fm || {}).profiles || []).find(x => x.id === NDC_DIR_PROFILE_ID));
     });
   };
 })();

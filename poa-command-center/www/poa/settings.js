@@ -60,7 +60,7 @@ function resetSettings() {
   Object.keys(SET_FORMS).forEach(undoForm);
   $('pass-form').reset();
   ['home-pass', 'home-ssid', 'rep-chan', 'rep-bssid', 'rep-mac'].forEach(id => { $(id).value = ''; });
-  document.querySelectorAll('#tab-settings .action-banner').forEach(el => el.classList.add('hidden'));
+  document.querySelectorAll('#tab-wifi .action-banner, #tab-vpn .action-banner, #tab-system .action-banner').forEach(el => el.classList.add('hidden'));
 }
 
 document.querySelectorAll('[data-undo]').forEach(b => { b.onclick = () => undoForm(b.dataset.undo); });
@@ -82,9 +82,9 @@ document.querySelectorAll('.set-row').forEach(row => {
   });
 });
 
+// Opens the page a row is on, and the row
 function openSetting(id) {
-  switchTab('settings');
-  if ($('set-expert').contains($(id))) $('set-expert').open = true;
+  switchTab($(id).closest('.tab-panel').id.slice(4));
   $(id).open = true;
   $(id).scrollIntoView({ block: 'start' });
 }
@@ -109,21 +109,23 @@ function renderSettings() {
 // --- Internet Wi-Fi -------------------------------------------------------
 function renderSetWifi(ov) {
   const rep = LAST_STATE.rep || {};
-  const st = PoaSettings.wifiState({ ov, rep: LAST_STATE.rep, mode: (LAST_STATE.fm || {}).mode || '', join: HOME_JOIN });
+  const st = PoaSettings.wifiState({ ov, rep: LAST_STATE.rep, mode: (LAST_STATE.fm || {}).mode || '', join: HOME_JOIN, exitSet: chosenExit(), vpn: PoaHome.vpnTrouble(LAST_STATE.ts) });
   setText('sv-wifi', st.value);
   setText('set-wifi-title', st.title);
   setText('set-wifi-msg', st.msg);
   const joining = st.kind === 'joining';
   $('set-wifi-acts').classList.toggle('hidden', !st.acts.length || HOME_ASK);
   homeDraw('set-wifi-acts', st.acts.map((a, i) => `<button type="button" class="btn primary" data-i="${i}">${esc(HOME_ACTS[a][0])}</button>`).join(''), i => HOME_ACTS[st.acts[i]][1]());
+  $('set-lock').classList.toggle('hidden', !rep.locked_bssid || st.acts.includes('unlock') || joining);
   $('rep-disc-btn').classList.toggle('hidden', !rep.enabled && !joining);
   $('set-hidden-btn').classList.toggle('hidden', HOME_ASK || joining);
-  if (ACTIVE_TAB !== 'settings') return;
+  if (ACTIVE_TAB !== 'wifi') return;
   $('home-join').classList.toggle('hidden', !HOME_ASK || joining);
   $('home-nets').classList.toggle('hidden', HOME_ASK || joining);
   homeNets();
 }
 
+$('set-unlock-btn').onclick = () => unlockWifi();
 $('set-hidden-btn').onclick = () => askPassword({ ssid: '', encryption: 'psk2', hidden: true });
 
 async function forgetNet(ssid) {
@@ -250,6 +252,7 @@ function renderSetVpn(ts) {
 
   const known = st.kind === 'on' && PoaSettings.tsKnown(ts);
   $('tsopt-form').disabled = !known;
+  setText('sv-tsopt', !known ? '' : (((ts || {}).prefs || {}).RouteAll ? 'On' : 'Off'));
   setText('set-tsopt-msg', known ? '' : 'Turn Tailscale on to change these. Your choices are kept while it is off.');
   if (known) {
     const a = PoaSettings.tsArgs(ts, {});
@@ -323,9 +326,11 @@ $('ts-power-btn').onclick = async () => {
 };
 $('ts-restart-btn').onclick = () => tsAction('restart', $('ts-restart-btn'), 'tsopt-msg', tsUp);
 
-// Coming back from the Tailscale sign-in page
+// Coming back from a sign-in page, or to a phone that slept
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && SID && ACTIVE_TAB === 'settings') refreshSecondary();
+  if (document.hidden || !SID) return;
+  refreshFast();
+  if (ROW_PAGES.includes(ACTIVE_TAB)) refreshSecondary();
 });
 
 // --- Router password ------------------------------------------------------

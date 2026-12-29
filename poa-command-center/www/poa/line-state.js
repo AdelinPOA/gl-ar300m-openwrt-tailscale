@@ -5,16 +5,17 @@
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./home-state.js'));
   else root.PoaLine = factory(root.PoaHome);
 }(typeof self !== 'undefined' ? self : this, function(Home) {
-  const STEPS = ['Choose the line', 'Unplug the cable', 'Set the router\'s address', 'Plug the line cable in', 'Check that the address is free', 'Test the gateway and a PLC'];
-  const STEP_TITLES = ['', 'Unplug the cable from the WAN port', 'Setting the router\'s address...', 'Plug the line cable into the WAN port', 'Checking the address...', 'Testing the line...'];
+  const STEPS = ['Choose the line', 'Set the router\'s address', 'Plug the line cable in', 'Check that the address is free', 'Test the gateway and a PLC'];
+  const STEP_TITLES = ['Move the cable', 'Setting the router\'s address...', 'Plug the line cable into the WAN port', 'Checking the address...', 'Testing the line...'];
   const words = (s) => String(s || '').split(/\s+/).filter(Boolean);
   const isGuided = (p) => p.mode === 'krones_line' || p.mode === 'krones_machine';
 
   // The saved line the router is on. It remembers lines, but not machines, and many machines use the
   // same address: then only the one chosen on this page counts, because a wrong name is worse than none.
+  // chosenId '-': the address was typed by hand, so it belongs to no saved machine.
   function activeProfile(fm, chosenId) {
     const profs = (fm && fm.profiles) || [];
-    if (!fm || !isGuided(fm)) return null;
+    if (!fm || !isGuided(fm) || (chosenId === '-' && fm.mode === 'krones_machine')) return null;
     if (fm.mode === 'krones_line') return profs.find(p => p.id === fm.active_profile) || null;
     const same = profs.filter(p => p.mode === fm.mode && (p.ot_ip === fm.ot_ip || words(p.tech_ips).includes(fm.ot_ip)));
     return same.find(p => p.id === chosenId) || (same.length === 1 ? same[0] : null);
@@ -31,11 +32,20 @@
     return { color: kind === 'warn' ? 'amber' : 'gray', label: run.name ? `Connecting to ${run.name}` : 'Connecting', title: STEP_TITLES[step], msg };
   }
 
-  // s: { ov, fm, profile, offline, tested: { ip, text } }; acts: disconnect, test
+  // The first other address that nobody answered on. ip was refused; scan: what ot_scan found
+  function otherAddress(ip, mask, gateway, scan) {
+    const num = (x) => x.split('.').reduce((a, b) => a * 256 + Number(b), 0);
+    const size = 2 ** 32 - num(mask || '255.255.255.0'), net = Math.floor(num(ip) / size);
+    const list = (scan && scan.results) || [];
+    const fits = (x) => x !== ip && x !== gateway && Math.floor(num(x) / size) === net && num(x) % size > 0 && num(x) % size < size - 1;
+    return { mac: (list.find(r => r.ip === ip) || {}).mac || '', free: (list.find(r => r.free && fits(r.ip)) || {}).ip || '' };
+  }
+
+  // s: { ov, fm, profile, offline, tested: { ip, text, silent } }; acts: disconnect, travel, test
   function lineState(s) {
     const ov = s.ov || {}, fm = s.fm || {}, p = s.profile;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
-      ({ kind, color, label, title, msg, acts, main, choose: kind === 'choose', devices: kind === 'tested' || kind === 'untested',
+      ({ kind, color, label, title, msg, acts, main, choose: kind === 'choose', devices: ['tested', 'silent', 'untested'].includes(kind),
         saved: !['choose', 'offline', 'loading'].includes(kind) });
     const name = p ? p.name : (fm.mode === 'krones_machine' ? 'a machine' : 'a line');
     const cable = Number(ov.eth1_link ?? 1) !== 0;
@@ -49,13 +59,17 @@
     if (fm.mode === 'travel') {
       if (!(fm.profiles || []).length) return st('choose', 'gray', 'Not on a line', 'Add your first line', 'Then connecting is one button. The page tells you when to plug the cable in.');
       return st('choose', 'gray', 'Not on a line', 'Which line are you at?', Number(ov.eth1_link) === 1
-        ? 'There is a cable in the WAN port. You will be asked to unplug it first.'
-        : 'Keep the line cable unplugged for now. The page tells you when to plug it in.');
+        ? 'There is a cable in the WAN port. If it is the line cable, just connect.'
+        : 'It is best to leave the line cable out for now. The page tells you when to plug it in.');
     }
-    if (ov.last_error) return st('error', 'red', 'Problem on the line', p ? `${p.name} has a problem` : 'The line has a problem', ov.last_error, ['disconnect']);
-    if (!cable) return st('unplugged', 'amber', 'On a line', `The cable to ${name} is out`, 'Plug the line cable into the WAN port again, or disconnect.', ['disconnect'], false);
+    const problem = Home.lineProblem(ov, fm.ot_ip);
+    if (problem) return st('error', 'red', 'Problem on the line', p ? `${p.name} has a problem` : 'The line has a problem', problem, ['disconnect']);
+    if (!cable) return st('unplugged', 'amber', 'On a line', `The cable to ${name} is out`, 'Plug the line cable into the WAN port again. If you have left, go back to Travel: only there the router notices hotel sign-in pages.', ['travel']);
     if (fm.mode === 'krones_l2') return st('l2', 'green', 'L2 PROFINET', 'Your laptop is directly on the line', 'Only the laptop you chose reaches it. It needs a static address.', ['disconnect'], false);
     if (!ip) return st('address', 'amber', 'On a line', 'Checking the address...', `The router takes ${fm.ot_ip || 'its address'} only if nobody else on the line uses it.`, ['disconnect'], false);
+    if (s.tested && s.tested.ip === ip && s.tested.silent) {
+      return st('silent', 'amber', 'Connected', `Connected, but ${s.tested.silent}`, s.tested.text, ['test', 'disconnect'], false);
+    }
     if (s.tested && s.tested.ip === ip) return st('tested', 'green', 'Connected', `You can work on ${name}`, s.tested.text, ['disconnect'], false);
     return st('untested', 'gray', 'Connected, not tested', `Connected to ${name}`, `The router is ${ip} here. The gateway and PLC are not tested yet.`, ['test', 'disconnect']);
   }
@@ -81,5 +95,5 @@
       (!q || [d.ip, d.eq, d.machine, d.desc, d.host, d.role].join(' ').toLowerCase().includes(q)));
   }
 
-  return { STEPS, isGuided, activeProfile, runState, lineState, lineDevices, filterDevices };
+  return { STEPS, isGuided, activeProfile, otherAddress, runState, lineState, lineDevices, filterDevices };
 }));

@@ -1,8 +1,10 @@
 'use strict';
 // Every situation the Home page can show. Run: node scripts/test-home-state.js
 const assert = require('assert');
-const { homeState, wifiUplink, vpnText, pathCells, joinType, groupNetworks } = require('../poa-command-center/www/poa/home-state.js');
+const { homeState, wifiUplink, vpnTrouble, vpnText, pathCells, joinType, groupNetworks } = require('../poa-command-center/www/poa/home-state.js');
 const { lineState } = require('../poa-command-center/www/poa/line-state.js');
+
+const homeJs = require('fs').readFileSync(require.resolve('../poa-command-center/www/poa/home.js'), 'utf8');
 
 const base = { guard_running: true, uptime_sec: 900, eth1_link: 1, uplink: {} };
 const wifi = { ...base, eth1_link: 0, default_dev: 'phy0-sta0', wan_up: true };
@@ -27,8 +29,18 @@ const cases = [
   ['L2 makes no firewall promise', { ...line, mode: 'krones_l2', ov: base }, 'line_l2', 'green', 'disconnect', 'Only the laptop you chose'],
   ['line error', { ...line, ov: { ...base, last_error: 'Address in use' } }, 'line_error', 'red', 'disconnect', 'Address in use'],
   ['line error wins over a missing cable', { ...line, ov: { ...base, eth1_link: 0, last_error: 'x' } }, 'line_error', 'red', 'disconnect', 'x'],
-  ['line cable out', { ...line, ov: { ...base, eth1_link: 0 } }, 'line_unplugged', 'amber', 'disconnect', 'is out'],
+  ['line cable out', { ...line, ov: { ...base, eth1_link: 0 } }, 'line_unplugged', 'amber', 'travel', 'is out'],
   ['a line wins over a hotel page', { ...line, ov: { ...on, captive_portal: true } }, 'line_untested', 'gray', 'test', 'Line 3'],
+  ['a silent PLC is no failure', { ...line, ov: on, tested: { ...tested, silent: 'the PLC does not answer' } }, 'line_silent', 'amber', 'test', 'Connected, but the PLC'],
+  ['still on the line after a refused switch', { ...line, ov: { ...on, last_error: 'CONFLICT: 10.0.0.9 is in use' }, fm: { ot_ip: '10.50.10.24' } }, 'line_untested', 'gray', 'test', 'Connected to Line 3'],
+  ['signed in with the wrong device', { ov: { ...wifi, captive_portal: true }, rep, portalTried: true }, 'portal', 'amber', 'portal', 'its own internet'],
+  ['hotel sign-in with an exit node', { ov: { ...wifi, captive_portal: true }, rep, exitSet: 'home-server' }, 'portal', 'amber', 'portal', 'go out directly'],
+  ['the exit node may hide a sign-in page', { ov: wifi, rep, exitSet: 'home-server' }, 'no_internet', 'amber', 'direct', 'home-server'],
+  ['the exit node does not work without a sign-in', { ov: { ...wifi, internet_ok: true }, rep, exitSet: 'home-server', vpn: 'signin' }, 'online', 'amber', 'signin', 'does not go through home-server'],
+  ['Tailscale never used', { ov: { ...wifi, internet_ok: true }, rep, vpn: 'signin' }, 'online', 'green', undefined, 'You are online'],
+  ['locked to an access point somewhere else', { ...rescue('out_of_range'), rep: { locked_bssid: '02:00:00:00:00:01' } }, 'missing', 'amber', 'unlock', 'one access point only'],
+  ['new network refused, old one is back', { ov: { ...wifi, internet_ok: true }, rep, join: { phase: 'refused', ssid: 'Cafe' } }, 'kept', 'amber', 'password', "online through 'Hotel'"],
+  ['the network works after all', { ov: { ...wifi, internet_ok: true }, rep, join: { phase: 'timeout', ssid: 'Hotel' } }, 'online', 'green', undefined, 'online'],
   ['hotel sign-in', { ov: { ...wifi, captive_portal: true }, rep }, 'portal', 'amber', 'portal', 'sign in'],
   ['online over Wi-Fi', { ov: { ...wifi, internet_ok: true }, rep }, 'online', 'green', undefined, "Wi-Fi 'Hotel'"],
   ['online before the Wi-Fi details arrive', { ov: { ...wifi, internet_ok: true, sta_ip: '172.16.0.2', sta_ssid: 'Hotel' } }, 'online', 'green', undefined, "Wi-Fi 'Hotel'"],
@@ -40,7 +52,7 @@ const cases = [
   ['router is connecting', { ov: { ...base, uplink: { phase: 'trying', ssid: 'Hotel' } } }, 'connecting', 'amber', undefined, "'Hotel'"],
   ['connection lost', { ov: { ...base, uplink: { phase: 'lost', ssid: '' } } }, 'connecting', 'amber', undefined, 'saved Wi-Fi'],
   ['Wi-Fi gives no address', { ov: { ...base, eth1_link: 0, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address' } } }, 'no_address', 'amber', 'pick', 'gives no address'],
-  ['locked access point gives no address', { ov: { ...base, eth1_link: 0, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address_locked' } } }, 'no_address_locked', 'amber', 'wifi', 'Only this access point'],
+  ['locked access point gives no address', { ov: { ...base, eth1_link: 0, uplink: { phase: 'ok', ssid: 'Hotel', reason: 'no_address_locked' } } }, 'no_address_locked', 'amber', 'unlock', 'Only this access point'],
   ['no internet behind the Wi-Fi', { ov: wifi, rep }, 'no_internet', 'amber', 'pick', 'the internet does not'],
   ['nothing connected', { ov: { ...base, eth1_link: 0 } }, 'none', 'gray', undefined, 'Choose a Wi-Fi'],
   ['choosing while online', { ov: { ...wifi, internet_ok: true }, rep, picking: true }, 'pick', 'gray', 'unpick', 'Choose a Wi-Fi'],
@@ -54,16 +66,20 @@ const cases = [
   ['new network joined, but no address', { ov: base, join: { phase: 'no_address', ssid: 'Cafe' } }, 'no_address', 'amber', 'pick', 'keeps trying']
 ];
 for (const [name, input, kind, color, act, text] of cases) {
-  const onLine = lineState({ ov: input.ov, fm: { mode: input.mode || 'travel' }, profile: input.line ? { name: input.line } : null, tested: input.tested });
+  const onLine = lineState({ ov: input.ov, fm: { mode: input.mode || 'travel', ...input.fm }, profile: input.line ? { name: input.line } : null, tested: input.tested });
   const r = homeState({ mode: 'travel', onLine, ...input });
   assert.strictEqual(r.kind, kind, name);
   assert.strictEqual(r.color, color, name);
   assert.strictEqual(r.acts[0], act, name);
+  // Every button that is offered must exist on the page
+  r.acts.forEach(a => assert(new RegExp(`^  ${a}: \\[`, 'm').test(homeJs), `${name}: no button for ${a}`));
   assert(`${r.title} ${r.msg}`.includes(text), `${name}: "${r.title} ${r.msg}" lacks "${text}"`);
   assert.strictEqual(r.nets, ['pick', 'missing', 'none'].includes(kind), name);
 }
 
 assert.strictEqual(wifiUplink({ ov: { default_dev: 'eth1' }, rep }), '');
+assert.strictEqual(vpnTrouble({ data: { BackendState: 'Running', Self: { Online: false } } }), 'silent');
+assert(vpnText({ data: { BackendState: 'Running', Self: { Online: false } } }, null, '').includes('no contact'));
 assert.strictEqual(vpnText({ data: { BackendState: 'Running' } }, null, ''), 'Tailscale is on, traffic goes out directly.');
 assert(vpnText({}, { connected: true }, '').includes('WireGuard is connected'));
 
@@ -86,6 +102,9 @@ assert.deepStrictEqual(seen(at({}, tested)['Gateway and PLC']), ['green', 'Answe
 for (const [why, o] of [['cable out', { eth1_link: 0 }], ['conflict', { last_error: 'x' }], ['no address', { eth1_ip: '' }], ['other address', { eth1_ip: '10.50.10.25/24' }]]) {
   assert.strictEqual(at(o, tested)['Gateway and PLC'].color, 'gray', `an old test does not count: ${why}`);
 }
+assert.deepStrictEqual(seen(at({}, { ...tested, silent: 'the PLC does not answer' })['Gateway and PLC']).slice(0, 2), ['amber', 'No full answer']);
+assert.deepStrictEqual(seen(cells({ mode: 'krones_line', ov: { ...on, wan_up: true }, rep }).Internet).slice(0, 2), ['green', 'Hotel'], 'the router does not test the internet on a line');
+assert.strictEqual(at({}, null).Internet.color, 'amber', 'no Wi-Fi on a line');
 assert.notStrictEqual(at({ eth1_link: 0 }, null)['Router address on the line'].color, 'green');
 assert(!('Gateway and PLC' in cells({ mode: 'krones_l2', ov: base })), 'the router cannot test a line in L2');
 const tail = (o) => seen(cells({ ov: wifi, ts: { data: o } }).Tailscale);

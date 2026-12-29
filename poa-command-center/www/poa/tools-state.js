@@ -41,7 +41,8 @@
       return { name, id: s.name, pid: s.running ? s.pid : '', bad: needed && !s.running, text: s.running ? 'Running' : (needed ? 'Not running' : 'Off') };
     });
     const bad = rows.filter(r => r.bad);
-    return { value: bad.length ? `${bad[0].name}: not running` : 'All running', bad: bad.length > 0, rows };
+    const off = rows.filter(r => !r.bad && !r.pid).length;
+    return { value: bad.length ? `${bad[0].name}: not running` : (off ? `Good, ${off} off` : 'All running'), bad: bad.length > 0, rows };
   }
 
   function testError(mode, host, port) {
