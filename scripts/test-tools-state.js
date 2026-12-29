@@ -18,7 +18,7 @@ is(T.health({}, null).value, '...', 'nothing read yet');
 is(T.health({ uptime_sec: 900, guard_running: true }, null).value, 'Good', 'sizes missing from the status are not a full disk');
 
 const run = (name, running) => ({ name, running, pid: running ? 12 : '—' });
-is(T.services([run('dnsmasq', true), run('tailscaled', false)]).value, 'All running', 'Tailscale may be off');
+is(T.services([run('dnsmasq', true), run('tailscaled', false)]).value, 'Good, 1 off', 'Tailscale may be off');
 is(T.services([run('dnsmasq', true), run('tailscaled', false)]).rows[1].text, 'Off', 'and says so');
 is(T.services([run('ar300m-guard', false)]).bad, true, 'the control service may not');
 is(T.services([]).value, '...', 'not read yet');

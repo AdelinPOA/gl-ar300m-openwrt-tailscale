@@ -10,13 +10,16 @@
   // The internet Wi-Fi. Home shows the line while on one; here the Wi-Fi can be changed there too.
   // s: { ov, rep, mode, join }
   function wifiState(s) {
-    const st = Home.homeState({ ...s, mode: s.mode ? 'travel' : '', picking: false });
-    const wifi = Home.wifiUplink(s);
-    st.acts = st.acts.filter(a => ['restart', 'portal', 'password', 'retry'].includes(a));
+    const wifi = Home.wifiUplink(s), line = !!s.mode && s.mode !== 'travel';
+    // On a line the router does not test the internet: joined is all it knows
+    const ov = line ? { ...s.ov, internet_ok: !!wifi && !!(s.ov.wan_up || s.ov.internet_ok) } : s.ov;
+    const st = Home.homeState({ ...s, ov, mode: s.mode ? 'travel' : '', picking: false });
+    if (line && st.kind === 'online') Object.assign(st, { title: `Connected to '${wifi}'`, msg: 'The router does not test the internet while it is on a line.' });
+    st.acts = st.acts.filter(a => ['restart', 'portal', 'password', 'retry', 'keep', 'unlock', 'direct'].includes(a));
     st.value = { loading: '...', stopped: 'Problem', online: wifi || 'Internet by cable', portal: 'Sign-in needed',
-      joining: 'Connecting', checking: 'Connecting', connecting: 'Connecting', no_internet: 'No internet', missing: 'Out of reach',
+      joining: 'Connecting', checking: 'Connecting', connecting: 'Connecting', no_internet: 'No internet', kept: wifi, missing: 'Out of reach',
       no_address: 'No address', no_address_locked: 'No address' }[st.kind] || 'Not connected';
-    if (s.mode && s.mode !== 'travel' && !wifi && ['none', 'no_internet'].includes(st.kind)) {
+    if (line && !wifi && ['none', 'no_internet'].includes(st.kind)) {
       Object.assign(st, { kind: 'none', value: 'Not connected', title: 'No internet on the line',
         msg: 'Choose a Wi-Fi below. The line cable stays where it is.' });
     }
@@ -58,6 +61,7 @@
     const st = (kind, value, msg, act) => ({ kind, value, msg, act });
     if (!ts || ts.running === undefined) return st('loading', '...', 'Checking Tailscale...', '');
     const d = ts.data || {}, state = d.BackendState || '';
+    if (Home.vpnTrouble(ts) === 'silent') return st('on', 'No contact', 'Tailscale is on, but has no contact. This network may block it.', 'down');
     if (state === 'Running') return st('on', 'On', `This router is ${firstIp(d.Self) || 'connected'} in your tailnet.`, 'down');
     if (state === 'NeedsLogin') {
       return d.AuthURL ? st('signin', 'Sign-in needed', 'Open the page below and sign in. This page notices when you are done.', 'down')

@@ -10,7 +10,6 @@ let SID = sessionStorage.getItem('poa_sid') || '';
 let ACTIVE_TAB = 'overview';
 let SELECTED_MODE = 'travel';
 let ACTIVE_ROUTER_MODE = 'travel';
-let DEFAULT_EXIT_IP = '';
 let DEFAULT_EXIT_NAME = '';
 let CURRENT_EXIT = '';
 let CURRENT_EXIT_NAME = '';
@@ -300,7 +299,7 @@ function toggleTheme() {
   localStorage.setItem('poa_theme', next);
 }
 $('theme-toggle').onclick = toggleTheme;
-$('mob-theme-btn').onclick = toggleTheme;
+$('set-theme-btn').onclick = toggleTheme;
 
 // Password eye toggles
 function wireEye(btnId, inpId) {
@@ -386,7 +385,7 @@ const TITLES = {
 };
 
 // Old names of what is now one row of Settings; the network map and the labels at the top use them
-const SETTING_ROWS = { wifi: 'set-wifi', vpn: 'set-ts', turbo: 'set-turbo', report: 'set-backup' };
+const SETTING_ROWS = { wifi: 'set-wifi', vpn: 'set-ts', turbo: 'set-turbo' };
 
 // The address remembers the page, so reload and the browser's Back button work
 const PAGES = { overview: 'home', krones: 'line', settings: 'settings', system: 'tools' };
@@ -406,9 +405,7 @@ window.switchTab = function(tab) {
   ACTIVE_TAB = tab;
   if (location.hash !== '#' + PAGES[tab]) history.pushState(null, '', '#' + PAGES[tab]);
   document.querySelectorAll('.nav-item').forEach(b => {
-    // Phones have no Tools button: there Tools is a part of Settings
-    const tools = tab === 'system' && !$('nav-tools').offsetWidth;
-    const here = b.dataset.tab === (tools ? 'settings' : tab);
+    const here = b.dataset.tab === tab;
     b.classList.toggle('active', here);
     if (here) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
@@ -432,31 +429,38 @@ window.switchTab = function(tab) {
 document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
 // Command Palette (Ctrl+K / Cmd+K) with full keyboard navigation
+// words: what people may type for it besides the name
 const CMD_ACTIONS = [
   { name: 'Home', hint: 'Page', run: () => switchTab('overview') },
-  { name: 'Line', hint: 'Page', run: () => switchTab('krones') },
+  { name: 'Line', hint: 'Page', words: 'krones machine plc connect', run: () => switchTab('krones') },
   { name: 'Settings', hint: 'Page', run: () => switchTab('settings') },
   { name: 'Tools', hint: 'Page', run: () => switchTab('system') },
-  { name: 'Change the internet Wi-Fi', hint: 'Settings', run: () => { switchTab('wifi'); runWifiScan(); } },
-  { name: "Change the router's Wi-Fi name and password", hint: 'Settings', run: () => openSetting('set-ap') },
-  { name: 'Tailscale: on, off and sign-in', hint: 'Settings', run: () => switchTab('vpn') },
-  { name: 'Exit node: switch on or off', hint: 'Settings', run: () => toggleExit() },
-  { name: 'Check for updates', hint: 'Settings', run: () => { openSetting('set-update'); $('upd-check-btn').click(); } },
-  { name: 'Download a support report', hint: 'Settings', run: () => { openSetting('set-backup'); $('rpt-btn').click(); } },
-  { name: 'TURBO RF', hint: 'Expert', run: () => { switchTab('turbo'); $('wifi-turbo-btn').click(); } },
+  { name: 'Connect to a machine with an address', hint: 'Line', words: 'quick ip 192.168.0.240 profinet technician krones', run: () => { switchTab('krones'); if (LINE) return; $('line-saved').open = true; $('lq-ip').focus(); } },
+  { name: 'Change the internet Wi-Fi', hint: 'Settings', words: 'hotel airplane plane network scan', run: () => { switchTab('wifi'); runWifiScan(); } },
+  { name: 'Open the sign-in page of this Wi-Fi', hint: 'Home', words: 'hotel captive portal login airplane plane', run: () => HOME_ACTS.portal[1]() },
+  { name: "Change the router's Wi-Fi name and password", hint: 'Settings', words: 'ssid key', run: () => openSetting('set-ap') },
+  { name: 'Tailscale: on, off and sign-in', hint: 'Settings', words: 'vpn homelab login', run: () => switchTab('vpn') },
+  { name: () => CURRENT_EXIT ? `Exit node: stop using ${CURRENT_EXIT_NAME}` : 'Exit node: choose', hint: 'Settings', words: 'vpn homelab traffic direct', run: () => CURRENT_EXIT ? applyTailscaleWithExit('') : openSetting('set-exit') },
+  { name: 'WireGuard: status and setup', hint: 'Settings', words: 'vpn homelab wg', run: () => openSetting('set-wg') },
+  { name: 'Check for updates', hint: 'Settings', words: 'version firmware', run: () => { openSetting('set-update'); $('upd-check-btn').click(); } },
+  { name: 'Download a support report', hint: 'Tools', words: 'help problem', run: () => { showTool('tool-report'); $('rpt-btn').click(); } },
+  { name: 'Download a backup', hint: 'Settings', words: 'save settings', run: () => openSetting('set-backup') },
+  { name: 'TURBO RF', hint: 'Expert', words: 'power', run: () => { switchTab('turbo'); $('wifi-turbo-btn').click(); } },
   { name: 'What is on the WAN cable? (detect)', hint: 'Line', run: () => openExpert('smart-detect-btn') },
   { name: 'Check the PLC and HMI of a machine', hint: 'Line', run: () => openExpert('fm-probe-btn') },
-  { name: 'Find a free address on the line', hint: 'Line', run: () => openExpert('fm-scan-btn') },
+  { name: 'Find a free address on the line', hint: 'Line', words: 'ip', run: () => openExpert('fm-scan-btn') },
   { name: 'Test a connection (ping, TCP, DNS)', hint: 'Tools', run: () => showTool('tool-test') },
-  { name: 'Connected devices', hint: 'Tools', run: () => showTool('tool-clients') },
-  { name: 'Router health', hint: 'Tools', run: () => showTool('tool-health') },
+  { name: 'Connected devices', hint: 'Tools', words: 'clients', run: () => showTool('tool-clients') },
+  { name: 'Router health', hint: 'Tools', words: 'cpu memory', run: () => showTool('tool-health') },
   { name: 'Network map', hint: 'Tools', run: () => showTool('tool-map') },
   { name: 'Services, addresses and routes', hint: 'Tools', run: () => showTool('tool-inspect') },
   { name: 'System log', hint: 'Tools', run: () => showTool('tool-logs') },
   { name: 'Dark or light theme', hint: 'Page', run: toggleTheme },
   { name: 'Open classic LuCI', hint: 'New tab', run: () => window.open('/cgi-bin/luci/', '_blank') },
-  { name: 'Restart the router', hint: 'Settings', run: () => $('sys-reboot-btn').click() }
+  { name: 'Restart the router', hint: 'Settings', words: 'reboot', run: () => $('sys-reboot-btn').click() },
+  { name: 'Sign out', hint: 'Page', words: 'logout', run: () => logout() }
 ];
+const cmdName = (a) => typeof a.name === 'function' ? a.name() : a.name;
 
 function openCmdk() {
   if (!SID || openDialogs()) return;
@@ -468,11 +472,12 @@ function openCmdk() {
 function closeCmdk() { closeDialog('cmdk-modal'); }
 function renderCmdk(q) {
   const f = q.toLowerCase();
-  CMDK_FILTERED = CMD_ACTIONS.filter(a => a.name.toLowerCase().includes(f) || a.hint.toLowerCase().includes(f));
+  CMDK_FILTERED = CMD_ACTIONS.filter(a => [cmdName(a), a.hint, a.words].join(' ').toLowerCase().includes(f));
   if (CMDK_IDX >= CMDK_FILTERED.length) CMDK_IDX = 0;
   $('cmdk-list').innerHTML = CMDK_FILTERED.map((a, i) =>
-    `<button class="cmdk-item${i === CMDK_IDX ? ' kb-active' : ''}" data-idx="${i}"><span>${esc(a.name)}</span><span>${esc(a.hint)}</span></button>`
+    `<button type="button" role="option" id="cmdk-${i}" aria-selected="${i === CMDK_IDX}" class="cmdk-item${i === CMDK_IDX ? ' kb-active' : ''}" data-idx="${i}"><span>${esc(cmdName(a))}</span><span>${esc(a.hint)}</span></button>`
   ).join('') || '<p class="home-sub cmdk-none">Nothing found. Try another word.</p>';
+  $('cmdk-input').setAttribute('aria-activedescendant', CMDK_FILTERED.length ? 'cmdk-' + CMDK_IDX : '');
   $('cmdk-list').querySelectorAll('.cmdk-item').forEach(btn => {
     btn.onclick = () => { closeCmdk(); CMDK_FILTERED[Number(btn.dataset.idx)].run(); };
   });
@@ -542,7 +547,7 @@ function logout(why) {
   document.title = 'Sign in - POA-WRT';
 }
 $('logout-btn').onclick = logout;
-$('mob-logout-btn').onclick = logout;
+$('set-logout-btn').onclick = logout;
 
 $('login-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -718,7 +723,7 @@ function renderOverviewMetrics(ov) {
     }
   }
 
-  const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? (ov.last_error || '') : '';
+  const otErr = ACTIVE_ROUTER_MODE !== 'travel' ? PoaHome.lineProblem(ov, (LAST_STATE.fm || {}).ot_ip) : '';
   $('ot-alert').classList.toggle('hidden', !otErr);
   if ($('ot-alert-msg').textContent !== otErr) $('ot-alert-msg').textContent = otErr;
   const lg = ov.lan_guard || {};
@@ -992,7 +997,6 @@ function renderVpn(ts) {
     }
   });
   const chosenExit = preferredExit || firstOnlineExit || firstAnyExit;
-  DEFAULT_EXIT_IP = chosenExit ? chosenExit.ip : '';
   DEFAULT_EXIT_NAME = chosenExit ? chosenExit.name : '';
   renderPeersTable($('peer-filter').value);
 }
@@ -1008,7 +1012,7 @@ function renderPeersTable(q = '') {
     const path = p.Online ? (p.CurAddr ? 'Direct' : (p.Relay ? 'DERP (' + p.Relay + ')' : 'Idle')) : 'Offline';
     const isCurExit = ip === CURRENT_EXIT;
     const act = p.ExitNodeOption
-      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Stop using' : 'Use as exit node'}</button>`
+      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Stop using' : 'Use as exit'}</button>`
       : '<span class="muted">—</span>';
     return `<tr>
       <td><strong>${esc(p.HostName)}</strong></td>
@@ -1028,6 +1032,7 @@ $('peer-filter').oninput = (e) => renderPeersTable(e.target.value);
 $('peer-online-chip').onclick = () => {
   PEER_ONLINE_ONLY = !PEER_ONLINE_ONLY;
   $('peer-online-chip').classList.toggle('active', PEER_ONLINE_ONLY);
+  $('peer-online-chip').setAttribute('aria-pressed', String(PEER_ONLINE_ONLY));
   renderPeersTable($('peer-filter').value);
 };
 
@@ -1064,14 +1069,6 @@ $('sdns-save-btn').onclick = async () => {
     }
   });
 };
-function toggleExit() {
-  if (!CURRENT_EXIT && !DEFAULT_EXIT_IP) {
-    toast('No device in your tailnet offers itself as an exit node.', 'warn');
-    return;
-  }
-  applyTailscaleWithExit(CURRENT_EXIT ? '' : DEFAULT_EXIT_IP);
-}
-
 // Wi-Fi Repeater & Spectrum Scan
 function renderSpectrumPanel() {
   if (!window.PoaTopo || !LAST_SCAN_APS.length) return;
@@ -1101,6 +1098,7 @@ function renderSpectrumPanel() {
 }
 
 let SCAN_IN_FLIGHT = false;
+let LAST_SCAN_AT = 0;
 async function runWifiScan() {
   if (SCAN_IN_FLIGHT) return;
   SCAN_IN_FLIGHT = true;
@@ -1113,6 +1111,7 @@ async function runWifiScan() {
     const r = await ubusPollJob('luci.repeater', 'scan');
     const raw = (r.results || []).filter(x => x.ssid);
     LAST_SCAN_APS = raw;
+    LAST_SCAN_AT = Date.now();
     $('spec-ap-count').textContent = raw.length + ' access points';
 
     renderSpectrumPanel();

@@ -57,7 +57,7 @@ Custom, source-compiled **OpenWrt 25.12.7** firmware engineered for the **GL.iNe
 - **Smart mode** only suggests by default (`poaui.smart.policy`). DHCP inside a saved line never switches modes. In the line modes a DHCP request goes out on the WAN port only when you press *Detect Connected Network*.
 - **Physical Slide Switch (2 s debounced):** `LEFT (BTN_1)` = Travel Mode · `RIGHT (BTN_0)` = last Line or Machine mode, never L2 (sets manual override flag).
 - **Guards against mistakes:**
-  - **Connect** on the Line page walks through cable out, set address, cable in, address check and gateway/PLC test, and ends with "You can work" or "Unplug the cable" plus the reason. **Disconnect** goes back to Travel in the right order.
+  - **Connect** on the Line page takes a saved line or just a typed address. It sets the address, asks for the cable if it is not in, waits for the address check and tests the gateway and PLC. A PLC that stays silent is reported, not treated as a failed connection. **Disconnect** goes back to Travel in the right order.
   - The duplicate-IP check cannot be turned off.
   - L2 needs the cable in WAN and one chosen laptop (by MAC); all other clients are blocked from the line. It returns to Travel 30 s after the cable is unplugged.
   - LAN port: no DHCP/RA for about 8 s after a cable is plugged in. The port is isolated if more than 2 devices show up in that time, or whenever PROFINET device traffic is seen. Unplugging resets it. A line that stays silent during those seconds is not detected.

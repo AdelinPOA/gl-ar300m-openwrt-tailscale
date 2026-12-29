@@ -83,15 +83,6 @@
         <button id="mob-cmdk-btn" class="icon-btn" title="Quick actions (Ctrl+K)" aria-label="Quick actions">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         </button>
-        <button id="mob-theme-btn" class="icon-btn" title="Dark or light theme" aria-label="Dark or light theme">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
-        </button>
-        <a href="/cgi-bin/luci/" target="_blank" class="icon-btn" title="Classic LuCI" aria-label="Classic LuCI">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-        </a>
-        <button id="mob-logout-btn" class="icon-btn" title="Sign out" aria-label="Sign out">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-        </button>
       </div>
     </header>
 
@@ -128,7 +119,7 @@
           <span>Settings</span>
           <span id="nav-turbo-dot" class="nav-turbo-pill hidden">⚡</span>
         </button>
-        <button id="nav-tools" class="nav-item" data-tab="system">
+        <button class="nav-item" data-tab="system">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
           <span>Tools</span>
         </button>
@@ -194,8 +185,8 @@
               <button id="home-btn2" class="btn ghost hidden"></button>
             </div>
             <ol id="home-steps" class="home-steps hidden">
-              <li>Open its sign-in page.</li>
-              <li>Sign in there, for example with your room number.</li>
+              <li>Use a device that is online only through this router. On a phone, turn mobile data off. On a laptop, disconnect its own Wi-Fi.</li>
+              <li>Open the sign-in page and sign in, for example with your room number.</li>
               <li>Come back here. All your devices are then online.</li>
             </ol>
             <div id="home-pick"><div id="wifi-pick">
@@ -222,6 +213,7 @@
             <div id="home-nets" class="hidden">
               <div id="home-nets-list"></div>
               <button id="home-scan-btn" class="btn ghost full">Look again</button>
+                <p class="home-sub home-band">Network missing? This router sees only 2.4 GHz Wi-Fi. Your phone may also see 5 GHz networks.</p>
             </div>
             </div></div>
           </div>
@@ -265,6 +257,19 @@
 
         <div id="line-choose" class="home line-page hidden">
           <div class="home-main">
+            <form id="line-quick" class="home-list line-quick" novalidate>
+              <label for="lq-ip"><strong>Connect with an address</strong></label>
+              <div class="line-quick-row"><input id="lq-ip" type="text" class="mono" inputmode="decimal" placeholder="192.168.0.240" autocomplete="off" aria-describedby="lq-help"><button type="submit" class="btn primary">Connect</button></div>
+              <p id="lq-err" class="err-msg" role="alert"></p>
+              <p id="lq-help" class="home-sub">Your own address on the machine. The router first checks that nobody else uses it.</p>
+              <details><summary>Netmask, gateway of a whole line</summary>
+                <div class="form-grid cols-2">
+                  <div class="field"><label for="lq-mask">Netmask</label><input id="lq-mask" type="text" class="mono" inputmode="decimal" placeholder="255.255.255.0"></div>
+                  <div class="field"><label for="lq-gw">Gateway of the line</label><input id="lq-gw" type="text" class="mono" inputmode="decimal" placeholder="Only for a whole line"></div>
+                  <div class="field"><label for="lq-routes">Other networks of the line</label><input id="lq-routes" type="text" class="mono" placeholder="10.50.0.0/16"></div>
+                </div>
+              </details>
+            </form>
             <div id="line-list" class="line-list"></div>
           </div>
           <div class="home-side">
@@ -343,16 +348,17 @@
               <label for="ndc-dir-search" class="sr-only">Find a device</label>
               <input id="ndc-dir-search" type="text" placeholder="Find a name, type or address">
               <div class="chip-row" id="ndc-role-chips">
-                <button type="button" class="chip active" data-nrole="all">All</button>
-                <button type="button" class="chip" data-nrole="plc">PLC</button>
-                <button type="button" class="chip" data-nrole="hmi">HMI</button>
-                <button type="button" class="chip" data-nrole="net">Switch / Router</button>
-                <button type="button" class="chip" data-nrole="ipc">IPC</button>
-                <button type="button" class="chip" data-nrole="drive">Drive</button>
-                <button type="button" class="chip" data-nrole="oem">OEM / Energy</button>
+                <button type="button" class="chip active" data-nrole="all" aria-pressed="true">All</button>
+                <button type="button" class="chip" data-nrole="plc" aria-pressed="false">PLC</button>
+                <button type="button" class="chip" data-nrole="hmi" aria-pressed="false">HMI</button>
+                <button type="button" class="chip" data-nrole="net" aria-pressed="false">Switch / Router</button>
+                <button type="button" class="chip" data-nrole="ipc" aria-pressed="false">IPC</button>
+                <button type="button" class="chip" data-nrole="drive" aria-pressed="false">Drive</button>
+                <button type="button" class="chip" data-nrole="oem" aria-pressed="false">OEM / Energy</button>
               </div>
             </div>
             <div id="ndc-dir-list" class="home-list"></div>
+            <button type="button" id="line-keep" class="btn ghost hidden">Save this connection for next time</button>
             <button type="button" id="ndc-dir-all" class="btn ghost hidden">Show all</button>
             <details id="ndc-dir-file" class="adv-box">
               <summary>About this line file</summary>
@@ -363,8 +369,10 @@
           </div>
         </div>
 
-        <!-- Laptops only: the saved lines while on a line; line.js moves line-choose in here -->
-        <details id="line-saved" class="line-expert hidden"><summary>Saved lines and adding a line</summary></details>
+        <!-- While on a line: line.js moves line-choose in here -->
+        <details id="line-saved" class="line-expert hidden"><summary>Connect to another machine, or add a line</summary></details>
+
+        <p id="line-switch" class="line-l2 home-sub hidden">Without a phone: slide the switch on the side of the router to the right to connect with the address used last (<span id="line-switch-ip" class="mono"></span>). Before you slide it back to the left, for Travel, unplug the line cable.</p>
 
         <p id="line-l2" class="line-l2 home-sub">Does TIA Portal need to find devices by name? That takes L2 PROFINET, which puts one laptop straight onto the line.<br><button type="button" id="line-l2-link" class="link-btn">Open L2 PROFINET</button></p>
 
@@ -441,6 +449,7 @@
             <div class="set-body">
               <div role="status" aria-live="polite"><strong id="set-wifi-title"></strong><p id="set-wifi-msg" class="home-sub"></p></div>
               <div id="set-wifi-acts" class="home-acts hidden"></div>
+              <div id="set-lock" class="alert warn hidden"><span>The router uses only one access point of this Wi-Fi. Remove the lock before you go somewhere else.</span> <button id="set-unlock-btn" type="button" class="btn ghost">Remove the lock</button></div>
               <div id="set-pick"></div>
               <div id="set-wifi-more">
                 <div class="home-acts">
@@ -503,14 +512,28 @@
             </div>
           </details>
           <details class="set-row" id="set-exit">
-            <summary class="home-row"><strong>Send traffic through</strong><span id="sv-exit" class="set-val">...</span></summary>
+            <summary class="home-row"><strong>Exit node</strong><span id="sv-exit" class="set-val">...</span></summary>
             <div class="set-body">
               <p id="set-exit-msg" class="home-sub"></p>
               <fieldset id="exit-form" class="form-grid" disabled>
-                <div class="field"><label for="ts-exit-sel">Way to the internet</label><select id="ts-exit-sel"><option value="">Direct</option></select></div>
+                <div class="field"><label for="ts-exit-sel">Send internet traffic through</label><select id="ts-exit-sel"><option value="">Direct</option></select></div>
                 <div class="home-acts"><button id="exit-save-btn" type="button" class="btn primary">Save</button><button type="button" class="btn ghost" data-undo="exit-form">Undo changes</button></div>
               </fieldset>
               <div id="exit-msg" class="action-banner hidden" aria-live="polite"></div>
+            </div>
+          </details>
+          <details class="set-row" id="set-wg">
+            <summary class="home-row"><strong>WireGuard</strong><span id="sv-wg" class="set-val"><span id="wg-badge">...</span></span></summary>
+            <div class="set-body">
+              <p class="home-sub">A second way home if Tailscale is down. You add the peer in classic LuCI; its keys stay on this router and survive updates.</p>
+              <div class="kv-list">
+              <div><span class="muted">Firewall zone</span><code id="wg-zone">—</code></div>
+              <div><span class="muted">Interfaces</span><code id="wg-list">none</code></div>
+              <div><span class="muted">Peer</span><span id="wg-peer" class="mono sm">—</span></div>
+              <div><span class="muted">Last contact and traffic</span><span id="wg-hs" class="mono sm">—</span></div>
+              <div><span class="muted">Tailscale traffic</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
+            </div>
+              <div class="home-acts"><a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Set up WireGuard in LuCI ↗</a></div>
             </div>
           </details>
         </div>
@@ -530,10 +553,10 @@
             </div>
           </details>
           <details class="set-row" id="set-backup">
-            <summary class="home-row"><strong>Backup and support report</strong></summary>
+            <summary class="home-row"><strong>Backup</strong></summary>
             <div class="set-body">
-              <p class="home-sub">The backup contains your passwords: keep it private. The support report has passwords, keys and customer names removed.</p>
-              <div class="home-acts"><button id="bak-btn" type="button" class="btn ghost">Download backup</button><button id="rpt-btn" type="button" class="btn ghost">Download support report</button></div>
+              <p class="home-sub">All settings, networks and lines. It contains your passwords: keep it private.</p>
+              <div class="home-acts"><button id="bak-btn" type="button" class="btn ghost">Download backup</button></div>
             </div>
           </details>
           <details class="set-row" id="set-pass">
@@ -556,13 +579,11 @@
               <div class="home-acts"><button id="sys-reboot-btn" type="button" class="btn danger ghost">Restart router</button></div>
             </div>
           </details>
-        </div>
-        <h4 class="more-tools">More</h4>
-        <div class="home-list more-tools">
-          <button type="button" class="home-row" data-goto="system"><span class="home-row-txt"><strong>Tools</strong><span class="home-sub">Connection tests, logs, network map, connected devices</span></span><span class="home-chev" aria-hidden="true">›</span></button>
+          <button type="button" id="set-theme-btn" class="home-row phone-row"><strong>Dark or light theme</strong></button>
+          <button type="button" id="set-logout-btn" class="home-row phone-row"><strong>Sign out</strong></button>
         </div>
         <details id="set-expert" class="line-expert">
-          <summary>Expert: radio, TURBO RF, Tailscale options, DNS, WireGuard</summary>
+          <summary>Expert: radio, TURBO RF, Tailscale options, DNS</summary>
           <div class="home-list">
           <details class="set-row" id="set-radio">
             <summary class="home-row"><strong>Radio</strong></summary>
@@ -648,7 +669,7 @@
               <div class="kv-list">
               <div><span class="muted">Tailscale IP</span><code id="ts-ip">—</code></div>
               <div><span class="muted">Name in the tailnet</span><span id="ts-dnsname" class="mono sm">—</span></div>
-              <div><span class="muted">Name and relay</span><span id="ts-host" class="mono sm">—</span></div>
+              <div><span class="muted">Computer name and relay</span><span id="ts-host" class="mono sm">—</span></div>
               <div><span class="muted">Version</span><span id="ts-ver" class="mono sm">—</span></div>
               </div>
               <p id="set-tsopt-msg" class="home-sub"></p>
@@ -665,8 +686,8 @@
           <details class="set-row" id="set-peers">
             <summary class="home-row"><strong>Devices in your tailnet</strong><span id="sv-peers" class="set-val"><span id="peers-online-badge">...</span></span></summary>
             <div class="set-body">
-              <div class="btn-row"><button id="peer-online-chip" type="button" class="chip">Online only</button><input id="peer-filter" type="text" class="search-sm" placeholder="Find a device" aria-label="Find a device"></div>
-              <div class="table-wrap">
+              <div class="btn-row"><button id="peer-online-chip" type="button" class="chip" aria-pressed="false">Online only</button><input id="peer-filter" type="text" class="search-sm" placeholder="Find a device" aria-label="Find a device"></div>
+              <div class="table-wrap peers">
             <table>
               <thead><tr><th>Name</th><th>Tailscale IP</th><th>OS</th><th>Status</th><th>Path</th><th>Action</th></tr></thead>
               <tbody id="ts-peers-tbody"></tbody>
@@ -675,7 +696,7 @@
             </div>
           </details>
           <details class="set-row" id="set-dns">
-            <summary class="home-row"><strong>Names of remote networks</strong><span id="sv-dns" class="set-val"><span id="sdns-badge">...</span></span></summary>
+            <summary class="home-row"><strong>DNS for remote networks</strong><span id="sv-dns" class="set-val"><span id="sdns-badge">...</span></span></summary>
             <div class="set-body">
               <div id="sdns-summary" class="mono sm muted">—</div>
           <label class="toggle-row">
@@ -694,20 +715,6 @@
               <div id="sdns-msg" class="action-banner hidden" aria-live="polite"></div>
             </div>
           </details>
-          <details class="set-row" id="set-wg">
-            <summary class="home-row"><strong>WireGuard</strong><span id="sv-wg" class="set-val"><span id="wg-badge">...</span></span></summary>
-            <div class="set-body">
-              <p class="home-sub">A second way home if Tailscale is down. You add the peer in classic LuCI; its keys stay on this router and survive updates.</p>
-              <div class="kv-list">
-              <div><span class="muted">Firewall zone</span><code id="wg-zone">—</code></div>
-              <div><span class="muted">Interfaces</span><code id="wg-list">none</code></div>
-              <div><span class="muted">Peer</span><span id="wg-peer" class="mono sm">—</span></div>
-              <div><span class="muted">Last contact and traffic</span><span id="wg-hs" class="mono sm">—</span></div>
-              <div><span class="muted">Tailscale traffic</span><span id="vpn-ts-bytes" class="mono sm">↓ 0 MB / ↑ 0 MB</span></div>
-            </div>
-              <div class="home-acts"><a href="/cgi-bin/luci/admin/network/network" target="_blank" class="btn ghost">Set up WireGuard in LuCI ↗</a></div>
-            </div>
-          </details>
           <details class="set-row" id="set-luci">
             <summary class="home-row"><strong>Classic LuCI</strong></summary>
             <div class="set-body">
@@ -723,7 +730,6 @@
       <!-- TOOLS, opened from Settings -->
       <section id="tab-system" class="tab-panel">
         <div class="set-page">
-        <button type="button" class="link-btn more-tools" data-goto="settings">‹ Settings</button>
         <h4>Connection</h4>
         <div class="home-list">
           <details class="set-row" id="tool-test">
@@ -787,7 +793,7 @@
           <details class="set-row" id="tool-map">
             <summary class="home-row"><strong>Map of the connections</strong></summary>
             <div class="set-body">
-              <p class="home-sub">Press a box to open its page. On a phone, move the map sideways.</p>
+              <p class="home-sub">Press a box to open its page. <span class="map-hint">Move the map sideways to see all of it.</span></p>
               <div id="unifi-topo-wrap" class="unifi-canvas"></div>
             </div>
           </details>
@@ -827,7 +833,13 @@
               <div class="home-acts"><button id="logs-refresh-btn" type="button" class="btn ghost">Read again</button><button id="logs-dl-btn" type="button" class="btn ghost" disabled>Download</button></div>
             </div>
           </details>
-          <button type="button" class="home-row tool-link" data-goto="report"><strong>Support report</strong><span class="set-val">In Settings, with the backup</span><span class="home-chev" aria-hidden="true">›</span></button>
+          <details class="set-row" id="tool-report">
+            <summary class="home-row"><strong>Support report</strong></summary>
+            <div class="set-body">
+              <p class="home-sub">For somebody who helps you. Passwords, keys and customer names are removed; read it before you send it.</p>
+              <div class="home-acts"><button id="rpt-btn" type="button" class="btn ghost">Download support report</button></div>
+            </div>
+          </details>
         </div>
         </div>
       </section>
@@ -872,10 +884,10 @@
   <div id="cmdk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick actions">
     <div class="cmdk-box">
       <div class="cmdk-head">
-        <input id="cmdk-input" type="text" placeholder="What do you want to do?" aria-label="Find an action" autocomplete="off">
+        <input id="cmdk-input" type="text" placeholder="What do you want to do?" aria-label="Find an action" role="combobox" aria-expanded="true" aria-controls="cmdk-list" autocomplete="off">
         <button id="cmdk-close" type="button" class="btn ghost">Close</button>
       </div>
-      <div id="cmdk-list" class="cmdk-list"></div>
+      <div id="cmdk-list" class="cmdk-list" role="listbox" aria-label="Actions"></div>
     </div>
   </div>
 

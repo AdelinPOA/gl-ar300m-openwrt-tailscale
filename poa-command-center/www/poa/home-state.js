@@ -5,6 +5,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.PoaHome = factory();
 }(typeof self !== 'undefined' ? self : this, function() {
+  const FAILED = { refused: 'refused the password', rejected: 'did not let the router in', timeout: 'did not answer in time', no_address: 'gives no address' };
   const quote = (name) => name ? `'${name}'` : 'The saved Wi-Fi';
 
   // The main network's way out: the cable, or the Wi-Fi the router has joined
@@ -19,6 +20,13 @@
     return ssid ? `Wi-Fi '${ssid}'` : 'the WAN cable';
   }
 
+  // What is wrong on the line. After a refused switch the router stays where it was, and the old complaint
+  // is about the other address: while the router holds its own, the line works
+  function lineProblem(ov, ownIp) {
+    const has = /^\d/.test(ov.eth1_ip || '') && ov.eth1_ip.split('/')[0] === ownIp;
+    return has ? '' : (ov.last_error || '');
+  }
+
   // The router does not answer. off: { seen, restarting }
   function offlineState(off) {
     return off.restarting
@@ -27,8 +35,9 @@
         msg: `Check that this device is still on its Wi-Fi or cable. The page keeps trying.${off.seen ? ` Last answer at ${off.seen}.` : ''}` };
   }
 
-  // s: { ov, rep, offline, mode, onLine, exit, join, picking }; onLine is what the Line page says, so both pages always agree
-  // acts: up to two of restart, test, line, devices, disconnect, portal, pick, wifi, unpick, password, retry; the first is the main one
+  // s: { ov, rep, offline, mode, onLine, exit, exitSet, vpn, join, picking, portalTried }; exitSet: the exit node that is
+  // chosen, working or not; vpn: 'signin' or 'silent' when Tailscale needs help; onLine is what the Line page says, so both pages always agree
+  // acts: up to two of the names in HOME_ACTS of home.js; the first is the main one
   function homeState(s) {
     const ov = s.ov, up = ov.uplink || {}, join = s.join;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
@@ -57,10 +66,23 @@
       return st('pick', 'gray', 'Wi-Fi', 'Choose a Wi-Fi', 'The router joins it and shares it with all your devices.', ['unpick'], false);
     }
     if (ov.captive_portal) {
-      return st('portal', 'amber', 'One step left', 'This Wi-Fi wants you to sign in first',
-        'You are connected, but its owner has not let you through yet.', ['portal', 'pick']);
+      const how = s.exitSet ? ` Traffic is set to go through ${s.exitSet}, so the page may not open until you go out directly.` : '';
+      const acts = ['portal', s.exitSet ? 'direct' : 'pick'];
+      return s.portalTried
+        ? st('portal', 'amber', 'One step left', 'The router is not signed in yet', `If you just signed in, your device probably used its own internet, so only that device was let through.${how}`, acts)
+        : st('portal', 'amber', 'One step left', 'This Wi-Fi wants you to sign in first', `The router is connected, but not let through yet. One sign-in counts for all your devices.${how}`, acts);
+    }
+    // The new network failed, and the router went back to the old one
+    const now = wifiUplink(s);
+    const back = join && FAILED[join.phase] && ov.internet_ok && now && now !== join.ssid;
+    if (back) {
+      return st('kept', 'amber', 'Not changed', `${quote(join.ssid)} ${FAILED[join.phase]}`, `You are still online through ${quote(now)}.`,
+        [join.phase === 'refused' ? 'password' : 'retry', 'keep']);
     }
     if (ov.internet_ok) {
+      if (s.exitSet && s.vpn === 'signin') {
+        return st('online', 'amber', 'Online, without your VPN', 'Tailscale needs you to sign in', `Your traffic does not go through ${s.exitSet} until then.`, ['signin']);
+      }
       return st('online', 'green', 'Online', 'You are online',
         `Through ${via(s)}.${s.exit ? ` All traffic goes through your Tailscale exit node ${s.exit}.` : ''}`);
     }
@@ -80,14 +102,15 @@
     if (failed === 'timeout') {
       return st('timeout', 'amber', 'Not connected', `${name} did not answer in time`, 'The signal may be too weak. Move the router closer, or choose another Wi-Fi.', ['retry', 'pick']);
     }
-    const locked = up.reason === 'no_address_locked';
+    const locked = up.reason === 'no_address_locked', lock = (s.rep || {}).locked_bssid;
     if (failed === 'no_address' && !locked) {
       return st('no_address', 'amber', 'No internet', `${name} gives no address`,
         'The Wi-Fi accepts the router, but gives it no address. The router keeps trying. Another place in the building or another network may work.', ['pick'], false);
     }
     if (up.phase === 'rescue') {
       return st('missing', 'amber', 'Offline', `${name} ${failed === 'no_answer' ? 'does not answer' : 'is not in range'}`,
-        'The router joins a saved network as soon as it sees one. You can also choose another below.');
+        lock ? "The router looks for one access point only ('Only this access point' in Settings). Somewhere else that never works."
+          : 'The router joins a saved network as soon as it sees one. You can also choose another below.', lock ? ['unlock'] : []);
     }
     if (up.phase === 'lost' || up.phase === 'trying') {
       return st('connecting', 'amber', 'Connecting', `Connecting to ${quote(up.ssid)}...`, 'This takes up to half a minute.');
@@ -98,7 +121,11 @@
     }
     if (locked) {
       return st('no_address_locked', 'amber', 'No internet', `${quote(up.ssid)} gives no address`,
-        "The router is locked to one access point, which gives no address. In Settings, press the network again and leave 'Only this access point' empty.", ['wifi', 'pick']);
+        "The router is locked to one access point ('Only this access point' in Settings), and that one gives no address.", ['unlock', 'pick']);
+    }
+    if (ov.wan_up && s.exitSet) {
+      return st('no_internet', 'amber', 'No internet', 'Connected, but no internet',
+        `All traffic is set to go through your exit node ${s.exitSet}. That can also hide a hotel sign-in page. Go out directly, then look again.`, ['direct', 'pick']);
     }
     if (ov.wan_up) {
       return st('no_internet', 'amber', 'No internet', 'Connected, but no internet',
@@ -107,16 +134,24 @@
     return st('none', 'gray', 'Offline', 'No internet yet', 'Choose a Wi-Fi below, or plug an internet cable into the WAN port.');
   }
 
+  // 'signin' or 'silent' when Tailscale is switched on but cannot work, else ''
+  function vpnTrouble(ts) {
+    const d = (ts || {}).data || {};
+    if (d.BackendState === 'NeedsLogin') return 'signin';
+    return d.BackendState === 'Running' && (d.Self || {}).Online === false ? 'silent' : '';
+  }
+
   function vpnText(ts, wg, exit) {
     const state = ((ts || {}).data || {}).BackendState || '';
     const wire = wg && wg.connected ? ' WireGuard is connected.' : '';
+    if (vpnTrouble(ts) === 'silent') return 'Tailscale is on, but has no contact. This network may block it.' + wire;
     if (state === 'Running') return (exit ? `Tailscale is on, all traffic goes through ${exit}.` : 'Tailscale is on, traffic goes out directly.') + wire;
     if (state === 'NeedsLogin') return 'Tailscale needs you to sign in.' + wire;
     return 'Tailscale is off.' + wire;
   }
 
   // The row of facts at the top of Home on a laptop, only from status the page already has.
-  // s: { ov, rep, ts, ap, mode, exit, tested: { ip, at } }; cells: { name, color, value, note, act: [text, action] }
+  // s: { ov, rep, ts, ap, mode, otIp, exit, tested: { ip, at, silent } }; cells: { name, color, value, note, act: [text, action] }
   function pathCells(s) {
     const ov = s.ov, rep = s.rep || {}, ssid = wifiUplink(s), cells = [];
     const dbm = rep.connected && Number(rep.signal) ? `${rep.signal} dBm` : '';
@@ -126,15 +161,17 @@
     const change = [ssid || !ov.internet_ok ? 'Change Wi-Fi' : 'Use Wi-Fi', s.mode === 'travel' ? 'pick' : 'wifi'];
 
     if (s.mode !== 'travel') {
-      const plugged = Number(ov.eth1_link ?? 1) !== 0, at = ip(ov.eth1_ip);
+      const problem = lineProblem(ov, s.otIp), plugged = Number(ov.eth1_link ?? 1) !== 0, at = ip(ov.eth1_ip);
       const cable = plugged ? `WAN cable is in${speed}` : 'WAN cable is out';
       if (s.mode === 'krones_l2') add('Line', plugged ? 'green' : 'amber', 'L2 PROFINET', cable);
       else {
-        add('Router address on the line', ov.last_error ? 'red' : (at && plugged ? 'green' : 'amber'), at || 'None', cable);
-        const ok = at && plugged && !ov.last_error && s.tested && s.tested.ip === at;
-        add(s.mode === 'krones_line' ? 'Gateway and PLC' : 'PLC', ok ? 'green' : 'gray', ok ? 'Answered' : 'Not tested', ok ? `At ${s.tested.at}` : '');
+        add('Router address on the line', problem ? 'red' : (at && plugged ? 'green' : 'amber'), at || 'None', cable);
+        const ok = at && plugged && !problem && s.tested && s.tested.ip === at, silent = ok && s.tested.silent;
+        add(s.mode === 'krones_line' ? 'Gateway and PLC' : 'PLC', silent ? 'amber' : (ok ? 'green' : 'gray'), silent ? 'No full answer' : (ok ? 'Answered' : 'Not tested'), ok ? `At ${s.tested.at}` : '');
       }
-      add('Internet', ov.internet_ok ? 'green' : 'amber', ov.internet_ok ? 'Works' : 'No connection', ssid ? [ssid, dbm].filter(Boolean).join(', ') : '', change);
+      // On a line the router does not test the internet, it only knows whether a Wi-Fi is joined
+      const on = !!ssid && !!(ov.wan_up || ov.internet_ok);
+      add('Internet', on ? 'green' : 'amber', on ? ssid : 'No Wi-Fi', on ? [dbm, 'internet not tested here'].filter(Boolean).join(', ') : '', change);
     } else {
       if (ssid) add('Wi-Fi', dbm && rep.signal < -78 ? 'amber' : 'green', ssid, [dbm, dbm && rep.channel && `channel ${rep.channel}`].filter(Boolean).join(', '), change);
       else add('WAN cable', 'green', 'Plugged in', speed.slice(2), change);
@@ -178,5 +215,5 @@
     return Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
   }
 
-  return { homeState, offlineState, wifiUplink, vpnText, pathCells, joinType, groupNetworks };
+  return { homeState, offlineState, lineProblem, wifiUplink, vpnTrouble, vpnText, pathCells, joinType, groupNetworks };
 }));
