@@ -37,18 +37,20 @@ The first page says what is going on and offers the next step.
 |---|---|
 | Use hotel Wi-Fi | **Choose a Wi-Fi**, pick it, type its password. It is remembered. |
 | Pass a hotel sign-in page | **Open sign-in page**, sign in, come back. Do this on a device that is online only through the router. All your devices are then online. |
-| Use Tailscale | **Settings** → **Tailscale** → **Turn on** or **Sign in**, then open the sign-in page it shows. |
-| Change the Wi-Fi name or password | **Settings** → **Name and password**. Then connect your devices again. |
+| Use Tailscale | **VPN** → **Tailscale** → **Turn on** or **Sign in**, then open the sign-in page it shows. |
+| Change the Wi-Fi name or password | **Wi-Fi** → **Name and password**. Then connect your devices again. |
 | Work on a machine, you know your address | **Line** → type it under **Connect with an address** → **Connect**. The router first checks that nobody else uses it. |
 | Work on a saved line | **Line** → **Connect** next to its name. The line cable goes into **WAN**, never into LAN. |
+| Find a free address on a machine | **Line** → **Find a free address**, press a free one, then **Connect**. |
+| Reach your home network | **VPN** → **Reach your home network**. |
 | Switch without a phone | Slide the switch on the side to the right for the last line or machine, to the left for Travel. Unplug the line cable before you go back to Travel. |
-| Get a line from a colleague | **Line** → **File from a colleague**, choose the file they sent (they press **Edit, share, delete** → **Share**). |
+| Get a line from a colleague | **Line** → **File from a colleague**, choose the file they sent (they press **Share** next to the line). |
 | Update | The first page says when a new version is available: press **Show**, then **Install**. Settings are kept. |
-| Ask for help | **Tools** → **Support report** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
+| Ask for help | **Router** → **Support report** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
 
 ## Good to know
 
-- **TURBO RF** (**Settings** → **Expert**) raises the transmit power above the legal limit in most countries, including the EU. Leave it off
+- **TURBO RF** (under **Wi-Fi**) raises the transmit power above the legal limit in most countries, including the EU. Leave it off
   unless you know you may use it.
 - The router and the hotel Wi-Fi share one radio, so expect about half the speed on Wi-Fi. A cable to the
   laptop is faster.

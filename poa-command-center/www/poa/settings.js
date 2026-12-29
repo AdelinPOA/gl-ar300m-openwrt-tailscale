@@ -60,7 +60,7 @@ function resetSettings() {
   Object.keys(SET_FORMS).forEach(undoForm);
   $('pass-form').reset();
   ['home-pass', 'home-ssid', 'rep-chan', 'rep-bssid', 'rep-mac'].forEach(id => { $(id).value = ''; });
-  document.querySelectorAll('#tab-settings .action-banner').forEach(el => el.classList.add('hidden'));
+  document.querySelectorAll('#tab-wifi .action-banner, #tab-vpn .action-banner, #tab-system .action-banner').forEach(el => el.classList.add('hidden'));
 }
 
 document.querySelectorAll('[data-undo]').forEach(b => { b.onclick = () => undoForm(b.dataset.undo); });
@@ -82,9 +82,9 @@ document.querySelectorAll('.set-row').forEach(row => {
   });
 });
 
+// Opens the page a row is on, and the row
 function openSetting(id) {
-  switchTab('settings');
-  if ($('set-expert').contains($(id))) $('set-expert').open = true;
+  switchTab($(id).closest('.tab-panel').id.slice(4));
   $(id).open = true;
   $(id).scrollIntoView({ block: 'start' });
 }
@@ -119,7 +119,7 @@ function renderSetWifi(ov) {
   $('set-lock').classList.toggle('hidden', !rep.locked_bssid || st.acts.includes('unlock') || joining);
   $('rep-disc-btn').classList.toggle('hidden', !rep.enabled && !joining);
   $('set-hidden-btn').classList.toggle('hidden', HOME_ASK || joining);
-  if (ACTIVE_TAB !== 'settings') return;
+  if (ACTIVE_TAB !== 'wifi') return;
   $('home-join').classList.toggle('hidden', !HOME_ASK || joining);
   $('home-nets').classList.toggle('hidden', HOME_ASK || joining);
   homeNets();
@@ -252,6 +252,7 @@ function renderSetVpn(ts) {
 
   const known = st.kind === 'on' && PoaSettings.tsKnown(ts);
   $('tsopt-form').disabled = !known;
+  setText('sv-tsopt', !known ? '' : (((ts || {}).prefs || {}).RouteAll ? 'On' : 'Off'));
   setText('set-tsopt-msg', known ? '' : 'Turn Tailscale on to change these. Your choices are kept while it is off.');
   if (known) {
     const a = PoaSettings.tsArgs(ts, {});
@@ -329,7 +330,7 @@ $('ts-restart-btn').onclick = () => tsAction('restart', $('ts-restart-btn'), 'ts
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !SID) return;
   refreshFast();
-  if (ACTIVE_TAB === 'settings') refreshSecondary();
+  if (ROW_PAGES.includes(ACTIVE_TAB)) refreshSecondary();
 });
 
 // --- Router password ------------------------------------------------------

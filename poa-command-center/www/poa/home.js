@@ -68,7 +68,7 @@ const HOME_ACTS = {
   devices: ['Show the devices', () => switchTab('krones')],
   disconnect: ['Disconnect from line', () => disconnectLine()],
   travel: ['Back to Travel', () => disconnectLine()],
-  signin: ['Sign in to Tailscale', () => switchTab('vpn')],
+  signin: ['Sign in to Tailscale', () => openSetting('set-ts')],
   direct: ['Go out directly', () => applyTailscaleWithExit('')],
   keep: ['Keep this Wi-Fi', () => { HOME_JOIN = null; renderHome(); }],
   unlock: ['Remove the lock', () => unlockWifi()],
@@ -122,7 +122,7 @@ function askPassword(net) {
 
 async function joinFromHome(net) {
   // The expert fields of Settings; kept with the network, so that Try again uses them too
-  const extra = (id, old) => (ACTIVE_TAB === 'settings' && $(id).value.trim()) || old || '';
+  const extra = (id, old) => (ACTIVE_TAB === 'wifi' && $(id).value.trim()) || old || '';
   net = { ...net, channel: extra('rep-chan', net.channel), bssid: extra('rep-bssid', net.bssid), macaddr: extra('rep-mac', net.macaddr) };
   HOME_NET = net;
   const err = await joinWifi({
@@ -189,7 +189,7 @@ function homeNets() {
     return homeRow(n.ssid, saved ? 'Saved' : (open ? (isSavedNet(n.ssid) ? 'Open, not the network you saved' : 'Open') : 'Needs a password'), wifiBarsSvg(n.signal), i, radio(n));
   };
   // Settings also offers to forget a network
-  const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid, n.encryption === 'none')
+  const full = (n, i) => ACTIVE_TAB === 'wifi' && isSavedNet(n.ssid, n.encryption === 'none')
     ? `<div class="set-net">${row(n, i)}<button type="button" class="btn ghost" data-forget="${esc(n.ssid)}" aria-label="Forget ${esc(n.ssid)}">Forget</button></div>` : row(n, i);
   const list = (title, from, to) => to > from ? `<h4>${title}</h4><div class="home-list">${all.slice(from, to).map((n, k) => full(n, from + k)).join('')}</div>` : '';
   const empty = near.length ? '' : `<p class="home-sub">${SCAN_IN_FLIGHT ? 'Looking for networks...' : (HOME_SCANNED ? 'No networks found.' : '')}</p>`;
@@ -223,14 +223,14 @@ function homeRows(kind, exit) {
         : ['WAN cable', 'Internet comes through the cable', '<span class="home-link">Use Wi-Fi</span>', HOME_ACTS.pick[1]]);
       rows.push(vpn);
     }
-    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => showTool('tool-clients')]);
-    rows.push(['Going to a machine?', lines ? 'Connect to a saved line' : 'Set up a line', '', () => switchTab('krones')]);
+    rows.push(['Devices on this router', (ov.clients || []).slice(0, 3).map(c => c.host || c.ip).join(', ') + (n > 3 ? '...' : ''), String(n), () => openSetting('tool-clients')]);
+    rows.push(['Going to a machine?', lines ? 'Connect with an address or a saved line' : 'Set up a line', '', () => switchTab('krones')]);
   }
   homeDraw('home-rows', rows.map((r, i) => homeRow(r[0], r[1], r[2], r[3] ? i : undefined)).join(''), i => rows[i][3]());
 }
 
 // Laptops show this instead of the rows above; style.css decides which one is on screen
-const HOME_LINKS = { pick: () => HOME_ACTS.pick[1](), wifi: () => switchTab('wifi'), vpn: () => switchTab('vpn'), exit: () => openSetting('set-exit'), ap: () => openSetting('set-ap') };
+const HOME_LINKS = { pick: () => HOME_ACTS.pick[1](), wifi: () => openSetting('set-wifi'), vpn: () => switchTab('vpn'), exit: () => openSetting('set-exit'), ap: () => openSetting('set-ap') };
 function homeWide(kind, exit) {
   const online = kind === 'online', wide = online || kind.startsWith('line_');
   document.querySelector('#tab-overview .home').classList.toggle('wide', wide);
@@ -248,7 +248,7 @@ function homeWide(kind, exit) {
   setText('home-devs-title', `Devices on this router, ${devs.length}`);
   homeDraw('home-devs', devs.slice(0, 5).map(c => `<div class="home-row home-dev"><strong>${esc(c.host || c.ip)}</strong><span class="home-sub mono">${esc(c.ip)}</span>
     <span class="home-sub">${c.conn === 'wifi' ? 'Wi-Fi' + (Number(c.signal) ? `, ${esc(c.signal)} dBm` : '') : (c.state === 'active' ? 'Cable' : 'Cable, idle')}</span></div>`).join('') +
-    homeRow(devs.length > 5 ? 'Show all' : 'Details', '', '', 0), () => showTool('tool-clients'));
+    homeRow(devs.length > 5 ? 'Show all' : 'Details', '', '', 0), () => openSetting('tool-clients'));
   homeDraw('home-lines', lines.slice(0, 4).map((p, i) => `<div class="home-row"><span class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub mono">${esc(p.ot_ip || '')}</span></span>
     <button type="button" class="btn ghost" data-i="${i + 1}" aria-label="Connect to ${esc(p.name)}">Connect</button></div>`).join('') +
     homeRow(lines.length > 4 ? `All ${lines.length} lines` : (lines.length ? 'Edit or add a line' : 'Set up a line'), '', '', 0), i => {
@@ -297,7 +297,7 @@ function renderHome() {
   $('home-btn').classList.toggle('ghost', !st.main);
   $('home-acts').classList.toggle('hidden', !st.acts.length || ask);
   $('home-steps').classList.toggle('hidden', st.kind !== 'portal' || ask);
-  if (ACTIVE_TAB !== 'settings') {
+  if (ACTIVE_TAB !== 'wifi') {
     $('home-join').classList.toggle('hidden', !ask);
     $('home-nets').classList.toggle('hidden', !st.nets || ask);
     if (st.nets) homeNets();

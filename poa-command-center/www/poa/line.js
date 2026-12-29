@@ -377,7 +377,7 @@ function renderLine() {
   const q = $('lq-ip');
   if (!q.value && q !== document.activeElement && fm.ot_ip && !q.dataset.touched) q.value = fm.ot_ip;
   // One way at a time: no direct mode switch while the guided steps run
-  ['line-l2', 'line-expert'].forEach(id => $(id).classList.toggle('hidden', !!LINE));
+  $('line-expert').classList.toggle('hidden', !!LINE);
   renderLineDevices(!LINE && !!st.devices, profile);
 }
 
@@ -389,11 +389,11 @@ function renderSavedLines(fm, onId) {
     const sub = [kind, p.customer, p.location, p.plant_nr].filter(Boolean).join(', ');
     return `<div class="home-list line-card"><div class="line-card-main"><div class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub">${esc(sub)}</span><span class="home-sub mono">${esc(p.ot_ip || '')}</span></div>
       ${p.id === onId ? '<span class="mode-live-tag">In use now</span>' : `<button type="button" class="btn ${fm.mode === 'travel' ? 'primary' : 'ghost'}" data-i="${i * 5}" aria-label="Connect to ${esc(p.name)}">Connect</button>`}</div>
-      <details><summary>${[p.has_catalog && 'Devices', PoaLine.isGuided(p) && 'edit', 'share', p.id !== onId && 'delete'].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase())}<span class="sr-only"> ${esc(p.name)}</span></summary><div class="home-acts">
-      ${p.has_catalog ? `<button type="button" class="btn ghost" data-i="${i * 5 + 1}">Devices</button>` : ''}
-      ${PoaLine.isGuided(p) ? `<button type="button" class="btn ghost" data-i="${i * 5 + 2}">Edit</button>` : ''}
-      <button type="button" class="btn ghost" data-i="${i * 5 + 3}">Share</button>
-      ${p.id === onId ? '' : `<button type="button" class="btn danger ghost" data-i="${i * 5 + 4}">Delete</button>`}</div></details></div>`;
+      <div class="line-card-acts" role="group" aria-label="${esc(p.name)}">
+      ${p.has_catalog ? `<button type="button" class="link-btn" data-i="${i * 5 + 1}">Devices</button>` : ''}
+      ${PoaLine.isGuided(p) ? `<button type="button" class="link-btn" data-i="${i * 5 + 2}">Edit</button>` : ''}
+      <button type="button" class="link-btn" data-i="${i * 5 + 3}">Share</button>
+      ${p.id === onId ? '' : `<button type="button" class="link-btn danger" data-i="${i * 5 + 4}">Delete</button>`}</div></div>`;
   }).join(''), n => {
     const p = profs[Math.floor(n / 5)];
     [() => connectProfile(p), () => showLineDevices(p), () => openLineForm(p),
@@ -585,10 +585,9 @@ $('line-keep').onclick = () => {
 function openExpert(id) {
   switchTab('krones');
   if (LINE) return toast('Finish or stop the guided steps first', 'warn');
-  $('line-expert').open = true;
-  const row = id ? $(id).closest('.set-row') : $('exp-mode');
+  const el = $(id || 'exp-mode'), row = el.closest('.set-row');
   row.open = true;
-  if (id) $(id).click();
+  if (el !== row) el.click();
   row.scrollIntoView({ block: 'start' });
 }
 $('line-l2-link').onclick = () => { openExpert(); document.querySelector('.mode-card[data-mode=krones_l2]').click(); };

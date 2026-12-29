@@ -109,7 +109,7 @@
     }
     if (up.phase === 'rescue') {
       return st('missing', 'amber', 'Offline', `${name} ${failed === 'no_answer' ? 'does not answer' : 'is not in range'}`,
-        lock ? "The router looks for one access point only ('Only this access point' in Settings). Somewhere else that never works."
+        lock ? "The router looks for one access point only ('Only this access point' under Wi-Fi). Somewhere else that never works."
           : 'The router joins a saved network as soon as it sees one. You can also choose another below.', lock ? ['unlock'] : []);
     }
     if (up.phase === 'lost' || up.phase === 'trying') {
@@ -121,7 +121,7 @@
     }
     if (locked) {
       return st('no_address_locked', 'amber', 'No internet', `${quote(up.ssid)} gives no address`,
-        "The router is locked to one access point ('Only this access point' in Settings), and that one gives no address.", ['unlock', 'pick']);
+        "The router is locked to one access point ('Only this access point' under Wi-Fi), and that one gives no address.", ['unlock', 'pick']);
     }
     if (ov.wan_up && s.exitSet) {
       return st('no_internet', 'amber', 'No internet', 'Connected, but no internet',
@@ -188,7 +188,7 @@
     // Running only means that it is switched on. Without contact a colleague cannot reach this router
     else if (self.Online === false) add('Tailscale', 'amber', 'No contact', ['Others cannot reach this router', wire].filter(Boolean).join('. '), ['Open', 'vpn']);
     else add('Tailscale', 'green', (self.TailscaleIPs || [])[0] || 'On', [s.exit ? `All traffic goes through ${s.exit}` : (peers.length ? on : ''), wire].filter(Boolean).join('. '), ['Exit node', 'exit']);
-    if (s.mode === 'travel') add('Router', 'green', ip(ov.lan_ip) || '192.168.8.1', s.ap && s.ap.ssid ? `Its Wi-Fi: ${s.ap.ssid}` : '', ['Settings', 'ap']);
+    if (s.mode === 'travel') add('Router', 'green', ip(ov.lan_ip) || '192.168.8.1', s.ap && s.ap.ssid ? `Its Wi-Fi: ${s.ap.ssid}` : '', ['Wi-Fi name', 'ap']);
     return cells;
   }
 

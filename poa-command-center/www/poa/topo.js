@@ -262,7 +262,7 @@
       node.onclick = function() {
         var act = node.getAttribute('data-action');
         if (act === 'clients') {
-          window.showTool('tool-clients');
+          window.openSetting('tool-clients');
         } else if (window.switchTab) {
           window.switchTab(act);
         }

@@ -28,7 +28,7 @@
 
   function apState(ap) {
     if (!ap || ap.ssid === undefined) return { value: '...', msg: '' };
-    if (ap.disabled) return { value: 'Off', msg: "The router's own Wi-Fi is off. Turn it on under Expert, Radio." };
+    if (ap.disabled) return { value: 'Off', msg: "The router's own Wi-Fi is off. Turn it on under Channel and power." };
     if (ap.encryption === 'none') return { value: ap.ssid, msg: 'This Wi-Fi has no password. Anyone nearby can use it.' };
     return { value: ap.ssid, msg: '' };
   }
