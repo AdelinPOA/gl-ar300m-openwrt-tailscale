@@ -78,6 +78,8 @@
     const goal = (out.match(/\(([\d.]+)\)/) || [])[1] || host;
     const last = hops.filter(l => /\d+\.\d+\.\d+\.\d+/.test(l)).pop() || '';
     if (last.split(/\s+/).includes(goal)) return say('good', `${host} is ${last.trim().split(/\s+/)[0]} steps away`);
+    // The router asks for at most 12 steps, so a longer path is not a broken one
+    if (/^\s*12\s/.test(last)) return say('warn', `${host} is more than 12 steps away`, 'The test stops there. Use Ping to see if it answers.');
     return last ? say('warn', `The path to ${host} stops`, `The last device that answered is ${last.match(/\d+\.\d+\.\d+\.\d+/)[0]}.`) : say('bad', `No device on the way to ${host} answers`);
   }
 

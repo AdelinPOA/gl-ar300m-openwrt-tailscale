@@ -43,6 +43,9 @@ assert(T.testResult('ping', 'x.test', '', { output: '' }).msg.includes('name'));
 is(kind('traceroute', 'traceroute to x.test (1.2.3.4), 20 hops max\n 1  10.0.0.1  1 ms\n 2  1.2.3.4  9 ms'), 'good');
 is(kind('traceroute', 'traceroute to x.test (1.2.3.4), 20 hops max\n 1  10.0.0.1  1 ms\n 2  *\n 3  *'), 'warn', 'stops on the way');
 is(kind('traceroute', 'traceroute to x.test (1.2.3.4), 20 hops max\n 1  *'), 'bad');
+const hops = (end) => 'traceroute to x.test (1.2.3.4), 12 hops max\n' + Array.from({ length: 11 }, (_, i) => ` ${i + 1}  10.0.0.${i + 1}  1 ms\n`).join('') + ` 12  ${end}  9 ms`;
+is(T.testResult('traceroute', 'x.test', '', { output: hops('1.2.3.4') }).title, 'x.test is 12 steps away');
+is(T.testResult('traceroute', 'x.test', '', { output: hops('10.0.0.12') }).title, 'x.test is more than 12 steps away', 'a long path is not a broken one');
 is(kind('ping', '', { rc: 1 }), 'bad', 'refused');
 is(kind('ping', '', { pending: true }), 'warn', 'still running');
 
