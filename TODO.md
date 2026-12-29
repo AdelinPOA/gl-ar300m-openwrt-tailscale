@@ -227,7 +227,7 @@ Design: [v4.1](docs/superpowers/specs/2026-12-26-v4.1-trust-design.md)
   next access point of the same network after 20 s without an address; the Wi-Fi page and the first page say what is wrong.
 - [x] Hotel that uses 1.1.1.1 for its own sign-in page (seen 2026-12-29): the router kept asking for a sign-in after it was
   done. A sign-in page on 1.1.1.1 now only counts if 1.0.0.1 does not give its real answer. `poa-uplinkd` also crashed
-  every few seconds while a sign-in page was open. Not on the router yet.
+  every few seconds while a sign-in page was open, which also kept the own Wi-Fi off after a reload. On the router: works.
 - [ ] Move the spare signing key (`~/.config/poa-wrt/spare.sec`) to a safe place away from the laptop.
 - [ ] Install 4.1.0 on the router; run the whole bench test; write down here what it showed.
 - [ ] Update path on the router: a wrongly signed release is refused, a signed one is offered.
