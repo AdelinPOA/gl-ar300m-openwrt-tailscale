@@ -472,7 +472,9 @@ function openExpert(id) {
   switchTab('krones');
   if (LINE) return toast('Finish or stop the guided steps first', 'warn');
   $('line-expert').open = true;
+  const row = id ? $(id).closest('.set-row') : $('exp-mode');
+  row.open = true;
   if (id) $(id).click();
-  $('line-expert').scrollIntoView({ block: 'start' });
+  row.scrollIntoView({ block: 'start' });
 }
 $('line-l2-link').onclick = () => { openExpert(); document.querySelector('.mode-card[data-mode=krones_l2]').click(); };

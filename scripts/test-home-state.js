@@ -11,6 +11,8 @@ const line = { mode: 'krones_line', modeName: 'Krones Line', line: 'Line 3' };
 
 // name, input, kind, colour, first action, text that must appear
 const cases = [
+  ['router does not answer', { ov: { ...wifi, internet_ok: true }, rep, offline: { seen: 'a minute ago' } }, 'offline', 'red', undefined, 'not answer'],
+  ['router restarts', { ov: { ...wifi, internet_ok: true }, rep, offline: { restarting: true } }, 'offline', 'amber', undefined, 'restart'],
   ['service stopped', { ov: { ...base, guard_running: false } }, 'stopped', 'red', 'restart', 'restart'],
   ['service still starting', { ov: { ...base, guard_running: false, uptime_sec: 60 } }, 'none', 'gray', undefined, 'No internet'],
   ['mode not known yet', { ov: { ...base, internet_ok: true }, mode: '' }, 'loading', 'gray', undefined, 'Checking'],

@@ -225,6 +225,8 @@ for js in \
   poa-command-center/www/poa/line.js \
   poa-command-center/www/poa/settings-state.js \
   poa-command-center/www/poa/settings.js \
+  poa-command-center/www/poa/tools-state.js \
+  poa-command-center/www/poa/tools.js \
   poa-command-center/www/poa/setup.js \
   poa-command-center/www/poa/topo.js \
   luci-app-fieldmode/www/luci-static/resources/view/fieldmode/index.js \
@@ -253,6 +255,12 @@ if node scripts/test-settings-state.js; then
   pass "Settings page: every situation is described right, and saves send only what they should"
 else
   fail "Settings page test failed"
+fi
+
+if node scripts/test-tools-state.js; then
+  pass "Tools page: health, services, test results and the log are described right"
+else
+  fail "Tools page test failed"
 fi
 
 # 3b. Krones NDC parser unit tests (EN /25 xlsx, DE /24 xlsx, CSV, non-false-match on "filling tech.")
@@ -411,7 +419,7 @@ fi
 if node - <<'NODE'
 const assert = require('assert');
 const fs = require('fs');
-const app = fs.readFileSync('poa-command-center/www/poa/app.js', 'utf8').match(/^\$\('logs-dl-btn'\)\.onclick = [\s\S]*?^\};/m)[0];
+const app = fs.readFileSync('poa-command-center/www/poa/tools.js', 'utf8').match(/^\$\('logs-dl-btn'\)\.onclick = [\s\S]*?^\};/m)[0];
 const save = fs.readFileSync('poa-command-center/www/poa/home.js', 'utf8').match(/^function saveFile[\s\S]*?^\}/m)[0];
 const btn = {}, link = { click() { this.clicked = true; } }, valid = new Set();
 const URL = { createObjectURL(b) { valid.add('blob:1'); URL.blob = b; return 'blob:1'; }, revokeObjectURL(u) { valid.delete(u); } };
@@ -2150,7 +2158,7 @@ for vf in luci_views:
                     errors.append(f"{vf}: param '{p}' not declared in ucode args for '{obj}.{meth}' (allowed: {sorted(allowed)})")
 
 # 3. POA Command Center app.js ubus()/ubusPollJob() calls must match object, method, and arg keys
-app_txt = "\n".join(open(f"poa-command-center/www/poa/{f}.js", "r", encoding="utf-8").read() for f in ("app", "home", "line", "setup"))
+app_txt = "\n".join(open(f"poa-command-center/www/poa/{f}.js", "r", encoding="utf-8").read() for f in ("app", "home", "line", "settings", "tools", "setup"))
 sig["luci"] = {"setPassword": ["username", "password"]}
 for m in re.finditer(r"ubus(?:PollJob)?\(\s*'(luci(?:\.[^']+)?)'\s*,\s*'([^']+)'(?:\s*,\s*\{([^}]*)\})?", app_txt, re.S):
     obj, meth, argblk = m.group(1), m.group(2), m.group(3)

@@ -386,7 +386,7 @@ const TITLES = {
 };
 
 // Old names of what is now one row of Settings; the network map and the labels at the top use them
-const SETTING_ROWS = { wifi: 'set-wifi', vpn: 'set-ts', turbo: 'set-turbo' };
+const SETTING_ROWS = { wifi: 'set-wifi', vpn: 'set-ts', turbo: 'set-turbo', report: 'set-backup' };
 
 // The address remembers the page, so reload and the browser's Back button work
 const PAGES = { overview: 'home', krones: 'line', settings: 'settings', system: 'tools' };
@@ -428,11 +428,6 @@ window.switchTab = function(tab) {
 };
 
 document.querySelectorAll('.nav-item').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-
-function showTool(id) {
-  switchTab('system');
-  $(id).scrollIntoView({ block: 'start' });
-}
 
 // Command Palette (Ctrl+K / Cmd+K) with full keyboard navigation
 const CMD_ACTIONS = [
@@ -530,16 +525,15 @@ function logout(why) {
   window._fmInit = false;
   window._lastActiveMode = '';
   resetSettings();
+  resetTools();
   sessionStorage.removeItem('poa_sid');
   clearInterval(FAST_TIMER);
   clearInterval(SLOW_TIMER);
-  clearInterval(LOG_AUTO_TIMER);
   stopRepeaterMonitor();
   HOME_NET = null;
   HOME_PICK = HOME_ASK = false;
   RESTART_AT = 0;
   setLinkHealth(true);
-  LOG_AUTO_TIMER = null;
   $('app-shell').classList.add('hidden');
   $('login-screen').classList.remove('hidden');
   $('login-err').textContent = typeof why === 'string' ? why : '';
@@ -567,7 +561,7 @@ $('login-form').onsubmit = async (e) => {
     $('login-pass').value = '';
     showApp();
   } catch (err) {
-    $('login-err').textContent = err.denied || err.message === 'Invalid' ? 'Wrong password. Try again.'
+    $('login-err').textContent = err.denied || err.message === 'Invalid' ? 'Wrong user name or password.'
       : `${err.message} Check that this device is on the router's Wi-Fi or cable.`;
     if (err.denied) $('login-pass').select();
   } finally {
@@ -587,8 +581,7 @@ async function refreshFast() {
     renderOverviewMetrics(ov);
     renderHome();
     renderLine();
-    updateBwChart(ov);
-    if (window.PoaTopo) PoaTopo.renderLiveTopology($('unifi-topo-wrap'), LAST_STATE);
+    renderMap();
     if (ov.state_epoch != null) {
       if (LAST_STATE_EPOCH !== null && ov.state_epoch !== LAST_STATE_EPOCH && !SEC_IN_FLIGHT) {
         refreshSecondary();
@@ -630,15 +623,15 @@ async function refreshSecondary() {
     renderSmartMode(sm);
     LAST_SEC_TS = Date.now();
 
-    if (window.PoaTopo) PoaTopo.renderLiveTopology($('unifi-topo-wrap'), LAST_STATE);
+    renderMap();
   } catch (e) { console.warn('secondary poll:', e.message); }
   finally { SEC_IN_FLIGHT = false; }
 }
 
 const MODE_NAMES = {
-  travel: 'Travel Mode',
-  krones_line: 'Krones Line',
-  krones_machine: 'Krones Machine',
+  travel: 'Travel',
+  krones_line: 'Line',
+  krones_machine: 'Machine',
   krones_l2: 'L2 PROFINET'
 };
 
@@ -658,90 +651,15 @@ function computeCpuPct(ticksStr) {
 }
 
 function renderOverviewMetrics(ov) {
-  if (ov.hw_model) {
-    $('side-model').textContent = ov.hw_model.replace(/^GL\.iNet\s*/i, '');
-    $('sys-model').textContent = ov.hw_model;
-  }
-  if (ov.fw_version) $('sys-fw-badge').textContent = 'OpenWrt ' + ov.fw_version;
+  if (ov.hw_model) $('side-model').textContent = ov.hw_model.replace(/^GL\.iNet\s*/i, '');
   if (ov.poa_version) {
     $('side-ver').textContent = 'v' + ov.poa_version;
     $('upd-badge').textContent = ov.update_version ? `Version ${ov.update_version} available` : 'v' + ov.poa_version;
   }
-  $('sys-kernel').textContent = (ov.kernel || '—') + ' • ' + (ov.tcp_cc || 'bbr').toUpperCase();
-  $('topo-bbr').textContent = (ov.tcp_cc || 'bbr').toUpperCase();
+  $('nav-turbo-dot').classList.toggle('hidden', !ov.wifi_turbo);
+  $('side-rf').textContent = (ov.wifi_turbo ? 'TURBO ' : '') + (ov.wifi_txpower || '—') + ' dBm';
+  renderTools(ov);
 
-  $('topo-guard').textContent = ov.guard_running ? 'ar300m-guard' : 'guard off';
-  $('topo-guard').className = 'badge ' + (ov.guard_running ? 'green' : 'gray');
-
-  const ledPat = ov.led_pattern || '';
-  const ledMap = {
-    ts_up:          ['LED: Solid Green (Tailscale UP)', 'green'],
-    inet_up:        ['LED: Pulse (Internet UP)', 'blue'],
-    no_inet:        ['LED: Slow Blink (No Internet)', 'amber'],
-    captive_portal: ['LED: 2Hz Blink (Captive Portal)', 'amber'],
-    ot_l3:          ['LED: Heartbeat (OT L3 Mode)', 'green'],
-    ot_l2:          ['LED: Long Pulse (OT L2 Bridge)', 'red'],
-    conflict:       ['LED: Alert 5Hz (Conflict / Error)', 'red'],
-    switching:      ['LED: Fast Strobe (Switching)', 'amber'],
-    off:            ['LED: Off', 'gray']
-  };
-  if (ledPat && ledMap[ledPat]) {
-    $('topo-led').textContent = ledMap[ledPat][0];
-    $('topo-led').className = 'badge ' + ledMap[ledPat][1];
-  } else {
-    const led = ov.led_mode || 'none:1';
-    const ledTxt = led.startsWith('none:1') ? 'LED: Solid Green' : (led.startsWith('timer') ? 'LED: Blinking' : 'LED: Off');
-    $('topo-led').textContent = ledTxt;
-    $('topo-led').className = 'badge ' + (led.startsWith('none:1') ? 'green' : 'amber');
-  }
-
-  // Turbo global indicators
-  const isTurbo = !!ov.wifi_turbo;
-  $('nav-turbo-dot').classList.toggle('hidden', !isTurbo);
-  $('kpi-rf-card').classList.toggle('turbo-kpi', isTurbo);
-  $('kpi-rf-badge').textContent = isTurbo ? '⚡ PA TURBO' : (ov.wifi_country || '00');
-  $('kpi-rf-badge').className = 'badge mono ' + (isTurbo ? 'turbo' : 'green');
-  $('kpi-rf-val').textContent = (ov.wifi_txpower || '—') + ' dBm' + (ov.wifi_txpower_mw && ov.wifi_txpower_mw !== '—' ? ` (${ov.wifi_txpower_mw} mW)` : '');
-  $('kpi-rf-sub').textContent = `Ch ${ov.wifi_channel || '?'} • ${ov.wifi_htmode || 'HT20'}${ov.wifi_distance > 0 ? ' • ' + ov.wifi_distance + 'm' : ''}`;
-  $('side-rf').textContent = (isTurbo ? '⚡ ' : '') + (ov.wifi_txpower || '—') + ' dBm';
-
-  // CPU %
-  const cpuPct = computeCpuPct(ov.cpu_ticks);
-  const load1 = String(ov.load || '0').split(' ')[0];
-  $('kpi-load').textContent = 'Load ' + load1;
-  if (cpuPct !== null) {
-    $('kpi-cpu').textContent = cpuPct + '%';
-    $('side-cpu').textContent = cpuPct + '%';
-    $('bar-cpu').style.width = cpuPct + '%';
-    $('bar-cpu').className = 'bar-fill ' + (cpuPct > 80 ? 'red' : (cpuPct > 55 ? 'amber' : 'cyan'));
-  } else {
-    $('kpi-cpu').textContent = load1 + ' load';
-  }
-
-  // RAM & ZRAM
-  const ramTot = ov.mem_total_kb || 1;
-  const ramAvail = ov.mem_avail_kb || 0;
-  const ramPct = Math.round(((ramTot - ramAvail) / ramTot) * 100);
-  $('kpi-ram').textContent = Math.round(ramAvail / 1024) + ' MB free';
-  $('kpi-ram-pct').textContent = ramPct + '% used';
-  $('side-ram').textContent = ramPct + '%';
-  $('bar-ram').style.width = ramPct + '%';
-  $('bar-ram').className = 'bar-fill ' + (ramPct > 85 ? 'red' : (ramPct > 70 ? 'amber' : 'blue'));
-
-  const swTot = Math.round((ov.swap_total_kb || 0) / 1024);
-  const swUsed = Math.round(((ov.swap_total_kb || 0) - (ov.swap_free_kb || 0)) / 1024);
-  $('sys-zram').textContent = swTot ? `${swUsed} / ${swTot} MB ZRAM` : 'Disabled';
-
-  // Flash & Physical Ports
-  const flTot = ov.ov_total_kb || 1;
-  const flUsed = ov.ov_used_kb || 0;
-  const flPct = Math.round((flUsed / flTot) * 100);
-  $('kpi-flash').textContent = ((ov.ov_avail_kb || 0) / 1024).toFixed(1) + ' MB free';
-  $('kpi-flash-pct').textContent = flPct + '% used';
-  $('kpi-ports').textContent = `LAN ${ov.lan_link_speed || '—'} • WAN ${ov.wan_link_speed || '—'}`;
-  $('bar-flash').style.width = flPct + '%';
-
-  $('ov-uptime').textContent = 'Uptime ' + fmtUptime(ov.uptime_sec || 0) + ' • Load ' + (ov.load || '—');
   const wgs = ov.wg_status || {};
   const wgIfs = wgs.interfaces || [];
   const wgNames = (ov.wg_ifaces || '').trim() || wgIfs.map(i => i.name).join(' ') || 'none';
@@ -758,10 +676,10 @@ function renderOverviewMetrics(ov) {
     $('wg-badge').textContent = 'Connected';
     $('wg-badge').className = 'badge green';
   } else if ((wgs.configured_count || 0) > 0) {
-    $('wg-badge').textContent = 'Configured';
+    $('wg-badge').textContent = 'Not connected';
     $('wg-badge').className = 'badge amber';
   } else {
-    $('wg-badge').textContent = 'Standby';
+    $('wg-badge').textContent = 'Not set up';
     $('wg-badge').className = 'badge blue';
   }
   $('wg-peer').textContent = firstPeer
@@ -777,18 +695,18 @@ function renderOverviewMetrics(ov) {
     const sdActive = !!sd.active;
     const sdBadge = $('sdns-badge');
     if (sdActive) {
-      sdBadge.textContent = `Active (${sd.rules_count || 0} rules)`;
+      sdBadge.textContent = 'On';
       sdBadge.className = 'badge green';
     } else if (!sd.enabled) {
-      sdBadge.textContent = 'Disabled';
+      sdBadge.textContent = 'Off';
       sdBadge.className = 'badge gray';
     } else {
       sdBadge.textContent = 'Paused (' + (sd.reason || 'idle') + ')';
       sdBadge.className = 'badge amber';
     }
-    const activeSummary = (sd.sites || []).map(x => `${x.domain} -> ${x.server}`);
-    if (sd.ts_domain && sd.ts_dns) activeSummary.push(`${sd.ts_domain} -> ${sd.ts_dns}`);
-    $('sdns-summary').textContent = activeSummary.length ? activeSummary.join(' • ') : 'No forwarding rules configured';
+    const activeSummary = (sd.sites || []).map(x => `${x.domain}: ${x.server}`);
+    if (sd.ts_domain && sd.ts_dns) activeSummary.push(`${sd.ts_domain}: ${sd.ts_dns}`);
+    $('sdns-summary').textContent = activeSummary.length ? activeSummary.join(', ') : 'No names set up yet.';
     if (!window._sdnsInit) {
       $('sdns-enabled').checked = sd.enabled !== false;
       renderDnsSites(sd.sites || []);
@@ -815,92 +733,10 @@ function renderOverviewMetrics(ov) {
     ban.classList.add('hidden');
   }
 
-  LAST_CLIENTS = ov.clients || [];
-  $('clients-count').textContent = String(LAST_CLIENTS.length);
-  renderClientsTable($('client-filter').value);
-}
-
-function renderClientsTable(q = '') {
-  const f = q.toLowerCase();
-  const list = LAST_CLIENTS.filter(c =>
-    !f || (c.host || '').toLowerCase().includes(f) || (c.ip || '').includes(f) || (c.mac || '').toLowerCase().includes(f)
-  );
-  $('clients-tbody').innerHTML = list.length
-    ? list.map(c => {
-        const isWifi = c.conn === 'wifi';
-        const link = isWifi
-          ? `${wifiBarsSvg(c.signal)}<span class="mono sm">${esc(c.signal)} dBm${c.rate ? ' · ' + Math.round(Number(c.rate)) + 'M' : ''}</span>`
-          : `<span class="badge ${c.state === 'active' ? 'blue' : 'gray'}">Wired ${c.state === 'active' ? 'Active' : 'Idle'}</span>`;
-        const traffic = isWifi && (Number(c.rx_bytes) > 0 || Number(c.tx_bytes) > 0)
-          ? `<div class="mono sm">↓${fmtBytes(c.tx_bytes)}</div><div class="mono sm">↑${fmtBytes(c.rx_bytes)}</div><div class="muted" style="font-size:10.5px;">${fmtUptime(c.connected_sec)}</div>`
-          : `<span class="muted sm">—</span>`;
-        return `<tr>
-          <td><strong>${esc(c.host)}</strong><div class="muted mono" style="font-size:10.5px;">${esc(c.mac)}</div></td>
-          <td><code>${esc(c.ip)}</code></td>
-          <td>${link}</td>
-          <td>${traffic}</td>
-        </tr>`;
-      }).join('')
-    : '<tr><td colspan="4" class="muted">No matching active LAN/Wi-Fi devices</td></tr>';
-}
-$('client-filter').oninput = (e) => renderClientsTable(e.target.value);
-
-function updateBwChart(ov) {
-  const rx = Number(ov.rx_bytes) || 0;
-  const tx = Number(ov.tx_bytes) || 0;
-  const now = Date.now();
-  $('tr-dev-badge').textContent = ov.traffic_dev || 'eth1';
-  $('tot-rx').textContent = fmtBytes(rx);
-  $('tot-tx').textContent = fmtBytes(tx);
-  $('tot-ts-rx').textContent = fmtBytes(ov.ts_rx_bytes);
-  $('tot-ts-tx').textContent = fmtBytes(ov.ts_tx_bytes);
-
-  let rxMbps = 0, txMbps = 0;
-  const dev = ov.traffic_dev || 'eth1';
-  if (BW.prevDev === dev && BW.prevTs !== null && now > BW.prevTs && rx >= BW.prevRx && tx >= BW.prevTx) {
-    const dt = (now - BW.prevTs) / 1000;
-    if (dt >= 0.5) {
-      rxMbps = Math.min(300, ((rx - BW.prevRx) * 8) / (dt * 1e6));
-      txMbps = Math.min(300, ((tx - BW.prevTx) * 8) / (dt * 1e6));
-    }
-  }
-  BW.prevDev = dev; BW.prevRx = rx; BW.prevTx = tx; BW.prevTs = now;
-  LAST_STATE.bw = { rx: rxMbps, tx: txMbps };
-  BW.rxHist.push(rxMbps); BW.rxHist.shift();
-  BW.txHist.push(txMbps); BW.txHist.shift();
-  BW.peak = Math.max(BW.peak, rxMbps, txMbps);
-
-  $('tr-rx').textContent = rxMbps.toFixed(2);
-  $('tr-tx').textContent = txMbps.toFixed(2);
-  $('tr-peak-badge').textContent = 'Peak ' + BW.peak.toFixed(1) + 'M';
-
-  const maxVal = Math.max(1, ...BW.rxHist, ...BW.txHist) * 1.15;
-  $('chart-y-max').textContent = maxVal >= 10 ? Math.round(maxVal) + 'M' : maxVal.toFixed(1) + 'M';
-  $('chart-y-mid').textContent = (maxVal / 2) >= 10 ? Math.round(maxVal / 2) + 'M' : (maxVal / 2).toFixed(1) + 'M';
-
-  const x0 = 36, xW = 382;
-  const toPath = (arr) => arr.map((v, i) => {
-    const x = x0 + (i / (arr.length - 1)) * xW;
-    const y = 96 - (v / maxVal) * 80;
-    return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-
-  const pRx = toPath(BW.rxHist);
-  const pTx = toPath(BW.txHist);
-  $('path-rx').setAttribute('d', pRx);
-  $('path-tx').setAttribute('d', pTx);
-  $('path-rx-area').setAttribute('d', pRx + ` L${x0 + xW},96 L${x0},96 Z`);
-  $('path-tx-area').setAttribute('d', pTx + ` L${x0 + xW},96 L${x0},96 Z`);
 }
 
 function renderModeBadges(fm) {
-  const mode = fm.mode || 'travel';
-  ACTIVE_ROUTER_MODE = mode;
-  const label = MODE_NAMES[mode] || mode;
-  const col = mode === 'travel' ? 'blue' : (mode === 'krones_l2' ? 'red' : (mode === 'krones_machine' ? 'green' : 'amber'));
-  $('kpi-mode').textContent = label;
-  $('kpi-mode-tag').textContent = mode === 'travel' ? 'WAN' : 'OT';
-  $('kpi-mode-tag').className = 'badge ' + col;
+  ACTIVE_ROUTER_MODE = fm.mode || 'travel';
 }
 
 function renderTailscaleSummary(ts) {
@@ -930,18 +766,18 @@ function renderRadio(ap) {
   $('turbo-state-badge').textContent = isTurbo ? 'On' : 'Off';
   $('turbo-state-badge').className = 'badge ' + (isTurbo ? 'turbo' : 'gray');
   $('wifi-turbo-btn').classList.toggle('active', isTurbo);
-  $('wifi-turbo-btn-txt').textContent = isTurbo ? ('Disable TURBO RF (Restore ' + (ap.prev_country || '00') + ')') : 'Enable TURBO RF';
+  $('wifi-turbo-btn-txt').textContent = isTurbo ? 'Turn TURBO RF off' : 'Turn TURBO RF on';
 
   $('rf-country').textContent = (ap.live_country || ap.country || '—') + (isTurbo ? ' (36 dBm cap)' : '');
   $('rf-country').className = 'mono' + (isTurbo ? ' turbo-txt' : '');
   $('rf-txpower').textContent = (ap.live_txpower || '—') + ' dBm' + (ap.live_txpower_mw && ap.live_txpower_mw !== '—' ? ` (${ap.live_txpower_mw} mW)` : '');
   $('rf-max-txp').textContent = (ap.max_txpower || '20') + ' dBm (Ch 1–' + (ap.max_channel || 11) + ')';
   const chLabel = (ap.live_channel && ap.channel && ap.channel !== 'auto' && String(ap.live_channel) !== String(ap.channel))
-    ? `Ch ${ap.live_channel} (locked; UCI ${ap.channel}) • ${ap.htmode || 'HT20'}`
+    ? `Ch ${ap.live_channel} (saved: ${ap.channel}), ${ap.htmode || 'HT20'}`
     : `Ch ${ap.live_channel || ap.channel || '—'} • ${ap.htmode || 'HT20'}`;
   $('rf-chan-live').textContent = chLabel;
   $('rf-noise').textContent = (ap.noise || '—') + ' dBm';
-  $('rf-dist-live').textContent = ap.distance > 0 ? (ap.distance + 'm Long-Range') : 'Standard (0m)';
+  $('rf-dist-live').textContent = ap.distance > 0 ? (ap.distance + ' m') : 'Normal';
 
   if (LAST_SCAN_APS.length > 0) renderSpectrumPanel();
 }
@@ -959,14 +795,14 @@ $('wifi-turbo-btn').onclick = async () => {
         distance: consent.distance,
         agreed: true
       });
-      if (r.rc !== 0) { toast(r.output || 'Failed to enable Turbo RF', 'error', 5000); return; }
+      if (r.rc !== 0) { toast(r.output || 'The router refused this.', 'error', 5000); return; }
       LAST_AP = { ...LAST_AP, turbo: true, country: 'PA', live_country: 'PA', distance: Number(consent.distance) || 0 };
       renderRadio(LAST_AP);
       renderSettings();
-      toast(r.output || 'TURBO RF Activated!', 'turbo', 5500);
+      toast('TURBO RF is on', 'turbo', 5500);
       setTimeout(() => { refreshFast(); refreshSecondary(); }, 5500);
     } catch (e) {
-      toast('Turbo RF error: ' + e.message, 'error');
+      toast(e.message, 'error');
     } finally {
       $('wifi-turbo-btn').disabled = false;
     }
@@ -974,13 +810,14 @@ $('wifi-turbo-btn').onclick = async () => {
     $('wifi-turbo-btn').disabled = true;
     try {
       const r = await ubus('luci.poaui', 'wifi_turbo', { enable: false, agreed: false });
+      if (r.rc) return toast(r.output || 'The router refused this. TURBO RF is still on.', 'error');
       LAST_AP = { ...LAST_AP, turbo: false, country: r.country || LAST_AP.prev_country || '00', live_country: r.country || '00', distance: Number(r.distance) || 0 };
       renderRadio(LAST_AP);
       renderSettings();
-      toast(r.output || 'TURBO RF disabled', 'success', 4500);
+      toast('TURBO RF is off', 'success', 4500);
       setTimeout(() => { refreshFast(); refreshSecondary(); }, 5500);
     } catch (e) {
-      toast('Error disabling Turbo RF: ' + e.message, 'error');
+      toast(e.message, 'error');
     } finally {
       $('wifi-turbo-btn').disabled = false;
     }
@@ -990,8 +827,7 @@ $('wifi-turbo-btn').onclick = async () => {
 function renderBlueprintNow() {
   if (!window.PoaTopo) return;
   const isLive = SELECTED_MODE === ACTIVE_ROUTER_MODE;
-  $('bp-stage-badge').textContent = isLive ? 'Active on Router' : 'Preview (Click Apply)';
-  $('bp-stage-badge').className = 'badge ' + (isLive ? 'green' : 'amber');
+  $('bp-stage-badge').textContent = isLive ? 'This is how it works now' : 'This is how it would work';
   PoaTopo.renderModeBlueprint($('mode-blueprint-wrap'), {
     mode: SELECTED_MODE,
     ot_ip: $('fm-ip').value.trim(),
@@ -1005,18 +841,18 @@ function renderBlueprintNow() {
 // What is wrong with a line's addresses, or ''
 function otInputError(mode, ip, mask, gw, routes) {
   let msg = '';
-  if (!validIpv4(ip)) msg = 'Invalid Technician IPv4 address (e.g. 192.168.0.240).';
-  else if (!validNetmask(mask)) msg = 'Invalid contiguous Netmask (e.g. 255.255.255.0, /1 to /30).';
-  else if (!validHostInSubnet(ip, mask)) msg = 'Technician IP must be a valid host address (not network or broadcast).';
+  if (!validIpv4(ip)) msg = 'Your address is not valid. Example: 192.168.0.240.';
+  else if (!validNetmask(mask)) msg = 'The netmask is not valid. Example: 255.255.255.0.';
+  else if (!validHostInSubnet(ip, mask)) msg = 'Your address is the first or last of this network, which no device may use.';
   else if (mode === 'krones_line' && gw) {
-    if (!validIpv4(gw)) msg = 'Invalid Line Gateway IPv4 address.';
-    else if (!validHostInSubnet(gw, mask)) msg = 'Line Gateway must be a valid host address.';
-    else if (!sameSubnet(ip, gw, mask)) msg = 'Line Gateway must be inside the same subnet as Technician IP.';
-    else if (gw === ip) msg = 'Line Gateway cannot equal Technician IP.';
+    if (!validIpv4(gw)) msg = 'The gateway is not a valid address.';
+    else if (!validHostInSubnet(gw, mask)) msg = 'The gateway is the first or last address of this network, which no device may use.';
+    else if (!sameSubnet(ip, gw, mask)) msg = 'The gateway and your address are not in the same network.';
+    else if (gw === ip) msg = 'The gateway and your address are the same.';
   }
   if (!msg && mode === 'krones_line' && routes) {
     const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
-    if (bad) msg = `Invalid CIDR in Extra Line Subnets: '${bad}' (e.g. 10.50.0.0/16).`;
+    if (bad) msg = `'${bad}' is not a network. Example: 10.50.0.0/16.`;
   }
   return msg;
 }
@@ -1048,8 +884,11 @@ function updateOtFormVisibility() {
   $('ot-line-fields').classList.toggle('hidden', m !== 'krones_line');
   $('ot-none-hint').classList.toggle('hidden', m !== 'travel' && m !== 'krones_l2');
   $('ot-none-hint').textContent = m === 'krones_l2'
-    ? 'L2 Bridge needs no IP on the router. Set a static IP on your laptop.'
-    : 'Travel Mode needs no OT settings. Pick a Krones mode above to set the technician IP.';
+    ? 'The router needs no address in this mode. Set a static address on your laptop.'
+    : 'Travel needs no addresses.';
+  $('fm-probe-btn').classList.toggle('hidden', m !== 'krones_machine');
+  $('fm-scan-btn').classList.toggle('hidden', m === 'travel' || m === 'krones_l2');
+  $('fm-save-box').classList.toggle('hidden', m === 'travel' || m === 'krones_l2');
   updateOtPreview();
   validateOtInputs();
   renderBlueprintNow();
@@ -1060,7 +899,7 @@ function updateOtPreview() {
   const parts = ip.split('.');
   if (parts.length === 4) {
     const pfx = parts.slice(0, 3).join('.');
-    $('ot-preview-pill').textContent = `PLC ${pfx}.2 • HMI ${pfx}.250`;
+    $('ot-preview-pill').textContent = SELECTED_MODE === 'krones_machine' ? `The PLC is usually at ${pfx}.2 and the HMI at ${pfx}.250.` : '';
   }
 }
 ['fm-ip', 'fm-mask', 'fm-gw', 'fm-routes'].forEach(id => {
@@ -1093,6 +932,7 @@ function renderKrones(fm) {
   } else if (!window._lastActiveMode) {
     window._lastActiveMode = fm.mode || 'travel';
   }
+  setText('ev-mode', MODE_NAMES[fm.mode] || '');
   document.querySelectorAll('.mode-card').forEach(c => {
     const isSel = c.dataset.mode === SELECTED_MODE;
     const isLive = c.dataset.mode === ACTIVE_ROUTER_MODE;
@@ -1111,8 +951,8 @@ function renderKrones(fm) {
   if (owSel) {
     const prevOw = owSel.value;
     const lineProfs = profs.filter(p => p.mode === 'krones_line');
-    owSel.innerHTML = '<option value="">New Line Profile</option>' + lineProfs.map(p =>
-      `<option value="${esc(p.id)}">Update: ${esc(p.name)}</option>`
+    owSel.innerHTML = '<option value="">A new line</option>' + lineProfs.map(p =>
+      `<option value="${esc(p.id)}">Replace ${esc(p.name)}</option>`
     ).join('');
     if (prevOw && lineProfs.some(p => p.id === prevOw)) owSel.value = prevOw;
   }
@@ -1126,7 +966,7 @@ function renderVpn(ts) {
 
   $('ts-ip').textContent = (self.TailscaleIPs && self.TailscaleIPs[0]) || '—';
   $('ts-dnsname').textContent = (self.DNSName || '—').replace(/\.$/, '');
-  $('ts-host').textContent = (self.HostName || '—') + (self.Relay ? (' • DERP ' + self.Relay.toUpperCase()) : '');
+  $('ts-host').textContent = (self.HostName || '—') + (self.Relay ? (', relay ' + self.Relay.toUpperCase()) : '');
   $('ts-ver').textContent = ts.version || '—';
 
   LAST_PEERS = Object.keys(peers).map(k => peers[k]).sort((a, b) => {
@@ -1135,7 +975,7 @@ function renderVpn(ts) {
   });
 
   const onlineCnt = LAST_PEERS.filter(p => p.Online).length;
-  $('peers-online-badge').textContent = `${onlineCnt} / ${LAST_PEERS.length} Online`;
+  $('peers-online-badge').textContent = `${onlineCnt} of ${LAST_PEERS.length} online`;
 
   let preferredExit = null;
   let firstOnlineExit = null;
@@ -1166,7 +1006,7 @@ function renderPeersTable(q = '') {
     const path = p.Online ? (p.CurAddr ? 'Direct' : (p.Relay ? 'DERP (' + p.Relay + ')' : 'Idle')) : 'Offline';
     const isCurExit = ip === CURRENT_EXIT;
     const act = p.ExitNodeOption
-      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Active Exit' : 'Use Exit'}</button>`
+      ? `<button class="btn xs ${isCurExit ? 'accent' : 'ghost'}" data-set-exit="${esc(isCurExit ? '' : ip)}">${isCurExit ? 'Stop using' : 'Use as exit node'}</button>`
       : '<span class="muted">—</span>';
     return `<tr>
       <td><strong>${esc(p.HostName)}</strong></td>
@@ -1177,7 +1017,7 @@ function renderPeersTable(q = '') {
       <td>${act}</td>
     </tr>`;
   });
-  $('ts-peers-tbody').innerHTML = rows.join('') || '<tr><td colspan="6" class="muted">No matching peers</td></tr>';
+  $('ts-peers-tbody').innerHTML = rows.join('') || '<tr><td colspan="6" class="muted">No device found.</td></tr>';
   $('ts-peers-tbody').querySelectorAll('[data-set-exit]').forEach(btn => {
     btn.onclick = () => applyTailscaleWithExit(btn.dataset.setExit);
   });
@@ -1201,8 +1041,8 @@ $('sdns-save-btn').onclick = async () => {
   const sites = readDnsSites();
   const ts_domain = $('sdns-ts-domain').value.trim();
   const ts_dns = $('sdns-ts-dns').value.trim();
-  await withBusy(btn, 'Syncing...', async () => {
-    setBanner('sdns-msg', 'Saving and syncing Split-DNS...', 'info');
+  await withBusy(btn, 'Saving...', async () => {
+    setBanner('sdns-msg', 'Saving...', 'info');
     try {
       const r = await ubus('luci.poaui', 'split_dns_set', {
         enabled,
@@ -1212,16 +1052,13 @@ $('sdns-save-btn').onclick = async () => {
       });
       if (r && r.rc === 0) {
         window._sdnsInit = false;
-        setBanner('sdns-msg', r.output || 'Split-DNS saved and synced.', 'success');
-        toast('Split-DNS settings saved', 'success');
+        setBanner('sdns-msg', 'Saved.', 'success');
         refreshFast();
       } else {
-        setBanner('sdns-msg', (r && r.output) || 'Failed to save Split-DNS settings.', 'error');
-        toast((r && r.output) || 'Split-DNS save failed', 'error');
+        setBanner('sdns-msg', (r && r.output) || 'The router refused this.', 'error');
       }
     } catch (e) {
-      setBanner('sdns-msg', 'Split-DNS save error: ' + (e.message || e), 'error');
-      toast('Split-DNS save error', 'error');
+      setBanner('sdns-msg', NO_ANSWER, 'error');
     }
   });
 };
@@ -1253,11 +1090,11 @@ function renderSpectrumPanel() {
   $('spec-best-wrap').classList.remove('hidden');
   const btn = $('spec-apply-best');
   if (repLocked) {
-    btn.textContent = `Save Ch ${sp.bestChannel} (after Repeater)`;
-    btn.title = `Single-radio router is locked to "${rep.ssid || 'upstream'}" while Repeater is connected; Ch ${sp.bestChannel} takes effect after Disconnect.`;
+    btn.textContent = `Save channel ${sp.bestChannel} for later`;
+    btn.title = `The router has one radio and follows '${rep.ssid || 'the internet Wi-Fi'}'. Channel ${sp.bestChannel} is used after you disconnect from it.`;
   } else {
-    btn.textContent = `Apply Cleanest Ch ${sp.bestChannel}`;
-    btn.title = `Switch POA-WRT AP to cleanest Channel ${sp.bestChannel}`;
+    btn.textContent = `Use channel ${sp.bestChannel}, the quietest`;
+    btn.title = '';
   }
 }
 
@@ -1277,7 +1114,7 @@ async function runWifiScan() {
     $('spec-ap-count').textContent = raw.length + ' access points';
 
     renderSpectrumPanel();
-  } catch (e) { toast('Scan error: ' + e.message, 'error'); }
+  } catch (e) { toast(e.message, 'error'); }
   finally {
     SCAN_IN_FLIGHT = false;
     renderHome();
@@ -1292,18 +1129,16 @@ $('spec-apply-best').onclick = async () => {
   await withBusy($('spec-apply-best'), 'Switching...', async () => {
     const rep = LAST_STATE.rep || {};
     const repLocked = !!rep.connected;
-    const r = await ubus('luci.poaui', 'ap_set', { channel: String(LAST_BEST_CH) });
-    if (r.rc !== 0) {
-      setBanner('radio-msg', r.output || 'Failed to switch channel', 'error');
-      return toast(r.output || 'Channel switch failed', 'error');
-    }
+    let r;
+    try {
+      r = await ubus('luci.poaui', 'ap_set', { channel: String(LAST_BEST_CH) });
+    } catch (e) { return setBanner('radio-msg', NO_ANSWER, 'error'); }
+    if (r.rc !== 0) return setBanner('radio-msg', r.output || 'The router refused this.', 'error');
     if (repLocked) {
-      const msg = `Saved Ch ${LAST_BEST_CH} in config — radio0 stays locked on Ch ${LAST_AP.live_channel || '?'} while Repeater "${rep.ssid || 'upstream'}" is connected. It activates after Disconnect.`;
-      setBanner('radio-msg', msg, 'warn');
-      toast(msg, 'warn', 6000);
+      const msg = `Saved. The router stays on channel ${LAST_AP.live_channel || '?'} while it is connected to '${rep.ssid || 'the internet Wi-Fi'}', and uses channel ${LAST_BEST_CH} after that.`;
+      setBanner('radio-msg', msg, 'info');
     } else {
-      setBanner('radio-msg', `Switching AP to Channel ${LAST_BEST_CH} (radio reload ~5s)...`, 'info');
-      toast(r.output || ('Switched AP to Channel ' + LAST_BEST_CH), 'success');
+      setBanner('radio-msg', `Switching to channel ${LAST_BEST_CH}. The Wi-Fi drops for about 5 seconds.`, 'info');
     }
     setTimeout(() => { refreshFast(); refreshSecondary(); }, 4500);
   });
@@ -1312,7 +1147,7 @@ $('spec-apply-best').onclick = async () => {
 $('rep-rand-mac').onclick = () => {
   const bytes = [0x02, ...Array.from({ length: 5 }, () => Math.floor(Math.random() * 256))];
   $('rep-mac').value = bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':');
-  toast('Generated random locally-administered MAC', 'info', 2200);
+  toast('Random address filled in', 'info', 2200);
 };
 
 // Follows an attempt to join until it works, fails or takes too long; Home and Settings show it
@@ -1375,7 +1210,7 @@ function startRepeaterMonitor(targetSsid) {
 // Starts joining a network and follows it. Returns '' once started, or what is wrong.
 async function joinWifi(net) {
   const { ssid, password, encryption, channel, bssid, macaddr } = net;
-  if (!ssid) return 'Enter or select an upstream Wi-Fi network first.';
+  if (!ssid) return 'Choose a Wi-Fi first.';
   if (encryption === 'none') {
     // Anybody can open a network with a known name, and joining it would replace the saved password
     if (isSavedNet(ssid, false) && !await showConfirm(`Join '${ssid}' without a password?`,
@@ -1388,7 +1223,7 @@ async function joinWifi(net) {
   }
   try {
     const r = await ubus('luci.repeater', 'connect', { ssid, password, encryption, channel, bssid, macaddr });
-    if (r.rc !== 0) return r.output || 'Failed to start repeater connection.';
+    if (r.rc !== 0) return r.output || 'The router could not start connecting.';
   } catch (e) { return e.message; }
   startRepeaterMonitor(ssid);
   return '';
@@ -1407,58 +1242,61 @@ $('rep-disc-btn').onclick = async () => {
 
 // Krones OT & Smart Auto-Mode
 const SMART_TYPE_LABELS = {
-  idle: 'Not Scanned',
-  no_cable: 'No Cable (Travel)',
-  wan_dhcp: 'DHCP WAN (IT/Hotel)',
-  krones_line: 'Krones Line OT',
-  krones_machine: 'Krones Machine PROFINET',
-  unknown_ot_silent: 'Unknown / Silent OT'
+  idle: 'Not checked yet',
+  no_cable: 'No cable',
+  wan_dhcp: 'A network with internet',
+  krones_line: 'A production line',
+  krones_machine: 'A single machine',
+  unknown_ot_silent: 'Unknown, nothing answers'
 };
 
 function renderSmartMode(sm) {
   if (!sm) return;
   const pol = sm.policy || 'suggest';
   const st = sm.state || {};
-  $('smart-daemon-badge').textContent = sm.daemon_running ? 'poa-smartd: ON' : 'poa-smartd: OFF';
-  $('smart-daemon-badge').className = 'badge mono ' + (sm.daemon_running ? 'green' : 'gray');
-  $('smart-policy-ctrl').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.spol === pol));
+  const stopped = pol !== 'off' && sm.daemon_running === false;
+  setText('ev-auto', stopped ? 'Not running' : ({ auto: 'On', suggest: 'Only suggests', off: 'Off' }[pol] || pol));
+  $('ev-auto').classList.toggle('bad', stopped);
+  $('smart-policy-ctrl').querySelectorAll('.seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.spol === pol);
+    b.setAttribute('aria-pressed', String(b.dataset.spol === pol));
+  });
   $('smart-revert-chk').checked = sm.revert_unplug !== false;
 
-  $('sm-link').textContent = st.eth1_carrier === 1 ? 'UP (Connected)' : 'DOWN (No Cable)';
-  $('sm-link').className = 'mono' + (st.eth1_carrier === 1 ? '' : ' muted');
+  $('sm-link').textContent = st.eth1_carrier === 1 ? 'Plugged in' : 'No cable';
   $('sm-type').textContent = SMART_TYPE_LABELS[st.detected_type] || st.detected_type || '—';
   $('sm-rec').textContent = st.recommended_mode ? (MODE_NAMES[st.recommended_mode] || st.recommended_mode) : '—';
-  $('sm-conf').textContent = (st.confidence || 'none').toUpperCase();
-  $('sm-act').textContent = st.action_taken || 'none';
-  $('sm-evidence').textContent = st.evidence || 'Plug a cable into eth1 or click Detect Connected Network.';
+  $('sm-conf').textContent = ({ high: 'Sure', medium: 'Fairly sure', low: 'Not sure' }[st.confidence] || '—');
+  $('sm-act').textContent = st.action_taken || '—';
+  $('sm-evidence').textContent = st.evidence || 'Plug a cable into the WAN port, then press Detect. The router only listens and asks; L2 PROFINET never starts by itself.';
 
   const hasConflict = (st.recommended_mode === 'krones_line' || st.recommended_mode === 'krones_machine') && !st.suggested_ip;
   const diffLine = st.recommended_mode === 'krones_line' && ACTIVE_ROUTER_MODE === 'krones_line' && st.suggested_gw && st.suggested_gw !== ((LAST_STATE.fm && LAST_STATE.fm.ot_gateway) || '');
   const needsApply = !!(st.recommended_mode && st.confidence && st.confidence !== 'none' && !hasConflict && (st.recommended_mode !== ACTIVE_ROUTER_MODE || diffLine));
   const applyBtn = $('smart-apply-rec-btn');
   applyBtn.classList.toggle('hidden', !needsApply);
-  if (needsApply) applyBtn.textContent = 'Apply ' + (MODE_NAMES[st.recommended_mode] || st.recommended_mode);
+  if (needsApply) applyBtn.textContent = 'Switch to ' + (MODE_NAMES[st.recommended_mode] || st.recommended_mode);
 
   const hist = st.history || [];
   $('smart-history').innerHTML = hist.length
     ? hist.map(h => {
         const dt = h.ts ? new Date(h.ts * 1000).toLocaleTimeString() : '—';
-        return `<div class="smart-hist-item">
-          <div><span class="mono muted">${esc(dt)}</span> · <strong>${esc(SMART_TYPE_LABELS[h.type] || h.type)}</strong></div>
-          <span class="badge gray">${esc(h.action || '—')}</span>
-        </div>`;
+        return `<div class="home-row"><span class="home-row-txt"><strong>${esc(SMART_TYPE_LABELS[h.type] || h.type)}</strong><span class="home-sub">${esc([dt, h.action].filter(Boolean).join(', '))}</span></span></div>`;
       }).join('')
-    : '<div class="muted sm">No detection events recorded yet.</div>';
+    : '<p class="home-row home-sub">Nothing yet.</p>';
 }
 
 async function saveSmartConfig(policy, revert) {
   try {
     const r = await ubus('luci.poaui', 'smart_config', { policy, revert_unplug: revert });
-    toast(r.output || 'Smart Auto-Mode updated', 'success', 2600);
+    toast(r.rc ? (r.output || 'The router refused this.') : 'Saved', r.rc ? 'error' : 'success', 2600);
     LAST_SEC_TS = 0;
     refreshFast();
     refreshSecondary();
-  } catch (e) { toast('Smart config error: ' + e.message, 'error'); }
+  } catch (e) {
+    toast(e.message, 'error');
+    renderSmartMode(LAST_SMART); // the switches show what the router has
+  }
 }
 
 $('smart-policy-ctrl').querySelectorAll('.seg-btn').forEach(b => {
@@ -1471,22 +1309,18 @@ $('smart-revert-chk').onchange = () => {
 
 $('smart-detect-btn').onclick = async () => {
   const btn = $('smart-detect-btn');
-  btn.disabled = true;
-  btn.textContent = 'Scanning eth1...';
+  await withBusy(btn, 'Looking...', async () => {
   try {
     const r = await ubusPollJob('luci.poaui-diag', 'smart_detect', { apply: false });
     if (r.state) {
       LAST_SMART.state = r.state;
       renderSmartMode(LAST_SMART);
-      toast('Smart Detect: ' + (SMART_TYPE_LABELS[r.state.detected_type] || r.state.detected_type), 'info', 3500);
-    }
+      toast('On the WAN cable: ' + (SMART_TYPE_LABELS[r.state.detected_type] || r.state.detected_type), 'info', 3500);
+    } else toast(r.pending ? 'This takes longer than usual. Look again in a moment.' : (r.output || 'The router found nothing.'), 'warn');
     LAST_SEC_TS = 0;
     refreshFast();
-  } catch (e) { toast('Smart detect error: ' + e.message, 'error'); }
-  finally {
-    btn.disabled = false;
-    btn.textContent = 'Detect Connected Network';
-  }
+  } catch (e) { toast(e.message, 'error'); }
+  });
 };
 
 async function applySmartRecommendation() {
@@ -1494,7 +1328,7 @@ async function applySmartRecommendation() {
   const rec = st.recommended_mode || LAST_STATE.ov.smart_recommended;
   if (!rec) return;
   if ((rec === 'krones_line' || rec === 'krones_machine') && !st.suggested_ip) {
-    toast('IP conflict detected — choose a free technician IP manually before applying.', 'error', 5500);
+    toast('The address is in use. Choose a free one yourself first.', 'error', 5500);
     return;
   }
   let l2Client = '';
@@ -1502,8 +1336,9 @@ async function applySmartRecommendation() {
     l2Client = await pickL2Client();
     if (!l2Client) return;
   }
-  setBanner('fm-status-msg', `Applying recommended mode: ${MODE_NAMES[rec] || rec}...`, 'info');
-  toast('Applying recommended mode: ' + (MODE_NAMES[rec] || rec) + '...', 'info');
+  setBanner('fm-status-msg', `Switching to ${MODE_NAMES[rec] || rec}...`, 'info');
+  $('exp-mode').open = true;
+  $('exp-mode').scrollIntoView({ block: 'start' });
   try {
     const r = await ubusPollJob('luci.fieldmode', 'apply', {
       mode: rec,
@@ -1519,8 +1354,7 @@ async function applySmartRecommendation() {
     LAST_SEC_TS = 0;
     setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
   } catch (e) {
-    setBanner('fm-status-msg', 'Apply failed: ' + e.message, 'error');
-    toast('Apply error: ' + e.message, 'error');
+    setBanner('fm-status-msg', e.message + ' Look at the status above before you try again.', 'error');
   }
 }
 $('smart-apply-rec-btn').onclick = applySmartRecommendation;
@@ -1536,14 +1370,14 @@ document.querySelectorAll('.mode-card').forEach(c => {
 
 $('fm-apply-btn').onclick = async () => {
   LINE_TESTED = null; // a test of the previous connection says nothing about this one
-  if (!validateOtInputs()) return toast('Fix invalid OT IP / Netmask before applying', 'error');
+  if (!validateOtInputs()) return $('fm-ip').focus();
   let l2Client = '';
   if (SELECTED_MODE === 'krones_l2') {
     l2Client = await pickL2Client();
     if (!l2Client) return;
   }
-  await withBusy($('fm-apply-btn'), 'Applying...', async () => {
-    setBanner('fm-status-msg', `Applying ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE} (ARP conflict check)...`, 'info');
+  await withBusy($('fm-apply-btn'), 'Switching...', async () => {
+    setBanner('fm-status-msg', `Switching to ${MODE_NAMES[SELECTED_MODE] || SELECTED_MODE}. The router first checks that nobody else has the address...`, 'info');
     try {
     const applyIp = $('fm-ip').value.trim();
     const applyMask = $('fm-mask').value.trim();
@@ -1564,8 +1398,7 @@ $('fm-apply-btn').onclick = async () => {
     if (r.rc === 0) window._fmInit = false;
     setTimeout(() => { refreshFast(); refreshSecondary(); }, 2000);
   } catch (e) {
-      setBanner('fm-status-msg', 'Apply failed: ' + e.message, 'error');
-      toast('Apply error: ' + e.message, 'error');
+      setBanner('fm-status-msg', e.message + ' Look at the status above before you try again.', 'error');
     }
   });
 };
@@ -1573,31 +1406,31 @@ $('fm-apply-btn').onclick = async () => {
 $('fm-probe-btn').onclick = async () => {
   const out = $('fm-probe-out');
   out.classList.remove('hidden');
-  out.innerHTML = '<div class="muted sm">Probing PLC (.2) &amp; HMI VNC (.250)...</div>';
-  await withBusy($('fm-probe-btn'), 'Probing...', async () => {
+  out.innerHTML = '<p class="home-sub">Asking the PLC and the HMI...</p>';
+  await withBusy($('fm-probe-btn'), 'Checking...', async () => {
     try {
       const r = await ubusPollJob('luci.fieldmode', 'probe', { ot_ip: $('fm-ip').value.trim() });
       if (!r || r.error) {
-        out.innerHTML = `<div class="muted sm">${esc((r && r.error) || 'Probe failed')}</div>`;
+        out.innerHTML = `<p class="home-sub">${esc((r && r.error) || 'The check did not run.')}</p>`;
         return;
       }
       const warnHtml = r.warning
         ? `<div class="alert warn" style="grid-column:1 / -1;margin:0 0 8px 0;">${esc(r.warning)}</div>`
         : '';
-      const pill = (ok, t) => `<span class="badge ${ok ? 'green' : 'gray'}">${t} ${ok ? 'OK' : '—'}</span>`;
+      const pill = (ok, t) => `<span class="badge ${ok ? 'green' : 'gray'}">${t}: ${ok ? 'answers' : 'no answer'}</span>`;
       out.innerHTML = warnHtml + `
       <div class="probe-card">
         <div class="probe-head"><strong>PLC</strong><code>${esc(r.plc_ip)}</code></div>
         <div class="btn-row" style="margin-bottom:8px;">${pill(r.plc_ping,'Ping')} ${pill(r.plc_s7,'S7/102')} ${pill(r.plc_http,'HTTP/80')}</div>
-        <a class="btn sm ghost" href="http://${esc(r.plc_ip)}" target="_blank">Open PLC Web ↗</a>
+        <a class="btn sm ghost" href="http://${esc(r.plc_ip)}" target="_blank" rel="noopener noreferrer">Open its web page</a>
       </div>
       <div class="probe-card">
         <div class="probe-head"><strong>HMI (VNC)</strong><code>${esc(r.hmi_ip)}</code></div>
         <div class="btn-row" style="margin-bottom:8px;">${pill(r.hmi_ping,'Ping')} ${pill(r.hmi_vnc,'VNC/5900')}</div>
         <div class="btn-row">
-          <a class="btn sm accent" href="vnc://${esc(r.hmi_ip)}:5900">VNC ↗</a>
-          <button class="btn sm ghost" id="dl-vnc-btn">.vnc</button>
-          <button class="btn sm ghost" id="copy-vnc-btn">Copy</button>
+          <a class="btn sm ghost" href="vnc://${esc(r.hmi_ip)}:5900">Open VNC</a>
+          <button class="btn sm ghost" id="dl-vnc-btn">VNC file</button>
+          <button class="btn sm ghost" id="copy-vnc-btn">Copy address</button>
         </div>
       </div>`;
       const dlBtn = $('dl-vnc-btn');
@@ -1607,8 +1440,7 @@ $('fm-probe-btn').onclick = async () => {
         copyText(r.hmi_ip + ':5900', 'Copied ' + r.hmi_ip + ':5900');
       };
     } catch (e) {
-      out.innerHTML = `<div class="muted sm">Probe error: ${esc(e.message)}</div>`;
-      toast('Probe error: ' + e.message, 'error');
+      out.innerHTML = `<p class="home-sub">${esc(e.message)}</p>`;
     }
   });
 };
@@ -1616,8 +1448,8 @@ $('fm-probe-btn').onclick = async () => {
 $('fm-scan-btn').onclick = async () => {
   const out = $('fm-scan-out');
   out.classList.remove('hidden');
-  out.textContent = 'Checking ARP table & free technician IPs...';
-  await withBusy($('fm-scan-btn'), 'Scanning...', async () => {
+  out.textContent = 'Asking which addresses are in use...';
+  await withBusy($('fm-scan-btn'), 'Looking...', async () => {
     try {
       const ip = $('fm-ip').value.trim() || '192.168.0.240';
       const sub = ip.split('.').slice(0, 3).join('.');
@@ -1627,13 +1459,12 @@ $('fm-scan-btn').onclick = async () => {
       const scanIps = curProf ? curProf.tech_ips : '';
       const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: scanProfId, ips: scanIps });
       if (!r || r.error) {
-        out.textContent = (r && r.error) || 'Scan failed';
+        out.textContent = (r && r.error) || 'The check did not run.';
         return;
       }
-      renderOtScanResult(out, r, curProf ? `Technician Pool (${curProf.name})` : `${r.prefix}.x`);
+      renderOtScanResult(out, r, curProf ? `Technician addresses of ${curProf.name}` : `${r.prefix}.x`);
     } catch (e) {
-      out.textContent = 'Scan error: ' + e.message;
-      toast('Scan error: ' + e.message, 'error');
+      out.textContent = e.message;
     }
   });
 };
@@ -1644,21 +1475,21 @@ function renderOtScanResult(outEl, r, label) {
   const results = Array.isArray(r.results) ? r.results : [];
   let chipsHtml = '';
   if (r.carrier === 0) {
-    chipsHtml = '<span class="muted">No Ethernet cable detected on eth1</span>';
+    chipsHtml = '<span class="muted">There is no cable in the WAN port.</span>';
   } else if (results.length > 0) {
     chipsHtml = results.map((item, idx) => {
       if (item.free) {
-        return `<button class="chip ndc-chip-free mono" data-free-ip="${idx}">${esc(item.ip)} FREE</button>`;
+        return `<button class="chip ndc-chip-free mono" data-free-ip="${idx}">${esc(item.ip)}, free</button>`;
       }
-      return `<span class="chip ndc-chip-busy mono" title="${esc(item.mac ? 'MAC ' + item.mac : 'Responded to ARP')}">${esc(item.ip)} IN USE${item.mac ? ' (' + esc(item.mac) + ')' : ''}</span>`;
+      return `<span class="chip ndc-chip-busy mono" title="${esc(item.mac ? 'MAC ' + item.mac : 'Responded to ARP')}">${esc(item.ip)}, in use${item.mac ? ' (' + esc(item.mac) + ')' : ''}</span>`;
     }).join('');
   } else {
     chipsHtml = freeList.map((x, idx) =>
       `<button class="chip ndc-chip-free mono" data-free-ip-fb="${idx}">${esc(x)}</button>`
-    ).join('') || '<span class="muted">All candidate IPs responded or probe errored</span>';
+    ).join('') || '<span class="muted">No free address found.</span>';
   }
-  const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || `<span class="muted">None in ${esc(pDev)} ARP cache</span>`;
-  outEl.innerHTML = `<div><strong>${esc(label)} on ${esc(pDev)}:</strong><div class="chip-row" style="margin-top:6px;">${chipsHtml}</div></div><div style="margin-top:10px;"><strong>Active ${esc(pDev)} Neighbors:</strong> ${neigh}</div>`;
+  const neigh = (r.neighbors || []).map(n => `<code>${esc(n.ip)}</code> <span class="muted sm">(${esc(n.mac)})</span>`).join(', ') || `<span class="muted">None seen yet</span>`;
+  outEl.innerHTML = `<div><strong>${esc(label)}</strong><p class="home-sub">Press a free address to use it.</p><div class="chip-row" style="margin-top:6px;">${chipsHtml}</div></div><div style="margin-top:10px;"><strong>Devices seen on this port (${esc(pDev)}):</strong> ${neigh}</div>`;
   outEl.querySelectorAll('[data-free-ip]').forEach(btn => {
     btn.onclick = () => {
       const chosen = results[Number(btn.dataset.freeIp)].ip;
@@ -1706,7 +1537,7 @@ function renderNdcTechChips() {
   const box = $('ndc-tech-chips');
   if (!box) return;
   if (!NDC_TECH_POOL.length) {
-    box.innerHTML = '<span class="muted sm">No technician IPs selected yet — add at least one IP in the subnet.</span>';
+    box.innerHTML = '<span class="muted sm">No address yet. Add at least one that belongs to you.</span>';
     return;
   }
   box.innerHTML = NDC_TECH_POOL.map((ip, idx) => {
@@ -1720,10 +1551,12 @@ function renderNdcTechChips() {
       else NDC_TECH_SELECTED.push(ip);
       renderNdcTechChips();
       const s = currentNdcSheet();
-      if (s) $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+      if (s) $('ndc-m-cnt').textContent = ndcCount(s);
     };
   });
 }
+
+const ndcCount = (s) => `Devices: ${s.devices.length}. Your addresses: ${NDC_TECH_SELECTED.length}.`;
 
 function renderNdcPreview() {
   const s = currentNdcSheet();
@@ -1731,11 +1564,11 @@ function renderNdcPreview() {
   if (!s || !prev) return;
   prev.classList.remove('hidden');
   const m = s.meta || {};
-  $('ndc-m-cust').textContent = [m.customer, m.location].filter(Boolean).join(' • ') || '—';
-  $('ndc-m-plant').textContent = [m.plant_nr, m.description].filter(Boolean).join(' • ') || '—';
+  $('ndc-m-cust').textContent = [m.customer, m.location].filter(Boolean).join(', ') || '—';
+  $('ndc-m-plant').textContent = [m.plant_nr, m.description].filter(Boolean).join(', ') || '—';
   const pfx = window.PoaNdc ? PoaNdc.maskToPrefix(s.netmask) : 0;
-  $('ndc-m-sub').textContent = `${s.subnet_id || '—'} / ${pfx ? '/' + pfx + ' (' + s.netmask + ')' : s.netmask}`;
-  $('ndc-m-gw').textContent = `${s.gateway || 'none'}${s.vlan_id ? ' • VLAN ' + s.vlan_id : ''}`;
+  $('ndc-m-sub').textContent = `${s.subnet_id || '—'}${pfx ? '/' + pfx : ''} (${s.netmask})`;
+  $('ndc-m-gw').textContent = `${s.gateway || 'None'}${s.vlan_id ? ', VLAN ' + s.vlan_id : ''}`;
   $('ndc-name').value = s.suggested_name || '';
   $('ndc-mask').value = s.netmask || '255.255.255.0';
   $('ndc-gw').value = s.gateway || '';
@@ -1747,12 +1580,12 @@ function renderNdcPreview() {
   $('ndc-overwrite-sel').value = twin ? twin.id : '';
   NDC_TECH_POOL = (s.tech_candidates || []).slice();
   NDC_TECH_SELECTED = (s.tech_ips || []).slice();
-  $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+  $('ndc-m-cnt').textContent = ndcCount(s);
   renderNdcTechChips();
 
   const warnBox = $('ndc-warnings');
   if (s.warnings && s.warnings.length) {
-    warnBox.innerHTML = s.warnings.map(w => `<div>• ${esc(w)}</div>`).join('');
+    warnBox.innerHTML = s.warnings.map(w => `<p>${esc(w)}</p>`).join('');
     warnBox.classList.remove('hidden');
   } else {
     warnBox.classList.add('hidden');
@@ -1761,10 +1594,20 @@ function renderNdcPreview() {
   if (stMsg) stMsg.classList.add('hidden');
 }
 
+function clearNdc() {
+  NDC_PARSED = null;
+  NDC_TECH_POOL = [];
+  NDC_TECH_SELECTED = [];
+  $('ndc-file-input').value = '';
+  $('ndc-preview').classList.add('hidden');
+  $('ndc-sheet-row').classList.add('hidden');
+  hideBanner('ndc-status-msg');
+}
+
 async function handleNdcFile(file) {
   if (!file || !window.PoaNdc) return;
   try {
-    setBanner('ndc-status-msg', `Parsing ${file.name}...`, 'info');
+    setBanner('ndc-status-msg', `Reading ${file.name}...`, 'info');
     const buf = await file.arrayBuffer();
     const parsed = await PoaNdc.parseFile(buf, file.name);
     NDC_PARSED = parsed;
@@ -1773,35 +1616,35 @@ async function handleNdcFile(file) {
     const shRow = $('ndc-sheet-row');
     const shSel = $('ndc-sheet-sel');
     if (parsed.sheets.length > 1) {
-      shSel.innerHTML = parsed.sheets.map((sh, i) => `<option value="${i}">${esc(sh.sheetName)} (${sh.devices.length} dev, ${sh.tech_ips.length} tech)</option>`).join('');
+      shSel.innerHTML = parsed.sheets.map((sh, i) => `<option value="${i}">${esc(sh.sheetName)} (${sh.devices.length} devices)</option>`).join('');
       shSel.value = String(NDC_SHEET_IDX);
       shRow.classList.remove('hidden');
     } else {
       shRow.classList.add('hidden');
     }
     renderNdcPreview();
-    toast(`Parsed ${file.name} (${parsed.sheets[NDC_SHEET_IDX].devices.length} devices, ${parsed.sheets[NDC_SHEET_IDX].tech_ips.length} tech IPs)`, 'success', 4200);
   } catch (e) {
-    toast('NDC parse error: ' + (e.message || e), 'error', 6000);
-    setBanner('ndc-status-msg', 'Parse error: ' + (e.message || e), 'error');
+    // Nothing of an earlier file may stay on screen: it would be saved under the wrong name
+    clearNdc();
+    setBanner('ndc-status-msg', `This file could not be read. Choose the Excel or CSV file as Krones exported it. (${e.message || e})`, 'error');
   }
 }
 
 async function saveNdcProfile(autoConnect) {
   const s = currentNdcSheet();
-  if (!s) return toast('Upload a Krones NDC file first', 'warn');
+  if (!s) return toast('Choose the Krones network file first', 'warn');
   const name = $('ndc-name').value.trim();
   const mask = $('ndc-mask').value.trim();
   const gw = $('ndc-gw').value.trim();
   const routes = $('ndc-routes').value.trim();
   const overwriteId = $('ndc-overwrite-sel').value || '';
-  if (!name) return toast('Enter a profile name', 'warn');
-  if (!validNetmask(mask)) return toast('Invalid netmask', 'error');
-  if (gw && (!validIpv4(gw) || !validHostInSubnet(gw, mask))) return toast('Invalid Line Gateway for netmask', 'error');
-  if (!NDC_TECH_SELECTED.length) return toast('Select or add at least one Technician IP', 'warn');
+  if (!name) return toast('Enter a name for the line', 'warn');
+  if (!validNetmask(mask)) return toast('The netmask is not valid.', 'error');
+  if (gw && (!validIpv4(gw) || !validHostInSubnet(gw, mask))) return toast('The gateway does not fit the netmask.', 'error');
+  if (!NDC_TECH_SELECTED.length) return toast('Choose at least one address of your own', 'warn');
   if (routes) {
     const bad = routes.split(/\s+/).filter(Boolean).find(c => !validCidr(c));
-    if (bad) return toast(`Invalid CIDR route: ${bad}`, 'error');
+    if (bad) return toast(`'${bad}' is not a network. Example: 10.50.0.0/16.`, 'error');
   }
 
   const primaryIp = NDC_TECH_SELECTED[0];
@@ -1816,9 +1659,10 @@ async function saveNdcProfile(autoConnect) {
   const vlanId = (s.meta && s.meta.vlan_id) || '';
 
   const btn = autoConnect ? $('ndc-save-connect-btn') : $('ndc-save-btn');
-  await withBusy(btn, autoConnect ? 'Saving & Scanning...' : 'Saving...', async () => {
-    setBanner('ndc-status-msg', 'Saving Krones line profile & device catalog...', 'info');
-    const r = await ubus('luci.fieldmode', 'save_profile', {
+  await withBusy(btn, 'Saving...', async () => {
+    setBanner('ndc-status-msg', 'Saving...', 'info');
+    let r;
+    try { r = await ubus('luci.fieldmode', 'save_profile', {
       name: name,
       mode: 'krones_line',
       ot_ip: primaryIp,
@@ -1834,11 +1678,10 @@ async function saveNdcProfile(autoConnect) {
       subnet_id: subnetId,
       line_json: lineJson,
       overwrite_id: overwriteId
-    });
+    }); } catch (e) { r = { rc: 1, output: e.message }; }
     if (!r || r.rc !== 0) {
-      const msg = (r && r.output) || 'Failed to save NDC profile';
+      const msg = (r && r.output) || 'The line was not saved.';
       setBanner('ndc-status-msg', msg, 'error');
-      toast(msg, 'error', 5500);
       return;
     }
 
@@ -1847,8 +1690,8 @@ async function saveNdcProfile(autoConnect) {
     NDC_DIR_PROFILE_ID = savedId;
     NDC_DIR_CATALOG = { schema_version: 1, id: savedId, meta: catObj.meta, tech_ips: NDC_TECH_SELECTED.slice(), devices: catObj.devices };
     NDC_LAST_LOADED_CAT_ID = savedId;
-    setBanner('ndc-status-msg', `Saved '${name}' (${r.devices_count || 0} devices, ${r.tech_ips_count || 0} technician IPs).`, 'success');
-    toast(`Saved Krones line '${name}'`, 'success');
+    setBanner('ndc-status-msg', `Saved '${name}'. Devices: ${r.devices_count || 0}. Your addresses: ${r.tech_ips_count || 0}.`, 'success');
+    toast(`Saved '${name}'`, 'success');
 
     if (autoConnect) {
       LAST_STATE.fm = await ubus('luci.fieldmode', 'status');
@@ -1882,48 +1725,43 @@ async function saveNdcProfile(autoConnect) {
     const ip = $('ndc-tech-add-ip').value.trim();
     const mask = $('ndc-mask').value.trim() || '255.255.255.0';
     const gw = $('ndc-gw').value.trim();
-    if (!validIpv4(ip) || !validHostInSubnet(ip, mask)) return toast('Enter a valid host IPv4 in the line subnet', 'error');
-    if (gw && ip === gw) return toast('Technician IP cannot equal Gateway', 'error');
+    if (!validIpv4(ip) || !validHostInSubnet(ip, mask)) return toast('This address is not valid on this line.', 'error');
+    if (gw && ip === gw) return toast('This is the address of the gateway.', 'error');
     const s = currentNdcSheet();
-    if (s && s.subnet_id && !sameSubnet(ip, s.subnet_id, mask)) return toast('IP is outside line subnet ' + s.subnet_id + '/' + mask, 'error');
+    if (s && s.subnet_id && !sameSubnet(ip, s.subnet_id, mask)) return toast(`This address is outside the line (${s.subnet_id} / ${mask}).`, 'error');
     if (!NDC_TECH_POOL.includes(ip)) NDC_TECH_POOL.push(ip);
     if (!NDC_TECH_SELECTED.includes(ip)) NDC_TECH_SELECTED.push(ip);
     $('ndc-tech-add-ip').value = '';
     renderNdcTechChips();
-    if (s) $('ndc-m-cnt').textContent = `${s.devices.length} dev • ${NDC_TECH_SELECTED.length} tech`;
+    if (s) $('ndc-m-cnt').textContent = ndcCount(s);
   };
   const saveBtn = $('ndc-save-btn');
   if (saveBtn) saveBtn.onclick = () => saveNdcProfile(false);
   const saveConnBtn = $('ndc-save-connect-btn');
   if (saveConnBtn) saveConnBtn.onclick = () => saveNdcProfile(true);
   const clrBtn = $('ndc-clear-btn');
-  if (clrBtn) clrBtn.onclick = () => {
-    NDC_PARSED = null;
-    NDC_TECH_POOL = [];
-    NDC_TECH_SELECTED = [];
-    $('ndc-preview').classList.add('hidden');
-    $('ndc-sheet-row').classList.add('hidden');
-  };
+  if (clrBtn) clrBtn.onclick = clearNdc;
   const dirScanBtn = $('ndc-dir-scan-btn');
   if (dirScanBtn) dirScanBtn.onclick = async () => {
-    if (!NDC_DIR_CATALOG || !(NDC_DIR_CATALOG.tech_ips || []).length) return toast('No technician IPs in this line catalog', 'warn');
+    if (!NDC_DIR_CATALOG || !(NDC_DIR_CATALOG.tech_ips || []).length) return toast('This line file lists no technician addresses.', 'warn');
     const outEl = $('ndc-dir-scan-out');
     outEl.classList.remove('hidden');
-    outEl.textContent = 'Scanning technician pool on eth1...';
+    outEl.textContent = 'Asking which addresses are in use...';
     await withBusy(dirScanBtn, 'Scanning...', async () => {
       const ipsStr = NDC_DIR_CATALOG.tech_ips.join(' ');
       const sub = NDC_DIR_CATALOG.tech_ips[0].split('.').slice(0, 3).join('.');
       const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: NDC_DIR_PROFILE_ID, ips: ipsStr });
       if (!r || r.error) { outEl.textContent = (r && r.error) || 'Scan failed'; return; }
-      renderOtScanResult(outEl, r, 'Technician Pool');
+      renderOtScanResult(outEl, r, 'Technician addresses');
     });
   };
 })();
 
 $('fm-prof-save').onclick = async () => {
   const name = $('fm-prof-name').value.trim();
-  if (!name) return toast('Enter a profile name first', 'warn');
-  if (!validateOtInputs()) return toast('Fix invalid OT IP / Netmask / Gateway before saving', 'error');
+  if (!name) return toast('Enter a name for the line first', 'warn');
+  if (SELECTED_MODE === 'travel') return toast('Choose a line or a machine above first. Travel is not a line.', 'warn');
+  if (!validateOtInputs()) return $('fm-ip').focus();
   try {
     const r = await ubus('luci.fieldmode', 'save_profile', {
       name,
@@ -1934,14 +1772,14 @@ $('fm-prof-save').onclick = async () => {
       ot_routes: SELECTED_MODE === 'krones_line' ? $('fm-routes').value.trim() : ''
     });
     if (!r || r.rc !== 0) {
-      toast((r && r.output) || 'Failed to save profile', 'error', 5000);
+      toast((r && r.output) || 'The line was not saved.', 'error', 5000);
       return;
     }
     $('fm-prof-name').value = '';
-    toast('Profile saved', 'success');
+    toast('Line saved', 'success');
     refreshSecondary();
   } catch (e) {
-    toast('Save profile error: ' + e.message, 'error');
+    toast(e.message, 'error');
   }
 };
 
@@ -1991,125 +1829,6 @@ async function delProfile(id) {
   refreshSecondary();
 }
 
-// Diagnostics (Ping / TCP / DNS / Traceroute)
-function setDiagMode(mode) {
-  ACTIVE_DIAG_MODE = mode;
-  $('diag-mode-ctrl').querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.dmode === mode));
-  $('tool-port-wrap').classList.toggle('hidden', mode !== 'tcp');
-}
-$('diag-mode-ctrl').querySelectorAll('.seg-btn').forEach(b => { b.onclick = () => setDiagMode(b.dataset.dmode); });
-setDiagMode('ping');
-
-window.presetTool = function(h, p, mode = 'ping') {
-  setDiagMode(mode);
-  $('tool-host').value = h;
-  $('tool-port').value = p;
-  $('tool-run-btn').click();
-};
-
-$('tool-run-btn').onclick = async () => {
-  const out = $('tool-out');
-  out.classList.remove('hidden');
-  $('tool-copy-btn').classList.remove('hidden');
-  out.textContent = `Running ${ACTIVE_DIAG_MODE.toUpperCase()} diagnostic...`;
-  await withBusy($('tool-run-btn'), 'Running...', async () => {
-    try {
-      const r = await ubusPollJob('luci.poaui-diag', 'tool_test', {
-        host: $('tool-host').value.trim(),
-        port: ACTIVE_DIAG_MODE === 'tcp' ? $('tool-port').value.trim() : '',
-        mode: ACTIVE_DIAG_MODE
-      });
-      out.textContent = r.output || 'Done';
-    } catch (e) {
-      out.textContent = 'Error: ' + e.message;
-    }
-  });
-};
-$('tool-copy-btn').onclick = () => {
-  copyText($('tool-out').textContent, 'Copied');
-};
-
-// Live Network & Services Inspector
-function renderInspectorTab() {
-  if (!LAST_INSPECT) return;
-  const isSvc = ACTIVE_INSP_TAB === 'services';
-  $('insp-services').classList.toggle('hidden', !isSvc);
-  $('insp-pre').classList.toggle('hidden', isSvc);
-  if (isSvc) {
-    $('insp-services').innerHTML = (LAST_INSPECT.services || []).map(s => `
-      <div class="svc-card">
-        <div>
-          <div class="svc-name">${esc(s.name)}</div>
-          <div class="svc-pid mono">PID ${esc(s.pid)}</div>
-        </div>
-        <span class="badge ${s.running ? 'green' : 'gray'}">${s.running ? 'Running' : 'Stopped'}</span>
-      </div>`).join('');
-  } else if (ACTIVE_INSP_TAB === 'interfaces') {
-    $('insp-pre').textContent = (LAST_INSPECT.interfaces || '') + (LAST_INSPECT.switch_ports ? '\n\n--- Switch Ports ---\n' + LAST_INSPECT.switch_ports : '');
-  } else if (ACTIVE_INSP_TAB === 'routes') {
-    $('insp-pre').textContent = LAST_INSPECT.routes || 'No routes';
-  } else if (ACTIVE_INSP_TAB === 'arp') {
-    $('insp-pre').textContent = LAST_INSPECT.arp || 'ARP table empty';
-  }
-}
-
-async function refreshInspector() {
-  try {
-    LAST_INSPECT = await ubus('luci.poaui', 'net_inspect');
-    renderInspectorTab();
-  } catch (e) { toast('Inspector error: ' + e.message, 'error'); }
-}
-$('insp-refresh-btn').onclick = refreshInspector;
-$('insp-tab-ctrl').querySelectorAll('.seg-btn').forEach(b => {
-  b.onclick = () => {
-    ACTIVE_INSP_TAB = b.dataset.itab;
-    $('insp-tab-ctrl').querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
-    if (!LAST_INSPECT) refreshInspector(); else renderInspectorTab();
-  };
-});
-
-// Live Logs Console (Search + Severity Colors + Auto-Tail + Download)
-function renderLogs() {
-  const q = $('logs-filter').value.trim().toLowerCase();
-  const lines = (LAST_LOGS_RAW || '').split('\n').filter(l => !q || l.toLowerCase().includes(q));
-  $('logs-out').innerHTML = lines.length
-    ? lines.map(l => {
-        let cls = 'log-line';
-        if (/err|fail|crit|denied|drop/i.test(l)) cls += ' log-err';
-        else if (/warn|timeout|retry/i.test(l)) cls += ' log-warn';
-        else if (/up|connected|ready|started|bound/i.test(l)) cls += ' log-ok';
-        return `<div class="${cls}">${esc(l)}</div>`;
-      }).join('')
-    : '<div class="muted">No matching log lines.</div>';
-}
-
-async function fetchLogs() {
-  const n = Number($('logs-lines').value) || 100;
-  const r = await ubus('luci.poaui', 'logs', { lines: n });
-  LAST_LOGS_RAW = r.output || '';
-  renderLogs();
-}
-$('logs-refresh-btn').onclick = fetchLogs;
-$('logs-lines').onchange = fetchLogs;
-$('logs-filter').oninput = renderLogs;
-$('logs-auto-btn').onclick = () => {
-  if (LOG_AUTO_TIMER) {
-    clearInterval(LOG_AUTO_TIMER);
-    LOG_AUTO_TIMER = null;
-    $('logs-auto-btn').textContent = 'Auto-Tail OFF';
-    $('logs-auto-btn').classList.remove('active');
-  } else {
-    fetchLogs();
-    LOG_AUTO_TIMER = setInterval(() => { if (!document.hidden && ACTIVE_TAB === 'system') fetchLogs(); }, 5000);
-    $('logs-auto-btn').textContent = 'Auto-Tail ON (5s)';
-    $('logs-auto-btn').classList.add('active');
-  }
-};
-$('logs-dl-btn').onclick = () => {
-  if (!LAST_LOGS_RAW) return toast('Load logs first', 'warn');
-  saveFile('poa-wrt-system.log', LAST_LOGS_RAW, 'text/plain');
-};
-
 $('sys-reboot-btn').onclick = async () => {
   const ok = await showConfirm('Restart the router?', 'Everyone on it is offline for about a minute.', 'Restart', 'danger');
   if (!ok) return;
@@ -2127,9 +1846,3 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 document.querySelectorAll('[data-goto]').forEach(b => { b.addEventListener('click', () => switchTab(b.dataset.goto)); });
-document.querySelectorAll('[data-tool]').forEach(b => {
-  b.addEventListener('click', () => { const [h, p, m] = b.dataset.tool.split('|'); presetTool(h, p, m); });
-});
-document.querySelectorAll('.mode-card').forEach(c => {
-  c.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); } });
-});

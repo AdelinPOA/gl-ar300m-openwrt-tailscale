@@ -46,6 +46,11 @@ assert.strictEqual(L.activeProfile(machine('192.168.0.240'), 'c').name, 'Packer'
 assert.strictEqual(L.activeProfile(machine('192.168.7.240'), 'c').name, 'Washer', 'the only one with this address');
 assert.strictEqual(L.activeProfile({ mode: 'travel', profiles }, 'a'), null);
 
+// No answer from the router: never green, no buttons, and it says where the router was
+const off = L.lineState({ ov: on, fm: line, tested, profile: profiles[0], offline: { seen: '' } });
+assert.deepStrictEqual([off.kind, off.acts, off.devices], ['offline', [], false]);
+assert(off.color !== 'green' && off.msg.includes('Line 3'), off.msg);
+
 // Guided steps
 const run = (step, kind, msg) => L.runState({ step, kind, msg, name: 'Line 3' });
 assert.strictEqual(run(5, 'bad', 'Unplug the cable. No PLC answers.').title, 'Unplug the cable');
