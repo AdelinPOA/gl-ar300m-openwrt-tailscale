@@ -144,7 +144,8 @@ function move(bssid) {
 	wpa(`ROAM ${ap}`);
 }
 
-function join(net, current) {
+// Not called join: that would hide the built-in join() from the whole file
+function joinSaved(net, current) {
 	note(`Joining the saved network '${net.ssid}'`);
 	if (current && net.ssid == current.ssid) {
 		wpa('ENABLE_NETWORK all');
@@ -178,7 +179,7 @@ function scan() {
 			const u = openUci();
 			const cur = currentNet(u);
 			const net = up.choose(st, knownNets(u), cur, results, apClients(), now());
-			if (net) join(net, cur);
+			if (net) joinSaved(net, cur);
 		}
 	);
 	if (!task) scanning = false;

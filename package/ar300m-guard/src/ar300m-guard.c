@@ -724,10 +724,16 @@ static long get_mem_available_kb(void) {
     return val;
 }
 
+/* Some hotels use 1.1.1.1 for themselves and answer there with their sign-in page for ever, also after
+ * the sign-in. So a sign-in page seen there only counts if the second address of the same service does
+ * not give its real answer either. */
+#define PORTAL_IP       "1.1.1.1"
+#define PORTAL_IP_AGAIN "1.0.0.1"
+
 /* The real 1.1.1.1 redirects to its own start page. Any other address there, also on the same host,
  * is somebody's sign-in page. */
 static bool is_probe_home(const char *url) {
-    static const char *const homes[] = { "https://1.1.1.1", "https://one.one.one.one" };
+    static const char *const homes[] = { "https://1.1.1.1", "https://1.0.0.1", "https://one.one.one.one" };
     for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
         size_t n = strlen(homes[i]);
         if (strncasecmp(url, homes[i], n) != 0) continue;
@@ -738,36 +744,37 @@ static bool is_probe_home(const char *url) {
     return false;
 }
 
+static int http_code(const char *resp) {
+    if (!resp || strncmp(resp, "HTTP/", 5) != 0) return 0;
+    const char *sp = strchr(resp, ' ');
+    return sp ? atoi(sp) : 0;
+}
+
+/* The answer only the real service gives: a redirect to its own start page */
+static bool is_home_redirect(const char *resp) {
+    if (http_code(resp) != 301) return false;
+    const char *p = strchr(resp, '\n');
+    while (p && *p) {
+        p++;
+        if (*p == '\r' || *p == '\n') break;
+        if (strncasecmp(p, "location:", 9) == 0) {
+            const char *loc = p + 9;
+            while (*loc == ' ' || *loc == '\t') loc++;
+            return is_probe_home(loc);
+        }
+        p = strchr(p, '\n');
+    }
+    return false;
+}
+
 /*
  * Classify an HTTP response to GET http://1.1.1.1/ for captive-portal detection.
  * Returns 1 if captive portal detected, 0 otherwise (204 or normal Cloudflare HTTPS redirect).
  */
 static int is_captive_http_response(const char *resp) {
-    if (!resp || resp[0] == '\0') return 0;
-    if (strncmp(resp, "HTTP/", 5) != 0) return 0;
-
-    const char *sp = strchr(resp, ' ');
-    if (!sp) return 0;
-    while (*sp == ' ') sp++;
-    int code = atoi(sp);
-
-    if (code == 204) return 0;
-    if (code == 200 || code == 302 || code == 303 || code == 307 || code == 308) return 1;
-    if (code == 301) {
-        const char *p = strchr(resp, '\n');
-        while (p && *p) {
-            p++;
-            if (*p == '\r' || *p == '\n') break;
-            if (strncasecmp(p, "location:", 9) == 0) {
-                const char *loc = p + 9;
-                while (*loc == ' ' || *loc == '\t') loc++;
-                return is_probe_home(loc) ? 0 : 1;
-            }
-            p = strchr(p, '\n');
-        }
-        return 1;
-    }
-    return 0;
+    int code = http_code(resp);
+    if (code == 301) return is_home_redirect(resp) ? 0 : 1;
+    return code == 200 || code == 302 || code == 303 || code == 307 || code == 308;
 }
 
 static void smart_record_history(struct smart_state *sm, int64_t ts, const char *type,
@@ -1147,6 +1154,8 @@ static int run_self_test(void) {
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/login.html\r\n\r\n") == 1, "301 to a sign-in page on 1.1.1.1 is captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/?mac=1\r\n\r\n") == 1, "301 to 1.1.1.1 with a query is captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.10/\r\n\r\n") == 1, "301 to 1.1.1.10 is captive");
+    CHECK(is_home_redirect("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.0.0.1/\r\n\r\n"), "1.0.0.1 gives its real answer");
+    CHECK(!is_home_redirect("HTTP/1.1 200 OK\r\n\r\n<html>login</html>") && !is_home_redirect(""), "a page or silence is not the real answer");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one.hotel.example/\r\n\r\n") == 1, "301 to a lookalike name is captive");
     CHECK(is_captive_http_response("HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/portal\r\n\r\n") == 1, "302 is captive");
     CHECK(is_captive_http_response("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>login</html>") == 1, "200 HTML is captive");
@@ -1366,6 +1375,8 @@ static enum probe_stage g_probe_stage = PROBE_IDLE;
 static char g_probe_buf[1024];
 static size_t g_probe_buf_len = 0;
 static bool g_probe_tcp_ok = false;
+static bool g_probe_again = false; /* asking PORTAL_IP_AGAIN */
+static bool g_probe_missed = false;
 static int64_t g_last_captive_check = 0;
 
 static enum btn_desired g_btn_desired = BTN_DESIRED_NONE;
@@ -1494,10 +1505,11 @@ static void captive_finish(int captive) {
     probe_finish((g_probe_tcp_ok && !captive) ? 1 : 0, captive);
 }
 
-static bool start_captive_check(bool tcp_ok) {
-    g_probe_tcp_ok = tcp_ok;
-    int fd = start_tcp_connect("1.1.1.1", 80);
+static bool start_captive_check(bool tcp_ok, bool again) {
+    int fd = start_tcp_connect(again ? PORTAL_IP_AGAIN : PORTAL_IP, 80);
     if (fd < 0) return false;
+    g_probe_tcp_ok = tcp_ok;
+    g_probe_again = again;
     g_last_captive_check = monotonic_sec();
     g_probe_stage = PROBE_CAPTIVE_CONN_80;
     g_probe_buf_len = 0;
@@ -1506,6 +1518,33 @@ static bool start_captive_check(bool tcp_ok) {
     uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
     uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
     return true;
+}
+
+/* The answer is in g_probe_buf; empty if there was none */
+static void captive_judge(void) {
+    if (!g_probe_again) {
+        int captive = is_captive_http_response(g_probe_buf);
+        if (captive) {
+            probe_cancel();
+            if (start_captive_check(g_probe_tcp_ok, true)) return;
+            g_probe_buf[0] = '\0';
+        } else {
+            g_probe_missed = false;
+            captive_finish(0);
+            return;
+        }
+    }
+    if (is_home_redirect(g_probe_buf)) {
+        g_probe_missed = false;
+        probe_finish(1, 0);
+    } else if (g_probe_buf[0] == '\0' && g_state.internet_ok && !g_probe_missed) {
+        /* One lost answer on a slow network is no reason to ask for a sign-in: look again next time */
+        g_probe_missed = true;
+        g_last_captive_check = 0;
+        probe_finish(1, 0);
+    } else {
+        captive_finish(1);
+    }
 }
 
 static void probe_advance_after_fail(void) {
@@ -1530,7 +1569,7 @@ static void probe_advance_after_fail(void) {
     }
 
     if (failed == PROBE_FALLBACK_53 && !is_ot_mode_str(g_state.mode) && g_state.wan_up) {
-        if (start_captive_check(false)) return;
+        if (start_captive_check(false, false)) return;
     }
 
     probe_finish(0, 0);
@@ -1549,7 +1588,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
                        (monotonic_sec() - g_last_captive_check) >= CAPTIVE_RECHECK_SEC;
             if (due) {
                 probe_cancel();
-                if (start_captive_check(true)) return;
+                if (start_captive_check(true, false)) return;
             }
             probe_finish(1, 0);
         } else {
@@ -1562,7 +1601,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
         int err = 0;
         socklen_t len = sizeof(err);
         if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
-            captive_finish(0);
+            captive_judge();
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_SEND_80;
@@ -1570,10 +1609,12 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
     }
 
     if (g_probe_stage == PROBE_CAPTIVE_SEND_80) {
-        static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
-        ssize_t n = send(u->fd, req, sizeof(req) - 1, MSG_NOSIGNAL);
+        char req[80];
+        int len = snprintf(req, sizeof(req), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                           g_probe_again ? PORTAL_IP_AGAIN : PORTAL_IP);
+        ssize_t n = send(u->fd, req, (size_t)len, MSG_NOSIGNAL);
         if (n <= 0) {
-            captive_finish(0);
+            captive_judge();
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_RECV_80;
@@ -1599,7 +1640,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
             }
         }
         g_probe_buf[g_probe_buf_len] = '\0';
-        captive_finish(is_captive_http_response(g_probe_buf));
+        captive_judge();
     }
 }
 
@@ -1608,7 +1649,7 @@ static void on_probe_timeout(struct uloop_timeout *t) {
     if (g_probe_stage == PROBE_CAPTIVE_CONN_80 ||
         g_probe_stage == PROBE_CAPTIVE_SEND_80 ||
         g_probe_stage == PROBE_CAPTIVE_RECV_80) {
-        captive_finish(g_probe_buf_len > 0 ? is_captive_http_response(g_probe_buf) : 0);
+        captive_judge();
         return;
     }
     probe_advance_after_fail();
@@ -2435,52 +2476,60 @@ static int probe_tcp_blocking(const char *ip, uint16_t port, int timeout_ms) {
     return ok;
 }
 
-static int probe_captive_blocking(int timeout_ms) {
+/* Fills buf with the start of the answer; empty if there was none */
+static void http_get_blocking(const char *ip, char *buf, size_t size, int timeout_ms) {
+    buf[0] = '\0';
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
+    if (fd < 0) return;
 
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(80);
-    if (inet_pton(AF_INET, "1.1.1.1", &sa.sin_addr) != 1) {
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
         close(fd);
-        return 0;
+        return;
     }
     int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
     if (rc < 0 && errno != EINPROGRESS) {
         close(fd);
-        return 0;
+        return;
     }
     struct pollfd pfd = { .fd = fd, .events = POLLOUT };
     if (poll(&pfd, 1, timeout_ms) <= 0) {
         close(fd);
-        return 0;
+        return;
     }
     int err = 0;
     socklen_t len = sizeof(err);
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
         close(fd);
-        return 0;
+        return;
     }
-    static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
-    if (send(fd, req, sizeof(req) - 1, MSG_NOSIGNAL) <= 0) {
+    char req[80];
+    int rlen = snprintf(req, sizeof(req), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", ip);
+    if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) <= 0) {
         close(fd);
-        return 0;
+        return;
     }
-    char buf[1024];
     size_t got = 0;
     pfd.events = POLLIN;
-    while (got < sizeof(buf) - 1 && poll(&pfd, 1, timeout_ms) > 0) {
-        ssize_t n = recv(fd, buf + got, sizeof(buf) - 1 - got, 0);
+    while (got < size - 1 && poll(&pfd, 1, timeout_ms) > 0) {
+        ssize_t n = recv(fd, buf + got, size - 1 - got, 0);
         if (n <= 0) break;
         got += (size_t)n;
         buf[got] = '\0';
         if (strstr(buf, "\r\n\r\n") != NULL) break;
     }
     close(fd);
-    buf[got] = '\0';
-    return got > 0 ? is_captive_http_response(buf) : 0;
+}
+
+static int probe_captive_blocking(int timeout_ms) {
+    char buf[1024];
+    http_get_blocking(PORTAL_IP, buf, sizeof(buf), timeout_ms);
+    if (!is_captive_http_response(buf)) return 0;
+    http_get_blocking(PORTAL_IP_AGAIN, buf, sizeof(buf), timeout_ms);
+    return is_home_redirect(buf) ? 0 : 1;
 }
 
 static void handle_sig(int sig) {

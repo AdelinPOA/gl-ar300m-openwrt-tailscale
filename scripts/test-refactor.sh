@@ -160,8 +160,9 @@ if gcc -O2 -Wall -Wextra -Werror -DAR300M_USE_UBUS=1 -I"$STUB_DIR" scripts/testd
     POA_CARRIER_FILE="$GT/none" POA_ROUTE_FILE="$GT/none" POA_FIELDMODE_CFG="$GT/none" POA_POAUI_CFG="$GT/none" \
     POA_TS_STOP_FLAG="$GT/none" POA_SPLIT_DNS_FILE="$GT/split" POA_DNSMASQ_PID_DIR="$GT" "$GT/run"; then
   pass "Guard: a detection asked for during a switch waits for the lock; after a failed switch it only suggests"
+  pass "Guard: online after the sign-in, also where the hotel keeps 1.1.1.1 for itself"
 else
-  fail "Guard loses or mishandles detections asked for during a switch"
+  fail "Guard mishandles detections asked for during a switch, or the internet check"
 fi
 
 # 1c. When OpenWrt MIPS toolchain + staging_dir exist locally, cross-compile & link against real libubus + libubox

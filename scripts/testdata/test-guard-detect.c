@@ -1,8 +1,13 @@
-/* Drives the detection queue of ar300m-guard through its real ubus handlers. smart-mode.sh is a
- * script that notes its arguments; libubus and libubox are replaced by the few lines below.
+/* Drives the detection queue of ar300m-guard through its real ubus handlers, and its internet check
+ * against made-up networks. smart-mode.sh is a script that notes its arguments; connect(), libubus and
+ * libubox are replaced by the few lines below.
  * Run by test-refactor.sh, which sets the POA_* paths to an empty folder. */
+#include <sys/socket.h>
+static int fake_connect(int fd, const struct sockaddr *sa, socklen_t len);
 #define main guard_main /* the test has its own */
+#define connect fake_connect
 #include "../../package/ar300m-guard/src/ar300m-guard.c"
+#undef connect
 #undef main
 
 struct arg { const char *name; const char *value; };
@@ -111,6 +116,91 @@ static void expect(const char *what, const char *want) {
     g_bad = 1;
 }
 
+/* What the network answers. NULL: nobody there; "": takes the connection, says nothing */
+static const char *g_net_443, *g_net_53, *g_net_1111, *g_net_1001;
+
+static int fake_connect(int fd, const struct sockaddr *sa, socklen_t len) {
+    (void)len;
+    const struct sockaddr_in *in = (const struct sockaddr_in *)(const void *)sa;
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &in->sin_addr, ip, sizeof(ip));
+    int port = ntohs(in->sin_port);
+    const char *answer = NULL;
+    if (port == 443) answer = g_net_443;
+    else if (port == 53) answer = g_net_53;
+    else if (strcmp(ip, "1.1.1.1") == 0) answer = g_net_1111;
+    else if (strcmp(ip, "1.0.0.1") == 0) answer = g_net_1001;
+    int sv[2];
+    if (!answer || socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        errno = ECONNREFUSED;
+        return -1;
+    }
+    if (write(sv[1], answer, strlen(answer)) < 0) exit(2);
+    shutdown(sv[1], SHUT_WR); /* stays open, so that the guard can send its request */
+    dup2(sv[0], fd);
+    close(sv[0]);
+    return 0;
+}
+
+static void internet(const char *what, int want_ok, int want_portal) {
+    start_probe();
+    for (int i = 0; i < 20 && g_probe_stage != PROBE_IDLE; i++) on_probe_fd(&g_probe_ufd, 0);
+    if (g_probe_stage == PROBE_IDLE && g_state.internet_ok == want_ok && g_state.captive_portal == want_portal) return;
+    fprintf(stderr, "%s: internet %d, sign-in page %d; expected %d and %d\n", what,
+            g_state.internet_ok, g_state.captive_portal, want_ok, want_portal);
+    g_bad = 1;
+}
+
+static void internet_cases(void) {
+    static const char login[] = "HTTP/1.1 200 OK\r\n\r\n<script>document.location='http://192.0.2.1/login'</script>";
+    static const char real_1111[] = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\n\r\n";
+    static const char real_1001[] = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.0.0.1/\r\n\r\n";
+    char route[300];
+    snprintf(route, sizeof(route), "%s.route", getenv("POA_TEST_LOG"));
+    FILE *f = fopen(route, "w");
+    if (!f) exit(2);
+    fputs("Iface Destination Gateway Flags RefCnt Use Metric Mask\neth1 00000000 0A0A0A01 0003 0 0 10 00000000\n", f);
+    fclose(f);
+    setenv("POA_ROUTE_FILE", route, 1);
+    setenv("POA_TS_STOP_FLAG", route, 1); /* leaves Tailscale alone */
+
+    g_net_443 = g_net_53 = "";
+    g_net_1111 = real_1111;
+    g_net_1001 = real_1001;
+    internet("no sign-in page", 1, 0);
+
+    g_state.internet_ok = 0;
+    g_net_1111 = g_net_1001 = login;
+    internet("before the sign-in", 0, 1);
+
+    /* Some hotels use 1.1.1.1 for themselves: their page stays there after the sign-in */
+    g_net_1001 = real_1001;
+    internet("signed in, the hotel keeps 1.1.1.1", 1, 0);
+    g_last_captive_check = 0;
+    internet("still signed in at the next check", 1, 0);
+
+    /* The hotel answers on 1.1.1.1 only for the web page, and allows no foreign DNS */
+    g_state.internet_ok = 0;
+    g_net_443 = g_net_53 = NULL;
+    internet("signed in, the other checks are blocked", 1, 0);
+    g_net_443 = g_net_53 = "";
+
+    /* One lost answer is no reason to ask for a sign-in, a second one is */
+    g_net_1001 = NULL;
+    g_last_captive_check = 0;
+    internet("one lost answer", 1, 0);
+    internet("two lost answers", 0, 1);
+    g_net_1001 = "";
+    internet("only the hotel answers", 0, 1);
+
+    g_net_1111 = real_1111;
+    internet("another network", 1, 0);
+    g_net_1111 = g_net_1001 = login;
+    g_last_captive_check = 0;
+    internet("the hotel wants a new sign-in", 0, 1);
+    unlink(route);
+}
+
 int main(void) {
     if (!getenv("POA_TEST_LOG") || !getenv("POA_SMARTMODE_BIN")) return 2;
     g_detect_proc.cb = on_detect_proc_exit;
@@ -162,5 +252,6 @@ int main(void) {
     run_watchdog_and_led();
     expect("after a switch that never ended", "detect --suggest --wait;");
 
+    internet_cases();
     return g_bad;
 }

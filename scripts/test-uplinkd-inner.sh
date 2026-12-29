@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the real poa-uplinkd in an OpenWrt rootfs container against a simulated hotel (run by test-rootfs.sh).
 # The strongest access point accepts the Wi-Fi password but lets no DHCP request through.
-# Usage: test-uplinkd-inner.sh move|locked
+# Usage: test-uplinkd-inner.sh move|locked|portal
 set -u
 die() { echo "FAIL: poa-uplinkd: $*"; cat /tmp/wpa.log /tmp/daemon.log 2>/dev/null; exit 1; }
 
@@ -19,6 +19,16 @@ S
 [ "$1" != locked ] || uci set wireless.rep_sta.bssid=c0:00:00:00:00:01
 uci commit wireless
 rm -f /etc/config/uplinks
+
+if [ "$1" = portal ]; then
+	uci set wireless.rep_sta.disabled=1
+	uci commit wireless
+	mkdir -p /tmp/dnsmasq.test.d
+	# Without procd the real script takes too long
+	printf '#!/bin/sh\necho "$1" >> /tmp/dnsmasq.log\n' > /etc/init.d/dnsmasq
+	chmod +x /etc/init.d/dnsmasq
+	echo '{ "mode": "travel", "captive_portal": true, "internet_ok": false }' > /tmp/run/poa-state.json
+fi
 
 ubusd &
 sleep 1
@@ -52,6 +62,20 @@ sleep 1
 ucode /repo/files/usr/sbin/poa-uplinkd > /tmp/daemon.log 2>&1 &
 D=$!
 reason() { jsonfilter -i /tmp/run/poa-uplink.json -e '@.reason' 2>/dev/null; }
+
+if [ "$1" = portal ]; then
+	conf=/tmp/dnsmasq.test.d/poa-captive.conf
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -s "$conf" ] && break; sleep 1; done
+	grep -q '^rebind-domain-ok=/captive.apple.com/$' "$conf" || die "does not let the sign-in page through dnsmasq"
+	echo '{ "mode": "travel", "captive_portal": false, "internet_ok": true }' > /tmp/run/poa-state.json
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -e "$conf" ] || break; sleep 1; done
+	[ ! -e "$conf" ] || die "leaves the sign-in exceptions in dnsmasq"
+	sleep 1
+	[ "$(cat /tmp/dnsmasq.log)" = "$(printf 'restart\nrestart')" ] || die "does not restart dnsmasq once for each change"
+	kill -0 "$D" 2>/dev/null || die "stopped by itself"
+	echo "[PASS] poa-uplinkd survives a sign-in page and cleans up after it"
+	exit 0
+fi
 
 sleep 15
 [ ! -s /tmp/wpa.log ] || die "acts before DHCP had time to answer"

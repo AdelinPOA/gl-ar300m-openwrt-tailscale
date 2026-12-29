@@ -9,7 +9,8 @@ in_rootfs() { timeout 100 docker run --rm --network none -v "$PWD:/repo:ro" "$IM
 in_rootfs /repo/scripts/test-rootfs-inner.sh > "$LOGS/1" 2>&1 & P1=$!
 in_rootfs /repo/scripts/test-uplinkd-inner.sh move > "$LOGS/2" 2>&1 & P2=$!
 in_rootfs /repo/scripts/test-uplinkd-inner.sh locked > "$LOGS/3" 2>&1 & P3=$!
+in_rootfs /repo/scripts/test-uplinkd-inner.sh portal > "$LOGS/4" 2>&1 & P4=$!
 RC=0
-for p in "$P1" "$P2" "$P3"; do wait "$p" || RC=1; done
-cat "$LOGS"/[123]
+for p in "$P1" "$P2" "$P3" "$P4"; do wait "$p" || RC=1; done
+cat "$LOGS"/[1234]
 exit "$RC"
