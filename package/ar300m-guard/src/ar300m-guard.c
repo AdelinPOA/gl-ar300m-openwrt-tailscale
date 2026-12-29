@@ -1522,22 +1522,21 @@ static bool start_captive_check(bool tcp_ok, bool again) {
 
 /* The answer is in g_probe_buf; empty if there was none */
 static void captive_judge(void) {
+    bool answered = g_probe_buf[0] != '\0';
     if (!g_probe_again) {
-        int captive = is_captive_http_response(g_probe_buf);
-        if (captive) {
-            probe_cancel();
-            if (start_captive_check(g_probe_tcp_ok, true)) return;
-            g_probe_buf[0] = '\0';
-        } else {
+        if (!is_captive_http_response(g_probe_buf)) {
             g_probe_missed = false;
             captive_finish(0);
             return;
         }
+        probe_cancel();
+        if (start_captive_check(g_probe_tcp_ok, true)) return;
+        answered = false; /* what is in the buffer came from the first address */
     }
-    if (is_home_redirect(g_probe_buf)) {
+    if (answered && is_home_redirect(g_probe_buf)) {
         g_probe_missed = false;
         probe_finish(1, 0);
-    } else if (g_probe_buf[0] == '\0' && g_state.internet_ok && !g_probe_missed) {
+    } else if (!answered && g_state.internet_ok && !g_probe_missed) {
         /* One lost answer on a slow network is no reason to ask for a sign-in: look again next time */
         g_probe_missed = true;
         g_last_captive_check = 0;
