@@ -87,6 +87,17 @@ valid_cidr() {
 	'
 }
 
+# 16 -> 255.255.0.0
+prefix_to_mask() {
+	awk -v p="$1" 'BEGIN {
+		for (i = 0; i < 4; i++) {
+			n = p - 8 * i
+			n = (n < 0) ? 0 : (n > 8) ? 8 : n
+			printf "%s%d", (i ? "." : ""), 256 - 2 ^ (8 - n)
+		}
+	}'
+}
+
 # Returns 0 if (ip1, mask1) overlaps (ip2, mask2), 1 otherwise.
 subnets_overlap() {
 	awk -v ip1="$1" -v m1="$2" -v ip2="$3" -v m2="$4" '
@@ -562,8 +573,12 @@ apply_mode() {
 	local lan_ip lan_mask
 	lan_ip=$(uci -q get network.lan.ipaddr || echo "192.168.8.1")
 	# Newer configurations store "address/prefix", possibly several
-	lan_ip="${lan_ip%% *}"; lan_ip="${lan_ip%%/*}"
-	lan_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
+	lan_ip="${lan_ip%% *}"
+	case "$lan_ip" in
+		*/*) lan_mask="$(prefix_to_mask "${lan_ip#*/}")" ;;
+		*) lan_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0") ;;
+	esac
+	lan_ip="${lan_ip%%/*}"
 
 	# Validate all user/profile parameters BEFORE announcing transition or touching UCI
 	if [ "$mode" = "krones_line" ] || [ "$mode" = "krones_machine" ]; then
@@ -706,7 +721,8 @@ apply_mode() {
 		uci -q delete network.ot || true
 		uci set network.wan.disabled='0'
 		uci set network.wan.device='eth1'
-		uci set network.wan.proto='dhcp'
+		# A fixed address that somebody set for the WAN port stays
+		[ "$(uci -q get network.wan.proto || echo "")" = "static" ] || uci set network.wan.proto='dhcp'
 		uci set network.wan.metric='10'
 		uci -q get network.wan6 >/dev/null 2>&1 && uci set network.wan6.disabled='0' || true
 
@@ -730,7 +746,8 @@ apply_mode() {
 		uci set network.ot.ipaddr="$ot_ip"
 		uci set network.ot.netmask="$ot_mask"
 		add_ot_rules "$(network_cidr "$ot_ip" "$ot_mask")"
-		uci set network.ot.metric='30'
+		# Ahead of the Wi-Fi uplink (20): hotels and phones often use the same subnet as a machine
+		uci set network.ot.metric='1'
 		uci set network.ot.ipv6='0'
 
 		uci set dhcp.lan.ignore='0'
@@ -755,7 +772,8 @@ apply_mode() {
 		uci set network.ot.ipaddr="$ot_ip"
 		uci set network.ot.netmask="$ot_mask"
 		add_ot_rules "$(network_cidr "$ot_ip" "$ot_mask")"
-		uci set network.ot.metric='30'
+		# Ahead of the Wi-Fi uplink (20): hotels and phones often use the same subnet as a machine
+		uci set network.ot.metric='1'
 		uci set network.ot.ipv6='0'
 		# Do NOT set network.ot.gateway (avoids installing a 0.0.0.0/0 default route into OT)
 
@@ -842,9 +860,25 @@ apply_mode() {
 	echo "OK: Active mode is now '$mode'"
 }
 
-if ! poa_lock_acquire; then
-	echo "ERROR: Field Mode switch already in progress"
-	exit 1
+# A detection only looks, and can take longer than the wait below: a person's switch ends it.
+# If it has started a switch of its own, it stops only after that.
+stop_detection() {
+	local _pid=""
+	[ "$SOURCE" != "smart" ] || return 0
+	_pid="$(cat "${POA_CONTROL_LOCK}.owner" 2>/dev/null || echo "")"
+	case "$_pid" in ''|*[!0-9]*) return 0 ;; esac
+	if tr '\0' ' ' 2>/dev/null < "/proc/$_pid/cmdline" | grep -q 'smart-mode\.sh'; then
+		kill -TERM "$_pid" 2>/dev/null || true
+	fi
+	return 0
+}
+
+if ! poa_lock_acquire 0; then
+	stop_detection
+	if ! poa_lock_acquire; then
+		echo "ERROR: Field Mode switch already in progress"
+		exit 1
+	fi
 fi
 
 case "$ACTION" in

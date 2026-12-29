@@ -860,6 +860,14 @@ EOF
     echo "FAIL: field-mode missed /16 LAN overlap"; exit 1
   fi
   echo "[PASS] field-mode.sh rejects /16 subnet overlap with router LAN"
+  printf "10.0.0.1/16" > /tmp/mockdb/uci/network_lan_ipaddr
+  rm -f /tmp/mockdb/uci/network_lan_netmask
+  if /usr/sbin/field-mode.sh apply krones_machine 10.0.5.240 255.255.255.0 "" "" 1 >/dev/null 2>&1; then
+    echo "FAIL: field-mode missed the overlap with a LAN written as address/16"; exit 1
+  fi
+  printf "192.168.8.1" > /tmp/mockdb/uci/network_lan_ipaddr
+  printf "255.255.255.0" > /tmp/mockdb/uci/network_lan_netmask
+  echo "[PASS] field-mode.sh reads the netmask from a LAN address with a prefix"
 
   # TEST 4: field-mode.sh rejects invalid CIDR in ot_routes
   if /usr/sbin/field-mode.sh apply krones_line 10.50.10.240 255.255.255.0 10.50.10.1 "10.50.0.0/99" 1 >/dev/null 2>&1; then
@@ -936,6 +944,27 @@ EOF
   [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] || { echo "FAIL: mode mutated under held lock"; exit 1; }
   [ ! -s /tmp/mockdb/calls.log ] || { echo "FAIL: side effects ran under held lock:"; cat /tmp/mockdb/calls.log; exit 1; }
   echo "[PASS] lock contention blocks field-mode.sh (rc=1) and skips smart-mode.sh without mutation"
+
+  # A person does not wait for a detection that only looks; the slide switch must not be lost to it
+  printf "travel" > /tmp/mockdb/uci/fieldmode_global_mode
+  POA_SMART_WAN_WAIT=8 /usr/sbin/smart-mode.sh detect >/dev/null 2>&1 &
+  det=$!
+  sleep 1
+  [ "$(cat /var/lock/poa-control.lock.owner)" = "$det" ] || { echo "FAIL: test is blind: no detection is running"; exit 1; }
+  POA_SOURCE=button POA_LOCK_TIMEOUT=3 /usr/sbin/field-mode.sh switch_krones >/dev/null || { echo "FAIL: a running detection blocked the slide switch"; exit 1; }
+  rc=0; wait "$det" || rc=$?
+  [ "$rc" = 143 ] || { echo "FAIL: the detection was not ended (rc=$rc)"; exit 1; }
+  [ "$(uci get fieldmode.global.mode)" = "krones_machine" ] && [ ! -e /var/lock/poa-control.lock.owner ] || { echo "FAIL: wrong mode or a lock left behind"; exit 1; }
+  echo "[PASS] a switch by a person ends a running detection"
+
+  # A fixed WAN address survives a line job; anything else becomes DHCP
+  printf "static" > /tmp/mockdb/uci/network_wan_proto
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  [ "$(uci get network.wan.proto)" = "static" ] || { echo "FAIL: fixed WAN address lost"; exit 1; }
+  printf "none" > /tmp/mockdb/uci/network_wan_proto
+  /usr/sbin/field-mode.sh switch_travel >/dev/null
+  [ "$(uci get network.wan.proto)" = "dhcp" ] || { echo "FAIL: WAN not set to DHCP"; exit 1; }
+  echo "[PASS] field-mode.sh keeps a fixed WAN address"
 
   # TEST 11: Lock inheritance (smart-mode -> field-mode) without deadlock + FD 9 closed in service daemons
   : > /tmp/mockdb/calls.log
@@ -1319,6 +1348,8 @@ EOF
   printf "192.168.50.1" > /tmp/mockdb/uci/network_lan_ipaddr
   printf "interface" > /tmp/mockdb/uci/network_wg0
   printf "wireguard" > /tmp/mockdb/uci/network_wg0_proto
+  printf "interface" > /tmp/mockdb/uci/network_ot
+  printf "30" > /tmp/mockdb/uci/network_ot_metric
   printf "12" > /tmp/mockdb/uci/uhttpd_main_max_requests
   printf "0" > /tmp/mockdb/uci/uhttpd_main_redirect_https
   printf "/etc/custom.servers" > /tmp/mockdb/uci/dhcp_@dnsmasq[0]_serversfile
@@ -1335,6 +1366,7 @@ EOF
   [ "$(uci get system.@system[0].log_size)" = "512" ] || { echo "FAIL: custom log_size lowered!"; exit 1; }
   [ "$(uci get network.lan.ipaddr)" = "192.168.50.1" ] || { echo "FAIL: custom LAN IP clobbered!"; exit 1; }
   [ "$(uci get network.wg0.proto)" = "wireguard" ] || { echo "FAIL: WireGuard wg0 config clobbered!"; exit 1; }
+  [ "$(uci get network.ot.metric)" = "1" ] || { echo "FAIL: an updated router keeps the line port behind the Wi-Fi"; exit 1; }
   [ "$(uci get uhttpd.main.max_requests)" = "12" ] || { echo "FAIL: custom max_requests lowered!"; exit 1; }
   [ "$(uci get uhttpd.main.redirect_https)" = "0" ] || { echo "FAIL: custom redirect_https clobbered!"; exit 1; }
   [ "$(uci get dhcp.@dnsmasq[0].serversfile)" = "/etc/custom.servers" ] || { echo "FAIL: custom serversfile clobbered!"; exit 1; }

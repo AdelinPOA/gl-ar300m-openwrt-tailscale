@@ -32,6 +32,8 @@ cleanup() {
 	poa_lock_release || true
 }
 trap cleanup EXIT
+# field-mode.sh ends a detection when a person switches the mode
+trap 'exit 143' TERM
 
 # Acquire shared Tier-1 control-plane lock (non-blocking by default; --wait waits up to 15s)
 if ! poa_lock_acquire "$LOCK_WAIT"; then

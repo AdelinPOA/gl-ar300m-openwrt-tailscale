@@ -16,6 +16,8 @@ case "$*" in *-D*) echo DAD >> /tmp/arplog; exit "$(cat /tmp/arc)" ;; esac
 S
 chmod +x /usr/bin/arping
 
+ip link add wlan9 type veth peer name wpeer
+ip link set wpeer up
 ip link add eth1 type veth
 PEER=""
 for d in /sys/class/net/veth*; do PEER="${d##*/}"; done
@@ -27,12 +29,18 @@ config interface 'loopback'
 	option device 'lo'
 	option proto 'static'
 	option ipaddr '127.0.0.1/8'
+config interface 'trm_wwan'
+	option device 'wlan9'
+	option proto 'static'
+	option ipaddr '10.50.10.57'
+	option netmask '255.255.255.0'
+	option metric '20'
 config interface 'ot'
 	option device 'eth1'
 	option proto 'otstatic'
 	option ipaddr '10.50.10.240'
 	option netmask '255.255.255.0'
-	option metric '30'
+	option metric 'OT_METRIC'
 	option arp_check '1'
 config route 'ot_route_0'
 	option interface 'ot'
@@ -48,6 +56,10 @@ config rule 'ot_rule_1'
 	option action 'unreachable'
 	option priority '5201'
 S
+# The metric that field-mode.sh really sets; the highest one if they differ
+metric="$(sed -n "s/.*network\.ot\.metric='\([0-9]*\)'.*/\1/p" /repo/luci-app-fieldmode/usr/sbin/field-mode.sh | sort -rn | head -n 1)"
+[ -n "$metric" ] || { echo "FAIL: no OT metric in field-mode.sh"; exit 1; }
+sed -i "s/OT_METRIC/$metric/" /etc/config/network
 
 has_ip() { ip -4 -o addr show eth1 | grep -q "10.50.10.240/24"; }
 wait_ip() { # $1=1 present, 0 absent; up to 12 s
@@ -80,6 +92,9 @@ ip route | grep -q "^10.50.0.0/16 via 10.50.10.1 dev eth1" || die "OT route miss
 ip rule | grep -q "^5200:.*10.50.0.0/16 lookup main suppress_prefixlength 0" || die "OT rule 5200 missing"
 ip rule | grep -q "^5201:.*10.50.0.0/16.*unreachable" || die "OT rule 5201 missing"
 echo "[PASS] otstatic claims a free address and installs OT routes and rules"
+ip route | grep -q "^10.50.10.0/24 dev wlan9" || die "test is blind: the Wi-Fi with the same subnet is not up"
+ip route get 10.50.10.2 | grep -q "dev eth1" || die "PLC traffic leaves through the Wi-Fi uplink"
+echo "[PASS] a Wi-Fi uplink with the same subnet does not take the PLC traffic"
 
 ip link set "$PEER" down
 wait_ip 0 || die "address kept after the cable was unplugged"
