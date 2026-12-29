@@ -248,6 +248,11 @@ if [ "$(uci -q get fieldmode.global.last_krones_mode)" = "krones_l2" ]; then
   uci set fieldmode.global.last_krones_mode='krones_machine'
   uci commit fieldmode
 fi
+# Up to 4.1.0 the line port came after the Wi-Fi uplink when both had the same subnet
+if uci -q get network.ot >/dev/null 2>&1; then
+  uci set network.ot.metric='1'
+  uci commit network
+fi
 [ -x /etc/init.d/poa-lan-guard ] && /etc/init.d/poa-lan-guard enable || true
 [ -x /etc/init.d/poa-l2-guard ] && /etc/init.d/poa-l2-guard enable || true
 [ -x /etc/init.d/poa-uplink ] && /etc/init.d/poa-uplink enable || true

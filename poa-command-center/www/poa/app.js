@@ -1770,7 +1770,9 @@ async function saveNdcProfile(autoConnect) {
     await withBusy(dirScanBtn, 'Scanning...', async () => {
       const ipsStr = NDC_DIR_CATALOG.tech_ips.join(' ');
       const sub = NDC_DIR_CATALOG.tech_ips[0].split('.').slice(0, 3).join('.');
-      const r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: NDC_DIR_PROFILE_ID, ips: ipsStr });
+      let r;
+      try { r = await ubusPollJob('luci.poaui-diag', 'ot_scan', { subnet: sub, profile_id: NDC_DIR_PROFILE_ID, ips: ipsStr }); }
+      catch (e) { outEl.textContent = e.message; return; }
       if (!r || r.error) { outEl.textContent = (r && r.error) || 'Scan failed'; return; }
       renderOtScanResult(outEl, r, 'Technician addresses', ((LAST_STATE.fm || {}).profiles || []).find(x => x.id === NDC_DIR_PROFILE_ID));
     });
