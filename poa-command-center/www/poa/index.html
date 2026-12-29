@@ -128,6 +128,10 @@
           <span>Settings</span>
           <span id="nav-turbo-dot" class="nav-turbo-pill hidden">⚡</span>
         </button>
+        <button id="nav-tools" class="nav-item" data-tab="system">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+          <span>Tools</span>
+        </button>
       </nav>
 
       <!-- Mini Live Health Strip in Sidebar -->
@@ -232,6 +236,12 @@
               </div>
             </div>
             <div id="home-rows" class="home-list hidden"></div>
+          </div>
+          <!-- Laptops only, in place of home-rows -->
+          <div id="home-path" class="home-list hidden"></div>
+          <div id="home-more" class="hidden">
+            <div><h4 id="home-devs-title">Devices on this router</h4><div id="home-devs" class="home-list"></div></div>
+            <div><h4>Going to a machine?</h4><div id="home-lines" class="home-list"></div></div>
           </div>
         </div>
       </section>
@@ -352,6 +362,9 @@
             </details>
           </div>
         </div>
+
+        <!-- Laptops only: the saved lines while on a line; line.js moves line-choose in here -->
+        <details id="line-saved" class="line-expert hidden"><summary>Saved lines and adding a line</summary></details>
 
         <p id="line-l2" class="line-l2 home-sub">Does TIA Portal need to find devices by name? That takes L2 PROFINET, which puts one laptop straight onto the line.<br><button type="button" id="line-l2-link" class="link-btn">Open L2 PROFINET</button></p>
 
@@ -544,8 +557,8 @@
             </div>
           </details>
         </div>
-        <h4>More</h4>
-        <div class="home-list">
+        <h4 class="more-tools">More</h4>
+        <div class="home-list more-tools">
           <button type="button" class="home-row" data-goto="system"><span class="home-row-txt"><strong>Tools</strong><span class="home-sub">Connection tests, logs, network map, connected devices</span></span><span class="home-chev" aria-hidden="true">›</span></button>
         </div>
         <details id="set-expert" class="line-expert">
@@ -710,7 +723,7 @@
       <!-- TOOLS, opened from Settings -->
       <section id="tab-system" class="tab-panel">
         <div class="set-page">
-        <button type="button" class="link-btn" data-goto="settings">‹ Settings</button>
+        <button type="button" class="link-btn more-tools" data-goto="settings">‹ Settings</button>
         <h4>Connection</h4>
         <div class="home-list">
           <details class="set-row" id="tool-test">

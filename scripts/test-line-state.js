@@ -35,6 +35,7 @@ for (const [name, ov, fm, t, kind, color, acts, text] of cases) {
   assert.strictEqual(r.color, color, name);
   assert.deepStrictEqual(r.acts, acts, name);
   assert.strictEqual(r.devices, ['tested', 'untested'].includes(kind), `${name}: devices only when they can answer`);
+  assert.strictEqual(r.saved, !['loading', 'choose'].includes(kind), `${name}: saved lines stay in reach while on a line`);
   assert(`${r.title} ${r.msg}`.includes(text), `${name}: "${r.title} ${r.msg}" lacks "${text}"`);
 }
 

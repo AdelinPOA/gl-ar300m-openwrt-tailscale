@@ -72,7 +72,8 @@ wireEye('pass-new-eye', 'pass-new');
 document.querySelectorAll('.set-row').forEach(row => {
   row.addEventListener('toggle', () => {
     if (!row.open) return;
-    document.querySelectorAll('.set-row[open]').forEach(o => { if (o !== row) o.open = false; });
+    // A laptop has room for several, such as a test beside the log
+    if (!matchMedia('(min-width: 1100px)').matches) document.querySelectorAll('.set-row[open]').forEach(o => { if (o !== row) o.open = false; });
     // Look once by itself, but not while connected: a scan briefly disturbs the Wi-Fi
     if (row.id === 'set-wifi' && !HOME_SCANNED && LAST_STATE.rep && !LAST_STATE.rep.connected && !HOME_JOIN) {
       HOME_SCANNED = true;

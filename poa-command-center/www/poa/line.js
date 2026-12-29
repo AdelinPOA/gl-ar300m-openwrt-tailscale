@@ -6,7 +6,7 @@ let LINE_RUN = 0;        // bumped to cancel whatever the page is currently wait
 let LINE = null;         // the guided step on screen: { step, msg, kind, buttons, name }
 let LINE_NAME = '';
 let LINE_CHOSEN = '';    // the profile connected from this page; the router does not remember machines
-let LINE_TESTED = null;  // { ip, text } after the gateway and a PLC answered
+let LINE_TESTED = null;  // { ip, at, text } after the gateway and a PLC answered
 let LINE_CHECKS = {};    // ip -> { ok, text } from the Check buttons
 let LINE_SHOWN = '';     // profile whose devices are shown while not connected
 let LINE_ALL = false;     // all devices, or only the first few
@@ -137,7 +137,7 @@ async function testLine(run, p, ip, again) {
   if (plcs.length && !plc) return lineFail(5, `Unplug the cable. No PLC answers (${plcs.join(', ')}). It may be switched off, or this is the wrong port or profile.`, p, again);
   if (!plcs.length && !gw) return lineFail(5, 'Unplug the cable. This profile has no gateway or PLC address, so the connection cannot be verified.', p, again);
   LINE_TESTED = {
-    ip, text: `Router address ${ip}` + (gw ? `, gateway ${gw} OK` : '') +
+    ip, at: clock(), text: `Router address ${ip}` + (gw ? `, gateway ${gw} OK` : '') +
       (plc ? `, PLC ${plc} OK.` : '. This profile lists no PLC, so only the gateway was tested.') + ` Tested at ${clock()}.`
   };
   await lineDone(run);
@@ -283,25 +283,32 @@ function renderLine() {
   }
   const choose = !LINE && !!st.choose;
   $('line-choose').classList.toggle('hidden', !choose);
-  if (choose) renderSavedLines(fm);
+  // While on a line the same list waits below the devices, on wide screens
+  const saved = !LINE && !!st.saved;
+  $('line-saved').classList.toggle('hidden', !saved);
+  const home = saved ? $('line-saved') : $('tab-krones');
+  if ($('line-choose').parentNode !== home) home.insertBefore($('line-choose'), saved ? null : $('ndc-dir-card'));
+  if (saved) $('line-choose').classList.remove('hidden');
+  if (choose || saved) renderSavedLines(fm, saved && profile ? profile.id : '');
   else LINE_SHOWN = '';
   // One way at a time: no direct mode switch while the guided steps run
   ['line-l2', 'line-expert'].forEach(id => $(id).classList.toggle('hidden', !!LINE));
   renderLineDevices(!LINE && !!st.devices, profile);
 }
 
-function renderSavedLines(fm) {
+// onId: the line in use. It cannot be connected again or deleted from under itself
+function renderSavedLines(fm, onId) {
   const profs = fm.profiles || [];
   homeDraw('line-list', profs.map((p, i) => {
     const kind = p.mode === 'krones_line' ? 'Whole line' : (p.mode === 'krones_machine' ? 'Single machine' : (MODE_NAMES[p.mode] || p.mode));
     const sub = [kind, p.customer, p.location, p.plant_nr].filter(Boolean).join(', ');
     return `<div class="home-list line-card"><div class="line-card-main"><div class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub">${esc(sub)}</span><span class="home-sub mono">${esc(p.ot_ip || '')}</span></div>
-      <button type="button" class="btn primary" data-i="${i * 5}" aria-label="Connect to ${esc(p.name)}">Connect</button></div>
+      ${p.id === onId ? '<span class="mode-live-tag">In use now</span>' : `<button type="button" class="btn ${fm.mode === 'travel' ? 'primary' : 'ghost'}" data-i="${i * 5}" aria-label="Connect to ${esc(p.name)}">Connect</button>`}</div>
       <details><summary>More<span class="sr-only"> for ${esc(p.name)}</span></summary><div class="home-acts">
       ${p.has_catalog ? `<button type="button" class="btn ghost" data-i="${i * 5 + 1}">Devices</button>` : ''}
       ${PoaLine.isGuided(p) ? `<button type="button" class="btn ghost" data-i="${i * 5 + 2}">Edit</button>` : ''}
       <button type="button" class="btn ghost" data-i="${i * 5 + 3}">Share</button>
-      <button type="button" class="btn danger ghost" data-i="${i * 5 + 4}">Delete</button></div></details></div>`;
+      ${p.id === onId ? '' : `<button type="button" class="btn danger ghost" data-i="${i * 5 + 4}">Delete</button>`}</div></details></div>`;
   }).join(''), n => {
     const p = profs[Math.floor(n / 5)];
     [() => connectProfile(p), () => showLineDevices(p), () => openLineForm(p),
@@ -340,6 +347,7 @@ function rolePorts(role) {
 const LINE_FEW = 8;
 function renderLineDevices(live, profile) {
   const fm = LAST_STATE.fm || {};
+  if (LINE_SHOWN) live = live && !!profile && profile.id === LINE_SHOWN; // another line was opened from the list
   const p = live ? profile : (fm.profiles || []).find(x => x.id === LINE_SHOWN);
   $('ndc-dir-card').classList.toggle('hidden', !live && !p);
   if (!live && !p) return;
@@ -353,6 +361,7 @@ function renderLineDevices(live, profile) {
   const title = `${live ? 'Devices' : `Devices of ${p.name}`}, ${list.length === all.length ? '' : list.length + ' of '}${all.length}`;
   if ($('ndc-dir-title').textContent !== title) $('ndc-dir-title').textContent = title;
   $('ndc-dir-close').classList.toggle('hidden', live);
+  const open = live || fm.mode === 'krones_l2'; // in L2 the laptop reaches the line itself, the router cannot check for it
   $('ndc-dir-find').classList.toggle('hidden', all.length < 8);
 
   const m = (cat && cat.meta) || {}, tech = (cat && cat.tech_ips) || [];
@@ -373,9 +382,9 @@ function renderLineDevices(live, profile) {
     const sub = [(d.role || 'device').toUpperCase(), d.eq !== name && d.eq, d.desc !== name && d.desc, d.host !== name && d.host].filter(Boolean).join(' • ');
     const vnc = d.role === 'hmi' || d.role === 'ipc';
     return `<div class="home-row line-dev"><span class="home-row-txt"><strong>${esc(name)}</strong><span class="home-sub">${esc(sub)}</span>
-      <span class="home-sub mono">${esc(d.ip)}${d.real_ip ? ` (real ${esc(d.real_ip)})` : ''}</span></span>
+      <span class="home-sub mono line-ip">${esc(d.ip)}${d.real_ip ? ` (real ${esc(d.real_ip)})` : ''}</span></span>
       ${c ? `<span class="line-check ${c.ok ? 'ok' : 'no'}">${esc(c.text)}</span>` : ''}
-      ${live ? `<span class="line-dev-acts"><button type="button" class="btn ghost" data-i="${i * 3}" aria-label="Check ${esc(name)}">Check</button>
+      ${open ? `<span class="line-dev-acts">${live ? `<button type="button" class="btn ghost" data-i="${i * 3}" aria-label="Check ${esc(name)}">Check</button>` : ''}
         <a class="btn ghost" href="http://${esc(d.ip)}" target="_blank" rel="noopener noreferrer" aria-label="Web page of ${esc(name)}">Web</a>
         ${vnc ? `<a class="btn ghost" href="vnc://${esc(d.ip)}:5900">VNC</a><button type="button" class="btn ghost" data-i="${i * 3 + 1}">.vnc</button><button type="button" class="btn ghost" data-i="${i * 3 + 2}">Copy</button>` : ''}</span>` : ''}</div>`;
   }).join('') || '<div class="home-row"><span class="home-sub">No matching devices.</span></div>', n => {
@@ -401,7 +410,7 @@ async function checkDevice(d) {
   renderLine();
 }
 
-$('ndc-dir-close').onclick = () => { LINE_SHOWN = ''; renderLine(); };
+$('ndc-dir-close').onclick = () => { LINE_SHOWN = ''; NDC_LAST_LOADED_CAT_ID = ''; renderLine(); };
 $('ndc-dir-all').onclick = () => { LINE_ALL = true; renderLine(); };
 $('ndc-dir-search').oninput = () => renderLine();
 document.querySelectorAll('#ndc-role-chips .chip').forEach(btn => {

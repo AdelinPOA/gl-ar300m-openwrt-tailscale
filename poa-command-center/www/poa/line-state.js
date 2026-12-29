@@ -35,7 +35,8 @@
   function lineState(s) {
     const ov = s.ov || {}, fm = s.fm || {}, p = s.profile;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
-      ({ kind, color, label, title, msg, acts, main, choose: kind === 'choose', devices: kind === 'tested' || kind === 'untested' });
+      ({ kind, color, label, title, msg, acts, main, choose: kind === 'choose', devices: kind === 'tested' || kind === 'untested',
+        saved: !['choose', 'offline', 'loading'].includes(kind) });
     const name = p ? p.name : (fm.mode === 'krones_machine' ? 'a machine' : 'a line');
     const cable = Number(ov.eth1_link ?? 1) !== 0;
     const ip = /^\d/.test(ov.eth1_ip || '') ? ov.eth1_ip.split('/')[0] : '';
@@ -56,7 +57,7 @@
     if (fm.mode === 'krones_l2') return st('l2', 'green', 'L2 PROFINET', 'Your laptop is directly on the line', 'Only the laptop you chose reaches it. It needs a static address.', ['disconnect'], false);
     if (!ip) return st('address', 'amber', 'On a line', 'Checking the address...', `The router takes ${fm.ot_ip || 'its address'} only if nobody else on the line uses it.`, ['disconnect'], false);
     if (s.tested && s.tested.ip === ip) return st('tested', 'green', 'Connected', `You can work on ${name}`, s.tested.text, ['disconnect'], false);
-    return st('untested', 'gray', 'Connected, not tested', `Connected to ${name}`, `The router is ${ip} here. This page has not tested the gateway and PLC yet.`, ['test', 'disconnect']);
+    return st('untested', 'gray', 'Connected, not tested', `Connected to ${name}`, `The router is ${ip} here. The gateway and PLC are not tested yet.`, ['test', 'disconnect']);
   }
 
   // Devices to show: the line file, or the addresses that the profile and the Krones standard give

@@ -27,8 +27,8 @@
         msg: `Check that this device is still on its Wi-Fi or cable. The page keeps trying.${off.seen ? ` Last answer at ${off.seen}.` : ''}` };
   }
 
-  // s: { ov, rep, offline, mode, modeName, line, hasDevices, exit, join, picking }
-  // acts: up to two of restart, devices, disconnect, portal, pick, wifi, unpick, password, retry; the first is the main one
+  // s: { ov, rep, offline, mode, onLine, exit, join, picking }; onLine is what the Line page says, so both pages always agree
+  // acts: up to two of restart, test, line, devices, disconnect, portal, pick, wifi, unpick, password, retry; the first is the main one
   function homeState(s) {
     const ov = s.ov, up = ov.uplink || {}, join = s.join;
     const st = (kind, color, label, title, msg, acts = [], main = true) =>
@@ -45,14 +45,8 @@
     if (!s.mode) return st('loading', 'gray', 'One moment', 'Checking the connection...', '');
 
     if (s.mode !== 'travel') {
-      const where = s.line || 'a line';
-      if (ov.last_error) return st('line_error', 'red', 'Problem on the line', `${s.line || s.modeName} has a problem`, ov.last_error, ['disconnect', 'devices']);
-      if (Number(ov.eth1_link ?? 1) === 0) {
-        return st('line_unplugged', 'amber', 'On a line', `The cable to ${where} is out`, 'Plug the line cable into the WAN port again, or disconnect.', ['disconnect'], false);
-      }
-      const msg = s.mode === 'krones_l2' ? 'L2 PROFINET: only the laptop you chose reaches the line.'
-        : 'The line cannot start a connection to you or to the internet.';
-      return st('line', 'green', 'On a line', `Connected to ${where}`, msg, ['devices', 'disconnect']);
+      const l = s.onLine, tested = l.kind === 'tested';
+      return st('line_' + l.kind, l.color, l.label, l.title, l.msg, tested ? ['devices', 'disconnect'] : l.acts, tested || l.main);
     }
 
     if (join && join.phase === 'busy') {
@@ -121,6 +115,46 @@
     return 'Tailscale is off.' + wire;
   }
 
+  // The row of facts at the top of Home on a laptop, only from status the page already has.
+  // s: { ov, rep, ts, ap, mode, exit, tested: { ip, at } }; cells: { name, color, value, note, act: [text, action] }
+  function pathCells(s) {
+    const ov = s.ov, rep = s.rep || {}, ssid = wifiUplink(s), cells = [];
+    const dbm = rep.connected && Number(rep.signal) ? `${rep.signal} dBm` : '';
+    const ip = (v) => /^\d/.test(v || '') ? v.split('/')[0] : '';
+    const speed = /^\d+M$/.test(ov.wan_link_speed || '') ? `, ${ov.wan_link_speed.slice(0, -1)} Mbps` : '';
+    const add = (name, color, value, note, act) => cells.push({ name, color, value, note: note || '', act: act || null });
+    const change = [ssid || !ov.internet_ok ? 'Change Wi-Fi' : 'Use Wi-Fi', s.mode === 'travel' ? 'pick' : 'wifi'];
+
+    if (s.mode !== 'travel') {
+      const plugged = Number(ov.eth1_link ?? 1) !== 0, at = ip(ov.eth1_ip);
+      const cable = plugged ? `WAN cable is in${speed}` : 'WAN cable is out';
+      if (s.mode === 'krones_l2') add('Line', plugged ? 'green' : 'amber', 'L2 PROFINET', cable);
+      else {
+        add('Router address on the line', ov.last_error ? 'red' : (at && plugged ? 'green' : 'amber'), at || 'None', cable);
+        const ok = at && plugged && !ov.last_error && s.tested && s.tested.ip === at;
+        add(s.mode === 'krones_line' ? 'Gateway and PLC' : 'PLC', ok ? 'green' : 'gray', ok ? 'Answered' : 'Not tested', ok ? `At ${s.tested.at}` : '');
+      }
+      add('Internet', ov.internet_ok ? 'green' : 'amber', ov.internet_ok ? 'Works' : 'No connection', ssid ? [ssid, dbm].filter(Boolean).join(', ') : '', change);
+    } else {
+      if (ssid) add('Wi-Fi', dbm && rep.signal < -78 ? 'amber' : 'green', ssid, [dbm, dbm && rep.channel && `channel ${rep.channel}`].filter(Boolean).join(', '), change);
+      else add('WAN cable', 'green', 'Plugged in', speed.slice(2), change);
+      const mine = ip(ssid ? (rep.ip || ov.sta_ip) : ov.eth1_ip);
+      add('Internet', ov.internet_ok ? 'green' : 'amber', ov.internet_ok ? 'Works' : 'No connection', mine && `Router is ${mine} there`);
+    }
+
+    const d = (s.ts || {}).data || {}, self = d.Self || {}, peers = Object.values(d.Peer || {});
+    const wire = ov.wg_status && ov.wg_status.connected ? 'WireGuard is connected' : '';
+    const on = `${peers.filter(p => p.Online).length} of ${peers.length} devices online`;
+    if (!d.BackendState) add('Tailscale', 'gray', '...', wire, ['Open', 'vpn']);
+    else if (d.BackendState === 'NeedsLogin') add('Tailscale', 'amber', 'Sign-in needed', wire, ['Open', 'vpn']);
+    else if (d.BackendState !== 'Running') add('Tailscale', 'gray', 'Off', wire, ['Open', 'vpn']);
+    // Running only means that it is switched on. Without contact a colleague cannot reach this router
+    else if (self.Online === false) add('Tailscale', 'amber', 'No contact', ['Others cannot reach this router', wire].filter(Boolean).join('. '), ['Open', 'vpn']);
+    else add('Tailscale', 'green', (self.TailscaleIPs || [])[0] || 'On', [s.exit ? `All traffic goes through ${s.exit}` : (peers.length ? on : ''), wire].filter(Boolean).join('. '), ['Exit node', 'exit']);
+    if (s.mode === 'travel') add('Router', 'green', ip(ov.lan_ip) || '192.168.8.1', s.ap && s.ap.ssid ? `Its Wi-Fi: ${s.ap.ssid}` : '', ['Settings', 'ap']);
+    return cells;
+  }
+
   // How to join a scanned network: 'none', 'psk2', 'sae-mixed', or '' when this router cannot
   function joinType(ap) {
     const e = ap.encryption || {};
@@ -144,5 +178,5 @@
     return Object.values(best).sort((a, b) => (b.signal || -100) - (a.signal || -100));
   }
 
-  return { homeState, offlineState, wifiUplink, vpnText, joinType, groupNetworks };
+  return { homeState, offlineState, wifiUplink, vpnText, pathCells, joinType, groupNetworks };
 }));

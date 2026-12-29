@@ -406,7 +406,9 @@ window.switchTab = function(tab) {
   ACTIVE_TAB = tab;
   if (location.hash !== '#' + PAGES[tab]) history.pushState(null, '', '#' + PAGES[tab]);
   document.querySelectorAll('.nav-item').forEach(b => {
-    const here = b.dataset.tab === (tab === 'system' ? 'settings' : tab);
+    // Phones have no Tools button: there Tools is a part of Settings
+    const tools = tab === 'system' && !$('nav-tools').offsetWidth;
+    const here = b.dataset.tab === (tools ? 'settings' : tab);
     b.classList.toggle('active', here);
     if (here) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });

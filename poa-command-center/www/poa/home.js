@@ -65,6 +65,8 @@ const HOME_ACTS = {
   restart: ['Restart router', () => $('sys-reboot-btn').click()],
   devices: ['Show the devices', () => switchTab('krones')],
   disconnect: ['Disconnect from line', () => disconnectLine()],
+  test: ['Test now', () => { switchTab('krones'); testNow(); }],
+  line: ['Open Line', () => switchTab('krones')],
   // Opened from this device, so the hotel page sees a normal browser
   portal: ['Open sign-in page', () => {
     const url = ((LAST_STATE.ov || {}).uplink || {}).portal_url || '';
@@ -153,8 +155,9 @@ function homeDraw(id, html, wire) {
   $(id).querySelectorAll('[data-i]').forEach(b => { b.onclick = () => wire(Number(b.dataset.i)); });
 }
 
-const homeRow = (title, sub, end, i) => {
-  const body = `<span class="home-row-txt"><strong>${esc(title)}</strong>${sub ? `<span class="home-sub">${esc(sub)}</span>` : ''}</span>${end || ''}`;
+// more: what only a wide screen adds to the second line
+const homeRow = (title, sub, end, i, more) => {
+  const body = `<span class="home-row-txt"><strong>${esc(title)}</strong>${sub ? `<span class="home-sub">${esc(sub)}${more ? `<span class="wide-only">, ${esc(more)}</span>` : ''}</span>` : ''}</span>${end || ''}`;
   return i === undefined ? `<div class="home-row">${body}</div>`
     : `<button type="button" class="home-row" data-i="${i}">${body}<span class="home-chev" aria-hidden="true">›</span></button>`;
 };
@@ -163,13 +166,14 @@ function homeNets() {
   const rep = LAST_STATE.rep || {};
   const near = PoaHome.groupNetworks(LAST_SCAN_APS);
   const away = savedNets().filter(n => !near.some(ap => ap.ssid === n.ssid && (PoaHome.joinType(ap) === 'none') === (n.encryption === 'none')));
-  const all = near.map(ap => ({ ssid: ap.ssid, channel: ap.channel, encryption: PoaHome.joinType(ap), signal: ap.signal })).concat(away);
+  const all = near.map(ap => ({ ssid: ap.ssid, channel: ap.channel, encryption: PoaHome.joinType(ap), signal: ap.signal, count: ap.count })).concat(away);
+  const radio = (n) => n.signal === undefined ? '' : [`${n.signal} dBm`, n.channel && `channel ${n.channel}`, n.count > 1 && `${n.count} access points`].filter(Boolean).join(', ');
   const row = (n, i) => {
     const open = n.encryption === 'none', saved = isSavedNet(n.ssid, open);
-    if (rep.connected && rep.ssid === n.ssid && (saved || !isSavedNet(n.ssid))) return homeRow(n.ssid, 'Connected', wifiBarsSvg(n.signal ?? rep.signal));
+    if (rep.connected && rep.ssid === n.ssid && (saved || !isSavedNet(n.ssid))) return homeRow(n.ssid, 'Connected', wifiBarsSvg(n.signal ?? rep.signal), undefined, radio(n));
     if (n.signal === undefined) return homeRow(n.ssid, near.length ? 'Not seen now. Joins by itself when it is in range.' : 'Saved', '', i);
     if (!n.encryption) return homeRow(n.ssid, 'Needs a user name or is too old. This router cannot join it.', wifiBarsSvg(n.signal));
-    return homeRow(n.ssid, saved ? 'Saved' : (open ? (isSavedNet(n.ssid) ? 'Open, not the network you saved' : 'Open') : 'Needs a password'), wifiBarsSvg(n.signal), i);
+    return homeRow(n.ssid, saved ? 'Saved' : (open ? (isSavedNet(n.ssid) ? 'Open, not the network you saved' : 'Open') : 'Needs a password'), wifiBarsSvg(n.signal), i, radio(n));
   };
   // Settings also offers to forget a network
   const full = (n, i) => ACTIVE_TAB === 'settings' && isSavedNet(n.ssid, n.encryption === 'none')
@@ -210,6 +214,34 @@ function homeRows(kind, exit) {
   homeDraw('home-rows', rows.map((r, i) => homeRow(r[0], r[1], r[2], r[3] ? i : undefined)).join(''), i => rows[i][3]());
 }
 
+// Laptops show this instead of the rows above; style.css decides which one is on screen
+const HOME_LINKS = { pick: () => HOME_ACTS.pick[1](), wifi: () => switchTab('wifi'), vpn: () => switchTab('vpn'), exit: () => openSetting('set-exit'), ap: () => openSetting('set-ap') };
+function homeWide(kind, exit) {
+  const online = kind === 'online', wide = online || kind.startsWith('line_');
+  document.querySelector('#tab-overview .home').classList.toggle('wide', wide);
+  $('home-path').classList.toggle('hidden', !wide);
+  $('home-more').classList.toggle('hidden', !online);
+  if (!wide) return;
+  const { ov, rep, ts } = LAST_STATE, fm = LAST_STATE.fm || {};
+  const cells = PoaHome.pathCells({ ov, rep, ts, ap: LAST_AP, mode: fm.mode, exit, tested: LINE_TESTED });
+  homeDraw('home-path', cells.map((c, i) => `<div class="path-cell"><span class="home-sub path-name ${c.color}"><span class="home-dot"></span>${esc(c.name)}</span>
+    <strong>${esc(c.value)}</strong>${c.note ? `<span class="home-sub">${esc(c.note)}</span>` : ''}${c.act ? `<button type="button" class="path-link" data-i="${i}">${esc(c.act[0])}</button>` : ''}</div>`).join(''),
+  i => HOME_LINKS[cells[i].act[1]]());
+  if (!online) return;
+
+  const devs = ov.clients || [], lines = fm.profiles || [];
+  setText('home-devs-title', `Devices on this router, ${devs.length}`);
+  homeDraw('home-devs', devs.slice(0, 5).map(c => `<div class="home-row home-dev"><strong>${esc(c.host || c.ip)}</strong><span class="home-sub mono">${esc(c.ip)}</span>
+    <span class="home-sub">${c.conn === 'wifi' ? 'Wi-Fi' + (Number(c.signal) ? `, ${esc(c.signal)} dBm` : '') : (c.state === 'active' ? 'Cable' : 'Cable, idle')}</span></div>`).join('') +
+    homeRow(devs.length > 5 ? 'Show all' : 'Details', '', '', 0), () => showTool('tool-clients'));
+  homeDraw('home-lines', lines.slice(0, 4).map((p, i) => `<div class="home-row"><span class="home-row-txt"><strong>${esc(p.name)}</strong><span class="home-sub mono">${esc(p.ot_ip || '')}</span></span>
+    <button type="button" class="btn ghost" data-i="${i + 1}" aria-label="Connect to ${esc(p.name)}">Connect</button></div>`).join('') +
+    homeRow(lines.length > 4 ? `All ${lines.length} lines` : (lines.length ? 'Edit or add a line' : 'Set up a line'), '', '', 0), i => {
+    switchTab('krones');
+    if (i) connectProfile(lines[i - 1]);
+  });
+}
+
 function renderHome() {
   const ov = LAST_STATE.ov;
   if ((!ov || ov.uptime_sec === undefined) && !isOffline()) return;
@@ -217,10 +249,12 @@ function renderHome() {
   const fm = LAST_STATE.fm || {};
   // The router takes a moment to test the internet after joining
   if (HOME_JOIN && HOME_JOIN.phase === 'checking' && Date.now() - HOME_JOIN.at > 20000) HOME_JOIN = null;
-  const line = (lineProfile() || {}).name || '';
   const exit = CURRENT_EXIT ? CURRENT_EXIT_NAME : '';
   const mode = fm.mode || '';
-  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, offline: offlineInfo(), mode, modeName: MODE_NAMES[mode] || mode, line, exit, join: HOME_JOIN, picking: HOME_PICK });
+  // A guided step that failed counts here too: Home must not look better than the Line page
+  const onLine = LINE && LINE.kind === 'bad' ? { ...PoaLine.runState(LINE), kind: 'failed', acts: ['line'], main: true }
+    : PoaLine.lineState({ ov, fm, profile: lineProfile(), tested: LINE_TESTED });
+  const st = PoaHome.homeState({ ov, rep: LAST_STATE.rep, offline: offlineInfo(), mode, onLine, exit, join: HOME_JOIN, picking: HOME_PICK });
 
   $('home-state').className = 'home-state ' + st.color;
   [['home-label', st.label], ['home-title', st.title], ['home-msg', st.msg]].forEach(([id, txt]) => {
@@ -246,6 +280,7 @@ function renderHome() {
   const known = !['loading', 'offline'].includes(st.kind);
   $('home-rows').classList.toggle('hidden', !known);
   if (known) homeRows(st.kind, exit);
+  homeWide(st.kind, exit);
 
   const fresh = ov.update_version || '';
   $('home-update').classList.toggle('hidden', !fresh || isOffline());
