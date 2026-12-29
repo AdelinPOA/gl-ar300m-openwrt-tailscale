@@ -5,3 +5,4 @@
 tailscaled.state
 out/
 firmware/*.bin
+*.sec

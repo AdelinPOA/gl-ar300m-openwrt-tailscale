@@ -1,0 +1,5 @@
+# shellcheck shell=sh
+# The time is known now
+case "$ACTION" in
+step | stratum) poa-restarts time ;;
+esac

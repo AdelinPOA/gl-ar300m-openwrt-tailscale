@@ -724,40 +724,57 @@ static long get_mem_available_kb(void) {
     return val;
 }
 
+/* Some hotels use 1.1.1.1 for themselves and answer there with their sign-in page for ever, also after
+ * the sign-in. So a sign-in page seen there only counts if the second address of the same service does
+ * not give its real answer either. */
+#define PORTAL_IP       "1.1.1.1"
+#define PORTAL_IP_AGAIN "1.0.0.1"
+
+/* The real 1.1.1.1 redirects to its own start page. Any other address there, also on the same host,
+ * is somebody's sign-in page. */
+static bool is_probe_home(const char *url) {
+    static const char *const homes[] = { "https://1.1.1.1", "https://1.0.0.1", "https://one.one.one.one" };
+    for (size_t i = 0; i < sizeof(homes) / sizeof(homes[0]); i++) {
+        size_t n = strlen(homes[i]);
+        if (strncasecmp(url, homes[i], n) != 0) continue;
+        const char *end = url + n;
+        if (*end == '/') end++;
+        if (*end == '\0' || isspace((unsigned char)*end)) return true;
+    }
+    return false;
+}
+
+static int http_code(const char *resp) {
+    if (!resp || strncmp(resp, "HTTP/", 5) != 0) return 0;
+    const char *sp = strchr(resp, ' ');
+    return sp ? atoi(sp) : 0;
+}
+
+/* The answer only the real service gives: a redirect to its own start page */
+static bool is_home_redirect(const char *resp) {
+    if (http_code(resp) != 301) return false;
+    const char *p = strchr(resp, '\n');
+    while (p && *p) {
+        p++;
+        if (*p == '\r' || *p == '\n') break;
+        if (strncasecmp(p, "location:", 9) == 0) {
+            const char *loc = p + 9;
+            while (*loc == ' ' || *loc == '\t') loc++;
+            return is_probe_home(loc);
+        }
+        p = strchr(p, '\n');
+    }
+    return false;
+}
+
 /*
  * Classify an HTTP response to GET http://1.1.1.1/ for captive-portal detection.
  * Returns 1 if captive portal detected, 0 otherwise (204 or normal Cloudflare HTTPS redirect).
  */
 static int is_captive_http_response(const char *resp) {
-    if (!resp || resp[0] == '\0') return 0;
-    if (strncmp(resp, "HTTP/", 5) != 0) return 0;
-
-    const char *sp = strchr(resp, ' ');
-    if (!sp) return 0;
-    while (*sp == ' ') sp++;
-    int code = atoi(sp);
-
-    if (code == 204) return 0;
-    if (code == 200 || code == 302 || code == 303 || code == 307 || code == 308) return 1;
-    if (code == 301) {
-        const char *p = strchr(resp, '\n');
-        while (p && *p) {
-            p++;
-            if (*p == '\r' || *p == '\n') break;
-            if (strncasecmp(p, "location:", 9) == 0) {
-                const char *loc = p + 9;
-                while (*loc == ' ' || *loc == '\t') loc++;
-                if (strncasecmp(loc, "https://1.1.1.1", 15) == 0 ||
-                    strncasecmp(loc, "https://one.one.one.one", 23) == 0) {
-                    return 0;
-                }
-                return 1;
-            }
-            p = strchr(p, '\n');
-        }
-        return 1;
-    }
-    return 0;
+    int code = http_code(resp);
+    if (code == 301) return is_home_redirect(resp) ? 0 : 1;
+    return code == 200 || code == 302 || code == 303 || code == 307 || code == 308;
 }
 
 static void smart_record_history(struct smart_state *sm, int64_t ts, const char *type,
@@ -972,6 +989,20 @@ static bool l2_unplug_expired(const char *mode, int carrier, int64_t now, int64_
     return true;
 }
 
+/* True when tailscale0 has been missing for three checks although there is a way out, at most once a
+ * minute. Line modes send no internet probes, so there a default route has to be enough. */
+static bool ts_restart_due(const struct poa_state *st, int64_t now, int *streak, int64_t *last) {
+    bool way_out = is_ot_mode_str(st->mode) ? st->wan_up : (st->internet_ok && !st->captive_portal);
+    if (!way_out || st->ts_state != 0 || st->ts_user_stopped || st->transition_in_progress) {
+        *streak = 0;
+        return false;
+    }
+    (*streak)++;
+    if (*streak < 3 || (*last != 0 && now - *last < 60)) return false;
+    *last = now;
+    return true;
+}
+
 static void btn_apply_press(struct poa_state *st, enum btn_desired *desired, const char *button) {
     if (!button) return;
     if (strcmp(button, "BTN_0") == 0) {
@@ -1030,6 +1061,11 @@ static pid_t spawn_cmd(const char *path, char *const argv[], const char *extra_e
     return pid;
 }
 
+static pid_t spawn_tailscale_restart(void) {
+    char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
+    return spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
+}
+
 static int run_self_test(void) {
     struct poa_state st;
     int64_t now = 1000;
@@ -1072,11 +1108,55 @@ static int run_self_test(void) {
     CHECK(l2_unplug_expired("krones_l2", 0, 170, &since), "l2 unplug: expires after 30 s");
     CHECK(!l2_unplug_expired("krones_line", 0, 900, &since), "l2 unplug: other modes unaffected");
 
+    /* Tailscale is restarted when its interface is gone and there is a way out */
+    int streak = 0;
+    int64_t last = 0;
+    struct poa_state ts;
+    memset(&ts, 0, sizeof(ts));
+    copy_str(ts.mode, sizeof(ts.mode), "krones_line");
+    ts.wan_up = 1;
+    CHECK(!ts_restart_due(&ts, 100, &streak, &last), "ts restart: 1st miss waits");
+    CHECK(!ts_restart_due(&ts, 105, &streak, &last), "ts restart: 2nd miss waits");
+    CHECK(ts_restart_due(&ts, 110, &streak, &last), "ts restart: 3rd miss restarts in line mode");
+    CHECK(!ts_restart_due(&ts, 125, &streak, &last), "ts restart: not twice within 60 s");
+    CHECK(ts_restart_due(&ts, 170, &streak, &last), "ts restart: again after 60 s");
+    struct { const char *mode, *msg; int wan, inet, portal, stopped, moving, iface, due; } tsc[] = {
+        { "krones_line", "ts restart: no uplink", 0, 0, 0, 0, 0, 0, 0 },
+        { "krones_line", "ts restart: stopped by the user", 1, 0, 0, 1, 0, 0, 0 },
+        { "krones_line", "ts restart: during a mode switch", 1, 0, 0, 0, 1, 0, 0 },
+        { "krones_line", "ts restart: interface present", 1, 0, 0, 0, 0, 1, 0 },
+        { "krones_l2", "ts restart: L2 counts as a line mode", 1, 0, 0, 0, 0, 0, 1 },
+        { "travel", "ts restart: Travel without internet", 1, 0, 0, 0, 0, 0, 0 },
+        { "travel", "ts restart: Travel behind a sign-in page", 1, 1, 1, 0, 0, 0, 0 },
+        { "travel", "ts restart: Travel with internet", 1, 1, 0, 0, 0, 0, 1 },
+    };
+    for (size_t i = 0; i < sizeof(tsc) / sizeof(tsc[0]); i++) {
+        int due = 0;
+        streak = 0;
+        last = 0;
+        copy_str(ts.mode, sizeof(ts.mode), tsc[i].mode);
+        ts.wan_up = tsc[i].wan;
+        ts.internet_ok = tsc[i].inet;
+        ts.captive_portal = tsc[i].portal;
+        ts.ts_user_stopped = tsc[i].stopped;
+        ts.transition_in_progress = tsc[i].moving;
+        ts.ts_state = tsc[i].iface;
+        for (int t = 0; t < 4; t++) due |= ts_restart_due(&ts, 100 + 5 * t, &streak, &last);
+        CHECK(due == tsc[i].due, tsc[i].msg);
+    }
+
     /* Captive portal parser */
     CHECK(is_captive_http_response("HTTP/1.1 204 No Content\r\n\r\n") == 0, "204 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\n\r\n") == 0, "301 to https://1.1.1.1 not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one/\r\n\r\n") == 0, "301 to one.one.one.one not captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1\r\n\r\n") == 0, "301 to https://1.1.1.1 without a slash not captive");
     CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: http://hotel.local/login\r\n\r\n") == 1, "301 to hotel portal is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/login.html\r\n\r\n") == 1, "301 to a sign-in page on 1.1.1.1 is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/?mac=1\r\n\r\n") == 1, "301 to 1.1.1.1 with a query is captive");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.10/\r\n\r\n") == 1, "301 to 1.1.1.10 is captive");
+    CHECK(is_home_redirect("HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.0.0.1/\r\n\r\n"), "1.0.0.1 gives its real answer");
+    CHECK(!is_home_redirect("HTTP/1.1 200 OK\r\n\r\n<html>login</html>") && !is_home_redirect(""), "a page or silence is not the real answer");
+    CHECK(is_captive_http_response("HTTP/1.1 301 Moved Permanently\r\nLocation: https://one.one.one.one.hotel.example/\r\n\r\n") == 1, "301 to a lookalike name is captive");
     CHECK(is_captive_http_response("HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/portal\r\n\r\n") == 1, "302 is captive");
     CHECK(is_captive_http_response("HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<html>login</html>") == 1, "200 HTML is captive");
 
@@ -1295,6 +1375,8 @@ static enum probe_stage g_probe_stage = PROBE_IDLE;
 static char g_probe_buf[1024];
 static size_t g_probe_buf_len = 0;
 static bool g_probe_tcp_ok = false;
+static bool g_probe_again = false; /* asking PORTAL_IP_AGAIN */
+static bool g_probe_missed = false;
 static int64_t g_last_captive_check = 0;
 
 static enum btn_desired g_btn_desired = BTN_DESIRED_NONE;
@@ -1317,8 +1399,9 @@ static int64_t g_last_mem_warn = 0;
 
 static void start_probe(void);
 static void dispatch_btn_if_ready(void);
-static void dispatch_detect(enum detect_req want);
+static void dispatch_detect(enum detect_req want, bool wait);
 static void dispatch_pending_detect(void);
+static void suggest_pending_detect(void);
 static void run_watchdog_and_led(void);
 
 static int64_t blob_get_i64_def(struct blob_attr *attr, int64_t def) {
@@ -1360,6 +1443,16 @@ static void probe_cancel(void) {
     g_probe_buf_len = 0;
 }
 
+static void ts_watchdog(int64_t now) {
+    if (g_ts_proc_running || !ts_restart_due(&g_state, now, &g_ts_missing_streak, &g_last_ts_restart)) return;
+    pid_t pid = spawn_tailscale_restart();
+    if (pid > 0) {
+        g_ts_proc.pid = pid;
+        g_ts_proc_running = true;
+        uloop_process_add(&g_ts_proc);
+    }
+}
+
 static void probe_finish(int inet_ok, int captive) {
     int prev_inet = g_state.internet_ok;
     int prev_captive = g_state.captive_portal;
@@ -1384,26 +1477,7 @@ static void probe_finish(int inet_ok, int captive) {
         persist_state();
     }
 
-    /* Tailscale watchdog: only restart when internet is verified UP, no captive portal,
-     * not in OT mode, not transitioning, and not manually stopped. */
-    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode) &&
-        g_state.internet_ok && !g_state.captive_portal &&
-        g_state.ts_state == 0 && !g_state.ts_user_stopped && !g_ts_proc_running) {
-        g_ts_missing_streak++;
-        if (g_ts_missing_streak >= 3 && (g_last_ts_restart == 0 || (now - g_last_ts_restart) >= 60)) {
-            g_last_ts_restart = now;
-            g_ts_missing_streak = 0;
-            char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
-            pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
-            if (pid > 0) {
-                g_ts_proc.pid = pid;
-                g_ts_proc_running = true;
-                uloop_process_add(&g_ts_proc);
-            }
-        }
-    } else {
-        g_ts_missing_streak = 0;
-    }
+    if (!is_ot_mode_str(g_state.mode)) ts_watchdog(now);
 }
 
 static int start_tcp_connect(const char *ip, uint16_t port) {
@@ -1431,10 +1505,11 @@ static void captive_finish(int captive) {
     probe_finish((g_probe_tcp_ok && !captive) ? 1 : 0, captive);
 }
 
-static bool start_captive_check(bool tcp_ok) {
-    g_probe_tcp_ok = tcp_ok;
-    int fd = start_tcp_connect("1.1.1.1", 80);
+static bool start_captive_check(bool tcp_ok, bool again) {
+    int fd = start_tcp_connect(again ? PORTAL_IP_AGAIN : PORTAL_IP, 80);
     if (fd < 0) return false;
+    g_probe_tcp_ok = tcp_ok;
+    g_probe_again = again;
     g_last_captive_check = monotonic_sec();
     g_probe_stage = PROBE_CAPTIVE_CONN_80;
     g_probe_buf_len = 0;
@@ -1443,6 +1518,32 @@ static bool start_captive_check(bool tcp_ok) {
     uloop_fd_add(&g_probe_ufd, ULOOP_WRITE);
     uloop_timeout_set(&g_probe_timer, PROBE_TIMEOUT_MS);
     return true;
+}
+
+/* The answer is in g_probe_buf; empty if there was none */
+static void captive_judge(void) {
+    bool answered = g_probe_buf[0] != '\0';
+    if (!g_probe_again) {
+        if (!is_captive_http_response(g_probe_buf)) {
+            g_probe_missed = false;
+            captive_finish(0);
+            return;
+        }
+        probe_cancel();
+        if (start_captive_check(g_probe_tcp_ok, true)) return;
+        answered = false; /* what is in the buffer came from the first address */
+    }
+    if (answered && is_home_redirect(g_probe_buf)) {
+        g_probe_missed = false;
+        probe_finish(1, 0);
+    } else if (!answered && g_state.internet_ok && !g_probe_missed) {
+        /* One lost answer on a slow network is no reason to ask for a sign-in: look again next time */
+        g_probe_missed = true;
+        g_last_captive_check = 0;
+        probe_finish(1, 0);
+    } else {
+        captive_finish(1);
+    }
 }
 
 static void probe_advance_after_fail(void) {
@@ -1467,7 +1568,7 @@ static void probe_advance_after_fail(void) {
     }
 
     if (failed == PROBE_FALLBACK_53 && !is_ot_mode_str(g_state.mode) && g_state.wan_up) {
-        if (start_captive_check(false)) return;
+        if (start_captive_check(false, false)) return;
     }
 
     probe_finish(0, 0);
@@ -1486,7 +1587,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
                        (monotonic_sec() - g_last_captive_check) >= CAPTIVE_RECHECK_SEC;
             if (due) {
                 probe_cancel();
-                if (start_captive_check(true)) return;
+                if (start_captive_check(true, false)) return;
             }
             probe_finish(1, 0);
         } else {
@@ -1499,7 +1600,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
         int err = 0;
         socklen_t len = sizeof(err);
         if (getsockopt(u->fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
-            captive_finish(0);
+            captive_judge();
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_SEND_80;
@@ -1507,10 +1608,12 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
     }
 
     if (g_probe_stage == PROBE_CAPTIVE_SEND_80) {
-        static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
-        ssize_t n = send(u->fd, req, sizeof(req) - 1, MSG_NOSIGNAL);
+        char req[80];
+        int len = snprintf(req, sizeof(req), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                           g_probe_again ? PORTAL_IP_AGAIN : PORTAL_IP);
+        ssize_t n = send(u->fd, req, (size_t)len, MSG_NOSIGNAL);
         if (n <= 0) {
-            captive_finish(0);
+            captive_judge();
             return;
         }
         g_probe_stage = PROBE_CAPTIVE_RECV_80;
@@ -1536,7 +1639,7 @@ static void on_probe_fd(struct uloop_fd *u, unsigned int events) {
             }
         }
         g_probe_buf[g_probe_buf_len] = '\0';
-        captive_finish(is_captive_http_response(g_probe_buf));
+        captive_judge();
     }
 }
 
@@ -1545,7 +1648,7 @@ static void on_probe_timeout(struct uloop_timeout *t) {
     if (g_probe_stage == PROBE_CAPTIVE_CONN_80 ||
         g_probe_stage == PROBE_CAPTIVE_SEND_80 ||
         g_probe_stage == PROBE_CAPTIVE_RECV_80) {
-        captive_finish(g_probe_buf_len > 0 ? is_captive_http_response(g_probe_buf) : 0);
+        captive_judge();
         return;
     }
     probe_advance_after_fail();
@@ -1611,10 +1714,18 @@ static void on_detect_proc_exit(struct uloop_process *p, int ret) {
 static void dispatch_pending_detect(void) {
     enum detect_req want = g_detect_pending;
     g_detect_pending = DETECT_NONE;
-    if (want != DETECT_NONE) dispatch_detect(want);
+    /* field-mode.sh reports the end of a switch while it still holds the lock */
+    if (want != DETECT_NONE) dispatch_detect(want, true);
 }
 
-static void dispatch_detect(enum detect_req want) {
+/* After a switch that failed: look again, but leave the next switch to a person */
+static void suggest_pending_detect(void) {
+    if (g_detect_pending == DETECT_NONE) return;
+    g_detect_pending = DETECT_SUGGEST;
+    if (!g_btn_proc_running) dispatch_pending_detect();
+}
+
+static void dispatch_detect(enum detect_req want, bool wait) {
     if (read_smart_policy_off()) return;
     if (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running) {
         if (want > g_detect_pending) g_detect_pending = want;
@@ -1622,15 +1733,13 @@ static void dispatch_detect(enum detect_req want) {
     }
     const char *flag_arg = (want == DETECT_APPLY) ? "--apply" : (want == DETECT_SUGGEST) ? "--suggest" : NULL;
     const char *bin = cfg_path("POA_SMARTMODE_BIN", DEFAULT_SMARTMODE_BIN);
-    char *argv[4];
-    argv[0] = (char *)bin;
-    argv[1] = (char *)"detect";
-    if (flag_arg) {
-        argv[2] = (char *)flag_arg;
-        argv[3] = NULL;
-    } else {
-        argv[2] = NULL;
-    }
+    char *argv[5];
+    int n = 0;
+    argv[n++] = (char *)bin;
+    argv[n++] = (char *)"detect";
+    if (flag_arg) argv[n++] = (char *)flag_arg;
+    if (wait) argv[n++] = (char *)"--wait";
+    argv[n] = NULL;
     pid_t pid = spawn_cmd(bin, argv, NULL, NULL);
     if (pid > 0) {
         g_detect_proc.pid = pid;
@@ -1734,6 +1843,7 @@ static void run_watchdog_and_led(void) {
                 sync_led(now);
                 persist_state();
                 emit_state_changed("watchdog_recover");
+                suggest_pending_detect();
             }
             close(cfd);
         }
@@ -1769,9 +1879,9 @@ static void run_watchdog_and_led(void) {
         persist_state();
     }
 
-    if (!g_state.transition_in_progress && !is_ot_mode_str(g_state.mode)) {
-        start_probe();
-    }
+    /* Travel: after the internet probe, in probe_finish() */
+    if (is_ot_mode_str(g_state.mode)) ts_watchdog(now);
+    else if (!g_state.transition_in_progress) start_probe();
 }
 
 static void on_tick_timer(struct uloop_timeout *t) {
@@ -1959,6 +2069,7 @@ static int handle_notify_transition(struct ubus_context *ctx, struct ubus_object
         (void)sync_split_dns(false);
         persist_state();
         emit_state_changed("transition_abort");
+        suggest_pending_detect();
     } else {
         blob_buf_init(&g_bb, 0);
         blobmsg_add_u32(&g_bb, "rc", 1);
@@ -2128,7 +2239,7 @@ static int handle_request_detect(struct ubus_context *ctx, struct ubus_object *o
     }
 
     bool busy = (g_state.transition_in_progress || g_btn_proc_running || g_detect_proc_running);
-    dispatch_detect(want);
+    dispatch_detect(want, false);
 
     blob_buf_init(&g_bb, 0);
     blobmsg_add_u32(&g_bb, "rc", 0);
@@ -2364,52 +2475,60 @@ static int probe_tcp_blocking(const char *ip, uint16_t port, int timeout_ms) {
     return ok;
 }
 
-static int probe_captive_blocking(int timeout_ms) {
+/* Fills buf with the start of the answer; empty if there was none */
+static void http_get_blocking(const char *ip, char *buf, size_t size, int timeout_ms) {
+    buf[0] = '\0';
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return 0;
+    if (fd < 0) return;
 
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(80);
-    if (inet_pton(AF_INET, "1.1.1.1", &sa.sin_addr) != 1) {
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
         close(fd);
-        return 0;
+        return;
     }
     int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
     if (rc < 0 && errno != EINPROGRESS) {
         close(fd);
-        return 0;
+        return;
     }
     struct pollfd pfd = { .fd = fd, .events = POLLOUT };
     if (poll(&pfd, 1, timeout_ms) <= 0) {
         close(fd);
-        return 0;
+        return;
     }
     int err = 0;
     socklen_t len = sizeof(err);
     if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
         close(fd);
-        return 0;
+        return;
     }
-    static const char req[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
-    if (send(fd, req, sizeof(req) - 1, MSG_NOSIGNAL) <= 0) {
+    char req[80];
+    int rlen = snprintf(req, sizeof(req), "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", ip);
+    if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) <= 0) {
         close(fd);
-        return 0;
+        return;
     }
-    char buf[1024];
     size_t got = 0;
     pfd.events = POLLIN;
-    while (got < sizeof(buf) - 1 && poll(&pfd, 1, timeout_ms) > 0) {
-        ssize_t n = recv(fd, buf + got, sizeof(buf) - 1 - got, 0);
+    while (got < size - 1 && poll(&pfd, 1, timeout_ms) > 0) {
+        ssize_t n = recv(fd, buf + got, size - 1 - got, 0);
         if (n <= 0) break;
         got += (size_t)n;
         buf[got] = '\0';
         if (strstr(buf, "\r\n\r\n") != NULL) break;
     }
     close(fd);
-    buf[got] = '\0';
-    return got > 0 ? is_captive_http_response(buf) : 0;
+}
+
+static int probe_captive_blocking(int timeout_ms) {
+    char buf[1024];
+    http_get_blocking(PORTAL_IP, buf, sizeof(buf), timeout_ms);
+    if (!is_captive_http_response(buf)) return 0;
+    http_get_blocking(PORTAL_IP_AGAIN, buf, sizeof(buf), timeout_ms);
+    return is_home_redirect(buf) ? 0 : 1;
 }
 
 static void handle_sig(int sig) {
@@ -2443,11 +2562,9 @@ static int run_daemon(void) {
         if (is_ot_mode_str(g_state.mode)) {
             g_state.internet_ok = 0;
             g_state.captive_portal = 0;
-            ts_missing_streak = 0;
         } else if (!g_state.wan_up) {
             g_state.internet_ok = 0;
             g_state.captive_portal = 0;
-            ts_missing_streak = 0;
         } else if (probe_tcp_blocking("1.1.1.1", 443, PROBE_TIMEOUT_MS) ||
                    probe_tcp_blocking("8.8.8.8", 53, PROBE_TIMEOUT_MS)) {
             if (!g_state.internet_ok || (now - last_captive_check) >= CAPTIVE_RECHECK_SEC) {
@@ -2455,25 +2572,14 @@ static int run_daemon(void) {
                 g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
             }
             g_state.internet_ok = g_state.captive_portal ? 0 : 1;
-            if (g_state.internet_ok && g_state.ts_state == 0 && !g_state.ts_user_stopped) {
-                ts_missing_streak++;
-                if (ts_missing_streak >= 3 && (last_ts_restart == 0 || (now - last_ts_restart) >= 60)) {
-                    last_ts_restart = now;
-                    ts_missing_streak = 0;
-                    char *argv[] = { (char *)"tailscale", (char *)"restart", NULL };
-                    pid_t pid = spawn_cmd("/etc/init.d/tailscale", argv, NULL, NULL);
-                    if (pid > 0) {
-                        int st = 0;
-                        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-                    }
-                }
-            } else {
-                ts_missing_streak = 0;
-            }
         } else {
             g_state.internet_ok = 0;
             g_state.captive_portal = probe_captive_blocking(PROBE_TIMEOUT_MS);
-            ts_missing_streak = 0;
+        }
+        if (ts_restart_due(&g_state, now, &ts_missing_streak, &last_ts_restart)) {
+            pid_t pid = spawn_tailscale_restart();
+            int st = 0;
+            while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
         }
 
         if (g_state.mem_avail_kb > 0 && g_state.mem_avail_kb < LOW_MEM_KB &&

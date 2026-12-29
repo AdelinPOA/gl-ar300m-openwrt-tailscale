@@ -12,5 +12,19 @@ trap 'rm -rf "$HELPERS"' EXIT
 docker run --rm --network none -v "$REPO_ROOT/scripts/testdata:/src:ro" "$HELPER_IMAGE" \
   sh -c 'CGO_ENABLED=0 go build -o /tmp/sendpn /src/sendpn.go && tar -C / -cf - bin/busybox tmp/sendpn' | tar -C "$HELPERS" -xf -
 
-timeout 150 docker run --rm --privileged --network none -v "$REPO_ROOT:/repo:ro" -v "$HELPERS:/helpers:ro" \
-  "$ROOTFS_IMAGE" sh /repo/scripts/test-otstatic-inner.sh
+run_part() {
+  timeout 150 docker run --rm --privileged --network none -v "$REPO_ROOT:/repo:ro" -v "$HELPERS:/helpers:ro" \
+    "$ROOTFS_IMAGE" sh /repo/scripts/test-otstatic-inner.sh "$1"
+}
+
+# One container per part, all at the same time: no part needs another one
+PARTS="ot l2 lan lan-many profinet-0 profinet-1"
+PIDS=""
+for part in $PARTS; do
+  run_part "$part" > "$HELPERS/$part.log" 2>&1 &
+  PIDS="$PIDS $!"
+done
+RC=0
+for pid in $PIDS; do wait "$pid" || RC=1; done
+for part in $PARTS; do cat "$HELPERS/$part.log"; done
+exit "$RC"

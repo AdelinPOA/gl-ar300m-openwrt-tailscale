@@ -130,6 +130,10 @@ uci commit firewall
 [ -n "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl || echo "")" ] || uci set dhcp.@dnsmasq[0].min_cache_ttl='60'
 uci -q del_list dhcp.@dnsmasq[0].rebind_domain='ts.net' || true
 uci add_list dhcp.@dnsmasq[0].rebind_domain='ts.net'
+# At the stock level (4) odhcpd fills the log with one IPv6 warning
+if uci -q get dhcp.odhcpd >/dev/null 2>&1 && [ "$(uci -q get dhcp.odhcpd.loglevel || echo 4)" = "4" ]; then
+  uci set dhcp.odhcpd.loglevel='3'
+fi
 # v3 had two fixed split-DNS sites; v4 keeps a list of dns_site sections
 [ -f /etc/config/poaui ] || : > /etc/config/poaui
 site=0
@@ -248,6 +252,9 @@ fi
 [ -x /etc/init.d/poa-l2-guard ] && /etc/init.d/poa-l2-guard enable || true
 [ -x /etc/init.d/poa-uplink ] && /etc/init.d/poa-uplink enable || true
 [ -x /etc/init.d/poa-split-dns ] && /etc/init.d/poa-split-dns enable || true
+[ -x /etc/init.d/poa-restarts ] && /etc/init.d/poa-restarts enable || true
+# sysupgrade does not run the shutdown scripts: this first start is expected
+[ -x /usr/sbin/poa-restarts ] && /usr/sbin/poa-restarts clean || true
 [ -x /etc/init.d/travelmate ] && /etc/init.d/travelmate disable || true
 
 exit 0

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Remembers when the router started without having been shut down: power pulled, crash or reset.
+#   clean  at shutdown: the next start is expected
+#   boot   early at start: records the start if that mark is missing
+#   time   once the time is known: fills in when this start was
+DIR="${POA_RESTART_DIR:-/etc/poa}"
+LOG="$DIR/restarts.log"
+MARK="$DIR/clean-shutdown"
+UNTIMED=/tmp/poa-restart-untimed
+
+case "$1" in
+clean)
+	mkdir -p "$DIR" && : > "$MARK"
+	;;
+boot)
+	if [ -e "$MARK" ]; then
+		rm -f "$MARK"
+		exit 0
+	fi
+	mkdir -p "$DIR"
+	{ tail -n 19 "$LOG" 2>/dev/null; echo '?'; } > "$LOG.tmp"
+	mv "$LOG.tmp" "$LOG"
+	: > "$UNTIMED"
+	;;
+time)
+	[ -e "$UNTIMED" ] || exit 0
+	rm -f "$UNTIMED"
+	up="$(cut -d. -f1 /proc/uptime)"
+	start="$(date -u -d "@$(($(date +%s) - up))" +%Y-%m-%dT%H:%MZ)"
+	sed "\$s/^?\$/$start/" "$LOG" > "$LOG.tmp"
+	mv "$LOG.tmp" "$LOG"
+	;;
+*)
+	echo "Usage: $0 boot|time|clean" >&2
+	exit 1
+	;;
+esac

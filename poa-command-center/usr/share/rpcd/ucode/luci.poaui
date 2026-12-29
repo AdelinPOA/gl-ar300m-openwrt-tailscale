@@ -10,6 +10,7 @@ import * as nl80211 from 'nl80211';
 import * as rtnl from 'rtnl';
 import * as uloop from 'uloop';
 import * as rpc from 'poa.rpc';
+import * as update from 'poa.update';
 
 const ubCall = rpc.ubCall;
 const rf = rpc.rf;
@@ -669,6 +670,7 @@ const methods = {
 				hw_model: st.hw_model,
 				fw_version: st.fw_version,
 				poa_version: st.poa_version,
+				update_version: update.available(),
 				hostname: rf('/proc/sys/kernel/hostname', ''),
 				setup_pending: !!access(setupFlag()),
 				wan_up: !!gSt.wan_up,

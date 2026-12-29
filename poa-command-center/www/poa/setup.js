@@ -9,6 +9,7 @@ function showSetup() {
   $('setup-form').classList.remove('hidden');
   fillCountries($('setup-country'), '<option value="">Choose...</option>');
   $('setup-country').value = guessCountry();
+  document.title = 'Set up - POA-WRT';
   $('setup-pass').focus();
 }
 
@@ -48,10 +49,11 @@ $('setup-form').onsubmit = async (e) => {
     if (r.rc !== 0) throw new Error(r.output || 'The setup failed.');
     $('setup-form').classList.add('hidden');
     $('setup-done').classList.remove('hidden');
-    $('setup-done-msg').textContent = `The Wi-Fi restarts now. Connect to '${ssid}' with your new Wi-Fi password, then sign in with your router password.`;
+    $('setup-done-msg').textContent = `The Wi-Fi restarts now. Join '${ssid}' with your new Wi-Fi password, then come back here and sign in with your router password.`;
+    $('setup-login-btn').focus();
     SID = '';
   } catch (ex) {
-    $('setup-err').textContent = ex.message;
+    $('setup-err').textContent = `${ex.message} Nothing you typed is lost: press Finish setup again.`;
   }
   $('setup-btn').disabled = false;
   $('setup-btn').textContent = 'Finish setup';

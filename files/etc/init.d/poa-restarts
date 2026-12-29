@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+# Records starts without a shutdown before them (see /usr/sbin/poa-restarts)
+# shellcheck disable=SC2034
+START=14
+# After the services have stopped, before the flash is unmounted (90)
+STOP=88
+
+boot() {
+	poa-restarts boot
+}
+
+# Only a real start or shutdown counts, not somebody running this script by hand
+start() {
+	return 0
+}
+
+shutdown() {
+	poa-restarts clean
+}

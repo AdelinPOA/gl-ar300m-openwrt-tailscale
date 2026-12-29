@@ -37,16 +37,20 @@ The first page says what is going on and offers the next step.
 |---|---|
 | Use hotel Wi-Fi | **Choose a Wi-Fi**, pick it, type its password. It is remembered. |
 | Pass a hotel sign-in page | **Open sign-in page**, sign in, come back. All your devices are then online. |
-| Use Tailscale | **VPN** → **Apply & Connect**, then open the link it shows and sign in. |
-| Work on a line | **Krones OT** → **Connect to line**. Plug the line into **WAN** only when it says so. |
-| Get a line from a colleague | **Krones OT** → **Import**, choose the file they sent (they press **Share**). |
-| Update | **Tools** → **Check for updates**. Settings are kept. |
-| Ask for help | **Tools** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
+| Use Tailscale | **Settings** → **Tailscale** → **Turn on** or **Sign in**, then open the sign-in page it shows. |
+| Change the Wi-Fi name or password | **Settings** → **Name and password**. Then connect your devices again. |
+| Work on a line | **Line** → **Connect** next to its name. Plug the line into **WAN** only when it says so. |
+| Get a line from a colleague | **Line** → **File from a colleague**, choose the file they sent (they press **More** → **Share**). |
+| Update | The first page says when a new version is available: press **Show**, then **Install**. Settings are kept. |
+| Ask for help | **Settings** → **Backup and support report** → **Download support report**. Passwords, keys and customer names are removed; read it before you send it. |
 
 ## Good to know
 
-- **Turbo RF** raises the transmit power above the legal limit in most countries, including the EU. Leave it off
+- **TURBO RF** (**Settings** → **Expert**) raises the transmit power above the legal limit in most countries, including the EU. Leave it off
   unless you know you may use it.
 - The router and the hotel Wi-Fi share one radio, so expect about half the speed on Wi-Fi. A cable to the
   laptop is faster.
+- Updates come only from this project. If the router says that a release is **not signed** or its **signature is
+  wrong**, nothing was installed: tell the person who maintains the firmware.
+- An update takes about 3 minutes. Do not unplug the router during that time, and do it before a job, not during one.
 - Forgot the router password? Do the recovery from step 1 again. It erases everything.
